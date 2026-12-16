@@ -1,0 +1,19 @@
+[package]
+name = "retroflux-gb-libretro"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+retroflux-gb = { path = ".." }
+retroflux-libretro-export = { path = "../../retroflux/crates/retroflux-libretro-export" }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

@@ -1,0 +1,33 @@
+[tools]
+rust = { version = "1.99.0", components = ["rustfmt", "clippy"] }
+
+[tasks.build]
+run = "cargo build --locked --workspace"
+
+[tasks.test]
+run = "cargo test --locked --workspace"
+
+[tasks.check]
+run = [
+    "cargo fmt --all --check",
+    "cargo clippy --locked --workspace --all-targets -- -D warnings",
+    { task = "build" },
+    { task = "test" },
+]
+
+[tasks."mooneye:fetch"]
+description = "Verify and unpack the pinned MIT-licensed test ROMs under target/"
+run = "sh tools/fetch-mooneye.sh"
+
+[tasks."mooneye:load"]
+description = "Check real cartridge loading through the Rust SDK, not CPU results"
+depends = ["mooneye:fetch"]
+run = "cargo test --locked --test mooneye -- --ignored --exact native_load --nocapture"
+
+[tasks."mooneye:reference"]
+description = "Run the DMG test selection against the separate Gambatte checkout"
+depends = ["mooneye:fetch"]
+run = [
+    "sh tools/build-reference.sh",
+    "cargo test --locked --test mooneye -- --ignored --exact reference_dmg --nocapture",
+]

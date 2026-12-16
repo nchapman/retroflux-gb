@@ -1,0 +1,22 @@
+#!/bin/sh
+# Test-only, separate executable. Do not link the reference into either Rust crate.
+set -eu
+upstream=../gambatte-libretro
+revision=c29be25df4e65241cb91830f138e2ef93a4cbdbd
+if [ "$(git -C "$upstream" rev-parse HEAD)" != "$revision" ]; then
+    echo "Expected gambatte-libretro $revision next door" >&2
+    exit 1
+fi
+
+# Build the pinned tree, not local edits, old .o files or the frontend wrapper.
+mkdir -p target
+tmp=$(mktemp -d target/gambatte.XXXXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+git -C "$upstream" archive -o "$PWD/$tmp/src.tar" "$revision" common libgambatte
+tar -xf "$tmp/src.tar" -C "$tmp"
+gb=$tmp/libgambatte
+"${CXX:-c++}" -std=c++17 -O2 -D__LIBRETRO__ -DHAVE_NETWORK -DVIDEO_RGB565 \
+    -DHAVE_STDINT_H -DHAVE_INTTYPES_H -I"$tmp/common" -I"$gb/include" \
+    -I"$gb/src" -I"$gb/libretro" -I"$gb/libretro-common/include" \
+    tools/reference.cpp "$gb"/src/*.cpp "$gb"/src/mem/*.cpp "$gb"/src/sound/*.cpp "$gb"/src/video/*.cpp \
+    -o target/gambatte-reference

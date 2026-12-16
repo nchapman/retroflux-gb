@@ -1,0 +1,15 @@
+/target/
+/.pi/
+mise.local.toml
+.DS_Store
+
+# Local cartridges, firmware, archives and saves never belong in the tree.
+*.[gG][bB]
+*.[gG][bB][cC]
+*.bin
+*.rom
+*.zip
+*.srm
+*.rtc
+*.state*
+.retroflux/
