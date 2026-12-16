@@ -120,40 +120,44 @@ impl Bus {
         self.dots
     }
 
-    /// T-cycles the CPU clock runs at per M-cycle right now.
+    /// Base-clock dots in one M-cycle right now: four at normal speed, two
+    /// at double speed, where the CPU runs twice per dot.
     pub fn cycles_per_m_cycle(&self) -> u32 {
-        if self.double_speed {
-            2 * CYCLES_PER_M_CYCLE
-        } else {
-            CYCLES_PER_M_CYCLE
-        }
+        CYCLES_PER_M_CYCLE / self.speed()
+    }
+
+    /// CPU cycles per base-clock dot: 1, or 2 in double speed.
+    pub fn speed(&self) -> u32 {
+        if self.double_speed { 2 } else { 1 }
     }
 
     // ----- Clock --------------------------------------------------------------
 
-    /// Pass one M-cycle: four dots, eight at double speed.
+    /// Pass one M-cycle of CPU time.
     pub fn idle(&mut self) {
         self.pass_dots(self.cycles_per_m_cycle());
     }
 
-    /// Advance the machine clock by a multiple of four dots. The LCD, HDMA
-    /// and (eventually) audio run on the base clock; the CPU-side units —
-    /// timer, serial, OAM DMA — see every dot as CPU time, which is what
-    /// makes them twice as fast at double speed.
+    /// Advance the machine clock by a multiple of four base-clock dots. The
+    /// LCD, HDMA, audio and the cartridge clocks run on the base clock; the
+    /// CPU-side units — timer, serial, OAM DMA — see every dot as CPU time,
+    /// which is what makes them twice as fast at double speed. The step is
+    /// one M-cycle: four dots at normal speed, two at double speed.
     pub fn pass_dots(&mut self, dots: u32) {
-        for _ in 0..dots / CLOCK_STEP {
-            self.dots += CLOCK_STEP as u64;
+        let step = self.cycles_per_m_cycle();
+        for _ in 0..dots / step {
+            self.dots += step as u64;
             let mut interrupts = core::mem::take(&mut self.interrupts);
-            for _ in 0..CLOCK_STEP {
+            for _ in 0..step {
                 self.ppu.tick(&mut interrupts);
             }
             self.timer.tick(CLOCK_STEP, &mut interrupts);
             self.serial.tick(CLOCK_STEP, &mut interrupts);
             if let Some(rtc) = self.cartridge.rtc_mut() {
-                rtc.tick(CLOCK_STEP);
+                rtc.tick(step);
             }
             if let Some(huc3) = self.cartridge.huc3_mut() {
-                huc3.tick(CLOCK_STEP);
+                huc3.tick(step);
             }
             if let Some((source, index)) = self.dma.step() {
                 self.ppu.oam[index] = self.peek_raw(source);

@@ -320,3 +320,43 @@ fn the_mbc3_clock_round_trips_through_the_host() {
     let mut plain = Host::load(Content::Bytes(&working_rom(0x03, 2, false))).unwrap();
     assert!(plain.rtc().unwrap().is_empty(), "no clock, no storage");
 }
+
+/// A CGB-compatible ROM that optionally switches to double speed, then
+/// counts in a fixed five-M-cycle loop forever.
+fn speed_rom(switch: bool) -> Vec<u8> {
+    let mut rom = vec![0u8; 32768];
+    rom[0x143] = 0x80;
+    let mut code = Vec::new();
+    if switch {
+        code.extend_from_slice(&[0x3E, 0x01, 0xEA, 0x4D, 0xFF, 0x10, 0x00]);
+    }
+    code.extend_from_slice(&[0x21, 0x00, 0xC0, 0x23, 0x18, 0xFC]);
+    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    fix_header_checksum(&mut rom);
+    rom
+}
+
+#[test]
+fn double_speed_runs_the_cpu_twice_per_base_clock_dot() {
+    // One frame is the same 70224 dots of the base clock either way; the
+    // CPU gets twice as many M-cycles out of it after the switch.
+    let instructions = |switch: bool| {
+        let mut gb = native(&speed_rom(switch), Model::Cgb);
+        // The first frame absorbs the 8200-dot stall of the switch itself.
+        gb.run_cycles(DOTS_PER_FRAME as u32);
+        assert_eq!(
+            gb.bus().peek_raw(0xFF4D) & 0x80 != 0,
+            switch,
+            "KEY1 speed bit"
+        );
+        let before = gb.cpu().instructions;
+        gb.run_cycles(DOTS_PER_FRAME as u32);
+        gb.cpu().instructions - before
+    };
+    let normal = instructions(false);
+    let switched = instructions(true);
+    assert!(
+        switched.abs_diff(2 * normal) < 200,
+        "double speed retired {switched} instructions per frame, normal {normal}"
+    );
+}
