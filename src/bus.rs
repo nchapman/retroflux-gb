@@ -129,18 +129,32 @@ impl Bus {
         self.poke(address, value);
     }
 
-    /// Read without advancing time. During OAM DMA the CPU sees 0xFF outside
-    /// high RAM and I/O.
+    /// Read without advancing time, honouring an OAM DMA transfer in progress.
     pub fn peek(&self, address: u16) -> u8 {
-        if self.dma.is_active() && !(0xFF00..=0xFFFE).contains(&address) {
-            return 0xFF;
+        if self.dma.is_blocking() {
+            if (0xFE00..=0xFE9F).contains(&address) {
+                return 0xFF;
+            }
+            if self.dma.conflicts_with(address)
+                && let Some(index) = self.dma.current_index()
+            {
+                return self.ppu.oam[index];
+            }
         }
         self.peek_raw(address)
     }
 
     pub fn poke(&mut self, address: u16, value: u8) {
-        if self.dma.is_active() && !(0xFF00..=0xFFFE).contains(&address) {
-            return;
+        if self.dma.is_blocking() {
+            if self.dma.conflicts_with(address)
+                && let Some(index) = self.dma.current_index()
+            {
+                self.ppu.oam[index] = value;
+                return;
+            }
+            if (0xFE00..=0xFE9F).contains(&address) {
+                return;
+            }
         }
         self.poke_raw(address, value);
     }
@@ -271,6 +285,7 @@ impl Bus {
 mod tests {
     use super::*;
     use crate::cartridge::Cartridge;
+    use crate::dma::LENGTH;
 
     fn bus(model: Model) -> Bus {
         let mut rom = vec![0u8; 32 * 1024];
@@ -300,13 +315,56 @@ mod tests {
     }
 
     #[test]
-    fn dma_locks_the_cpu_out_of_rom_but_not_hram() {
+    fn dma_contends_its_source_and_hides_oam_but_leaves_the_rest_alone() {
         let mut bus = bus(Model::Dmg);
+        bus.poke_raw(0xFF40, 0x00); // LCD off, so only the DMA hides OAM
         bus.hram[0x10] = 0x42;
-        bus.dma.start(0xC0);
-        assert_eq!(bus.peek(0x0150), 0xFF);
-        assert_eq!(bus.peek(0xFF90), 0x42);
-        assert_eq!(bus.peek(0xFF46), 0xC0, "the DMA register stays readable");
+        bus.poke_raw(0xC000, 0x5A);
+        bus.poke_raw(0x8000, 0x33);
+        bus.poke_raw(0xFF46, 0xC0);
+        assert_eq!(
+            bus.peek(0xC000),
+            0x5A,
+            "the write cycle itself is unaffected"
+        );
+        bus.idle();
+        assert_eq!(bus.peek(0xC000), 0x5A, "the next cycle too");
+        bus.idle();
+        assert_eq!(
+            bus.peek(0x0150),
+            0x5A,
+            "ROM is contended: the byte being copied"
+        );
+        assert_eq!(bus.peek(0xC000), 0x5A, "the source itself likewise");
+        assert_eq!(bus.peek(0x8000), 0x33, "VRAM is free");
+        assert_eq!(bus.peek(0xFF90), 0x42, "HRAM is free");
+        assert_eq!(bus.peek(0xFF46), 0xC0, "the DMA register reads back");
+        assert_eq!(
+            bus.ppu.oam[0], 0x5A,
+            "one byte per M-cycle from the source page"
+        );
+        bus.idle();
+        assert_eq!(
+            bus.peek(0xFE00),
+            0xFF,
+            "OAM reads as $FF until the copy ends"
+        );
+        bus.poke(0xFE00, 0x77);
+        assert_eq!(
+            bus.ppu.oam[0], 0x5A,
+            "OAM writes are dropped during the copy"
+        );
+        for _ in 0..LENGTH - 2 {
+            bus.idle();
+        }
+        assert_eq!(
+            bus.peek(0xFE00),
+            0xFF,
+            "still hidden for the cycle after the last byte"
+        );
+        bus.idle();
+        assert_eq!(bus.peek(0xFE00), 0x5A, "then OAM is back");
+        assert_eq!(bus.ppu.oam[0x9F], 0x00);
     }
 
     #[test]

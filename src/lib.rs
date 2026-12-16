@@ -109,22 +109,24 @@ impl GameBoy {
     /// One instruction, one halted M-cycle, or one interrupt dispatch.
     fn run_one(&mut self) {
         if self.cpu.halted {
+            // HALT wakes on any pending interrupt, even with IME clear.
             self.bus.idle();
             if self.bus.interrupts().pending() != 0 {
                 self.cpu.halted = false;
             }
         } else {
             self.cpu.step(&mut self.bus);
-            if self.cpu.ei_pending {
-                self.cpu.ime = true;
-                self.cpu.ei_pending = false;
+            if core::mem::take(&mut self.cpu.ei_defer) {
+                // EI takes effect after the instruction that follows it, so
+                // no dispatch happens between the two.
+                return;
             }
         }
-        if !self.cpu.halted && self.cpu.ime {
-            let vector = self.bus.interrupts_mut().acknowledge();
-            if let Some(vector) = vector {
-                self.cpu.service_interrupt(&mut self.bus, vector);
-            }
+        if !self.cpu.halted
+            && self.cpu.ime
+            && let Some(vector) = self.bus.interrupts_mut().acknowledge()
+        {
+            self.cpu.service_interrupt(&mut self.bus, vector);
         }
     }
 

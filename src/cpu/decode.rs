@@ -25,9 +25,10 @@ impl Cpu {
                 bus.write(address.wrapping_add(1), (self.sp >> 8) as u8);
             }
             0x10 => {
-                // STOP: a two-byte instruction. On CGB it performs the speed
-                // switch armed through KEY1; elsewhere it only burns a cycle.
-                self.fetch(bus);
+                // STOP is two bytes but takes a single cycle; the pad byte is
+                // skipped, not read. On CGB it performs the speed switch armed
+                // through KEY1.
+                self.pc = self.pc.wrapping_add(1);
                 bus.speed_switch_requested();
             }
             0x18 => self.relative_jump(bus),
@@ -163,10 +164,7 @@ impl Cpu {
                 bus.idle();
                 self.pc = address;
             }
-            0xE9 => {
-                bus.idle();
-                self.pc = self.hl();
-            }
+            0xE9 => self.pc = self.hl(),
             0xC4 | 0xCC | 0xD4 | 0xDC => {
                 let taken = self.condition((opcode >> 3) & 3);
                 let address = self.fetch_word(bus);
@@ -185,11 +183,11 @@ impl Cpu {
             }
 
             0xC0 | 0xC8 | 0xD0 | 0xD8 => {
+                // Fetch, the condition check, then the two-byte pop.
                 let taken = self.condition((opcode >> 3) & 3);
                 bus.idle();
                 if taken {
                     self.pc = self.pop(bus);
-                    bus.idle();
                 }
             }
             0xC9 => {
@@ -241,9 +239,16 @@ impl Cpu {
             }
             0xF3 => {
                 self.ime = false;
-                self.ei_pending = false;
+                self.ei_defer = false;
             }
-            0xFB => self.ei_pending = true,
+            0xFB => {
+                // IME is set now, but the check right after this EI (and,
+                // if IME was already set, only that one) is what gets skipped.
+                if !self.ime {
+                    self.ei_defer = true;
+                }
+                self.ime = true;
+            }
             0xCB => self.cb(bus),
 
             _ if INVALID.contains(&opcode) => {}

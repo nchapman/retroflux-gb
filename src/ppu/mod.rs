@@ -188,43 +188,43 @@ impl Ppu {
 
     pub fn read(&self, address: u16) -> u8 {
         match address {
-            0x40 => self.lcdc,
-            0x41 => {
+            0xFF40 => self.lcdc,
+            0xFF41 => {
                 let mode = if self.enabled() { self.mode.bits() } else { 0 };
                 (self.stat & 0x78) | 0x80 | if self.ly == self.lyc { 4 } else { 0 } | mode
             }
-            0x42 => self.scy,
-            0x43 => self.scx,
-            0x44 => self.ly,
-            0x45 => self.lyc,
-            0x47 => self.bgp,
-            0x48 => self.obp[0],
-            0x49 => self.obp[1],
-            0x4A => self.wy,
-            0x4B => self.wx,
-            0x4F => self.vram_bank | 0xFE,
+            0xFF42 => self.scy,
+            0xFF43 => self.scx,
+            0xFF44 => self.ly,
+            0xFF45 => self.lyc,
+            0xFF47 => self.bgp,
+            0xFF48 => self.obp[0],
+            0xFF49 => self.obp[1],
+            0xFF4A => self.wy,
+            0xFF4B => self.wx,
+            0xFF4F => self.vram_bank | 0xFE,
             _ => 0xFF,
         }
     }
 
     pub fn write(&mut self, address: u16, value: u8, interrupts: &mut Interrupts) {
         match address {
-            0x40 => self.write_lcdc(value, interrupts),
-            0x41 => {
+            0xFF40 => self.write_lcdc(value, interrupts),
+            0xFF41 => {
                 // Bit 7 reads as 1; the low three bits are read-only.
                 self.stat = value & 0x78;
                 self.evaluate_stat(interrupts);
             }
-            0x42 => self.scy = value,
-            0x43 => self.scx = value,
-            0x45 => {
+            0xFF42 => self.scy = value,
+            0xFF43 => self.scx = value,
+            0xFF45 => {
                 self.lyc = value;
                 self.evaluate_stat(interrupts);
             }
-            0x47 => self.bgp = value,
-            0x48 => self.obp[0] = value,
-            0x49 => self.obp[1] = value,
-            0x4A => {
+            0xFF47 => self.bgp = value,
+            0xFF48 => self.obp[0] = value,
+            0xFF49 => self.obp[1] = value,
+            0xFF4A => {
                 self.wy = value;
                 // The window trigger is checked continuously, not only at
                 // the line start, so a mid-line WY write can open it.
@@ -236,8 +236,8 @@ impl Ppu {
                     self.window_on_line = true;
                 }
             }
-            0x4B => self.wx = value,
-            0x4F if self.model.is_cgb() => self.vram_bank = value & 1,
+            0xFF4B => self.wx = value,
+            0xFF4F if self.model.is_cgb() => self.vram_bank = value & 1,
             _ => {}
         }
     }
@@ -603,9 +603,9 @@ mod tests {
         ppu.ly = 0x05;
         ppu.lyc = 0x05;
         ppu.mode = Mode::Drawing;
-        assert_eq!(ppu.read(0x41), 0x80 | 0x78 | 0x04 | 0x03);
-        ppu.write(0x40, 0x00, &mut Interrupts::default());
-        assert_eq!(ppu.read(0x41) & 0x03, 0, "mode reads 0 with the LCD off");
+        assert_eq!(ppu.read(0xFF41), 0x80 | 0x78 | 0x04 | 0x03);
+        ppu.write(0xFF40, 0x00, &mut Interrupts::default());
+        assert_eq!(ppu.read(0xFF41) & 0x03, 0, "mode reads 0 with the LCD off");
     }
 
     #[test]
@@ -620,7 +620,7 @@ mod tests {
         for _ in 0..LY_UPDATE_DOT {
             ppu.tick(&mut interrupts);
         }
-        assert_eq!(ppu.read(0x44), 144);
+        assert_eq!(ppu.read(0xFF44), 144);
         assert_eq!(interrupts.flagged & VBLANK, VBLANK);
     }
 
@@ -631,9 +631,9 @@ mod tests {
         ppu.frame[10][10] = 0x1234;
         ppu.line = 50;
         ppu.ly = 50;
-        ppu.write(0x40, 0x11, &mut interrupts);
-        assert_eq!(ppu.read(0x44), 0);
+        ppu.write(0xFF40, 0x11, &mut interrupts);
+        assert_eq!(ppu.read(0xFF44), 0);
         assert_eq!(ppu.frame[10][10], DMG_SHADES[0]);
-        assert_eq!(ppu.read(0x41) & 0x03, 0);
+        assert_eq!(ppu.read(0xFF41) & 0x03, 0);
     }
 }

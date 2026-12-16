@@ -1,11 +1,12 @@
 //! Run a cartridge and print each instruction's registers, for debugging.
 //!
 //! ```sh
-//! cargo run --release --example trace -- <rom> [instructions|cycles<N>] [every<K>] [until=<pc>]
+//! cargo run --release --example trace -- <rom> [instructions|cycles<N>] [every<K>] [until=<pc>] [peek=<hex>,<count>...]
 //! ```
 //!
 //! With `until=`, stop when the CPU reaches that pc and print the preceding
-//! instructions from a ring buffer instead of sampling.
+//! instructions from a ring buffer instead of sampling. Each `peek=` dumps
+//! that many bytes of memory when the run ends.
 
 use std::{collections::VecDeque, env, fs};
 
@@ -27,10 +28,21 @@ fn main() {
     let every: u64 = args
         .next()
         .map_or(1, |arg| arg.parse().expect("print period"));
-    let until: Option<u16> = args.next().and_then(|arg| {
-        arg.strip_prefix("until=")
-            .map(|pc| u16::from_str_radix(pc, 16).expect("hex pc"))
-    });
+    let mut until = None;
+    let mut peeks = Vec::new();
+    for arg in args {
+        if let Some(pc) = arg.strip_prefix("until=") {
+            until = Some(u16::from_str_radix(pc, 16).expect("hex pc"));
+        } else if let Some(list) = arg.strip_prefix("peek=") {
+            for range in list.split(',') {
+                let (address, count) = range.split_once(':').expect("peek=<hex addr>:<count>");
+                peeks.push((
+                    u16::from_str_radix(address, 16).expect("hex address"),
+                    usize::from_str_radix(count, 16).expect("hex count"),
+                ));
+            }
+        }
+    }
 
     let rom = fs::read(&path).expect("read cartridge");
     let mut game_boy =
@@ -55,6 +67,12 @@ fn main() {
     for line in recent {
         println!("{line}");
     }
+    for (address, count) in peeks {
+        let bytes: Vec<String> = (0..count)
+            .map(|offset| format!("{:02x}", game_boy.bus().peek_raw(address + offset as u16)))
+            .collect();
+        println!("{address:04x}: {}", bytes.join(" "));
+    }
     println!("serial: {:02x?}", game_boy.serial_output());
 }
 
@@ -73,8 +91,8 @@ fn describe(game_boy: &GameBoy) -> String {
         cpu.de(),
         cpu.hl(),
         cpu.sp,
-        bus.ppu.read(0x44),
-        bus.ppu.read(0x41) & 3,
+        bus.ppu.read(0xFF44),
+        bus.ppu.read(0xFF41) & 3,
         bus.interrupts().flagged,
         bus.interrupts().enabled,
     )

@@ -1,53 +1,95 @@
-//! OAM DMA ($FF46). Writing a source page starts a 160-byte copy into OAM
-//! that takes one M-cycle per byte. While it runs the CPU is locked out of
-//! everything except high RAM, and $FF46 reads back the source page.
+//! OAM DMA (`$FF46`). Writing a source page schedules a 160-byte copy into
+//! OAM at one byte per M-cycle. The copy begins two M-cycles after the write,
+//! so the instruction after the write still sees OAM, and from then until the
+//! cycle after the last byte the CPU is locked out of everything except
+//! `$FF00-$FFFE`: reads return `$FF` and writes are ignored.
+//!
+//! Writing again during a transfer does not stop it; the running copy goes on
+//! until the new one begins. The register reads back the last value written.
+//!
+//! The CPU is not halted: it keeps fetching and executing, and OAM reads
+//! return `$FF` while the copy runs. Only the memory the transfer is reading
+//! from is contended, and a CPU access there returns the byte the transfer is
+//! copying (a ROM-, SRAM- or WRAM-sourced copy contends everything below
+//! `$FE00` except VRAM; a VRAM-sourced one contends only VRAM).
 
 pub const LENGTH: u8 = 0xA0;
+/// M-cycles between the register write and the first copied byte.
+const START_DELAY: u8 = 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OamDma {
+    register: u8,
+    /// Source page of the running copy, fixed when it began.
     source_page: u8,
-    /// Bytes left to copy; zero when idle.
-    remaining: u8,
+    /// Bytes of `LENGTH` copied so far; `LENGTH` once the copy is done but
+    /// the CPU is still locked out for that cycle.
+    index: u8,
+    running: bool,
+    /// M-cycles left before the scheduled start takes effect.
+    start_delay: u8,
 }
 
 impl OamDma {
-    pub fn is_active(&self) -> bool {
-        self.remaining != 0
+    /// Whether CPU accesses outside `$FF00-$FFFE` are blocked right now.
+    pub fn is_blocking(&self) -> bool {
+        self.running
     }
 
     pub fn read_register(&self) -> u8 {
-        if self.is_active() {
-            self.source_page
-        } else {
-            0xFF
-        }
+        self.register
     }
 
     pub fn start(&mut self, page: u8) {
-        self.source_page = page;
-        self.remaining = LENGTH;
+        self.register = page;
+        self.start_delay = START_DELAY;
     }
 
-    /// Source address of the next byte to copy.
-    pub fn next_source(&self) -> u16 {
-        (self.source_page as u16) << 8 | (LENGTH - self.remaining) as u16
+    /// Whether a CPU access to `address` contends with the running transfer.
+    pub fn conflicts_with(&self, address: u16) -> bool {
+        let in_vram = (0x8000..=0x9FFF).contains(&address);
+        match self.source_page {
+            0x80..=0x9F => in_vram,
+            0x00..=0x7F | 0xA0..=0xDF => address < 0xFE00 && !in_vram,
+            _ => false,
+        }
     }
 
-    /// Consume one M-cycle of the transfer: the source address and OAM
-    /// index of the byte to copy, or None when idle.
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
+    /// OAM index of the byte copied in the current M-cycle, if any.
+    pub fn current_index(&self) -> Option<usize> {
+        (self.running && self.index > 0).then_some(self.index as usize - 1)
+    }
+
+    /// Advance one M-cycle: the source address and OAM index of the byte to
+    /// copy now, or None when this cycle copies nothing.
     pub fn step(&mut self) -> Option<(u16, usize)> {
-        if !self.is_active() {
+        if self.running && self.index == LENGTH {
+            self.running = false;
+        }
+        if self.start_delay != 0 {
+            self.start_delay -= 1;
+            if self.start_delay == 0 {
+                self.source_page = self.register;
+                self.index = 0;
+                self.running = true;
+            }
+        }
+        if !self.running || self.index == LENGTH {
             return None;
         }
-        let index = (LENGTH - self.remaining) as usize;
-        let source = self.next_source();
-        self.remaining -= 1;
+        let source = (self.source_page as u16) << 8 | self.index as u16;
+        let index = self.index as usize;
+        self.index += 1;
         Some((source, index))
     }
 
     pub fn cancel(&mut self) {
-        self.remaining = 0;
+        self.running = false;
+        self.start_delay = 0;
     }
 }
 
@@ -56,21 +98,80 @@ mod tests {
     use super::*;
 
     #[test]
-    fn copies_160_bytes_one_per_cycle_then_reports_idle() {
+    fn copy_starts_two_cycles_after_the_write_and_locks_oam_for_160() {
         let mut dma = OamDma::default();
-        let mut oam = [0u8; 0xA0];
-        assert_eq!(dma.read_register(), 0xFF);
+        // The write cycle has already passed; the next M-cycle is the one
+        // after it (OAM still accessible), then the copy begins.
         dma.start(0xC0);
-        assert_eq!(dma.read_register(), 0xC0);
-        let source = |address: u16| (address & 0xFF) as u8 ^ 0x5A;
-        for i in 0..LENGTH {
-            assert!(dma.is_active());
-            let (address, index) = dma.step().unwrap();
-            assert_eq!(index, i as usize);
-            oam[index] = source(address);
-            assert_eq!(oam[i as usize], i ^ 0x5A);
+        assert!(!dma.is_blocking());
+        assert_eq!(dma.step(), None, "the cycle after the write copies nothing");
+        assert!(!dma.is_blocking());
+        for index in 0..LENGTH {
+            assert_eq!(dma.step(), Some((0xC000 + index as u16, index as usize)));
+            assert!(
+                dma.is_blocking(),
+                "locked from the first byte through byte {index}"
+            );
         }
-        assert!(!dma.is_active());
-        assert_eq!(dma.read_register(), 0xFF);
+        assert!(
+            dma.is_blocking(),
+            "the cycle after the last byte is still locked"
+        );
+        assert_eq!(dma.step(), None);
+        assert!(!dma.is_blocking(), "then OAM is back");
+    }
+
+    #[test]
+    fn a_restart_lets_the_running_copy_continue_until_the_new_one_begins() {
+        let mut dma = OamDma::default();
+        dma.start(0xC0);
+        dma.step();
+        assert_eq!(dma.step(), Some((0xC000, 0)));
+        dma.start(0x80);
+        assert_eq!(
+            dma.step(),
+            Some((0xC001, 1)),
+            "previous transfer keeps going"
+        );
+        assert_eq!(
+            dma.step(),
+            Some((0x8000, 0)),
+            "the new one restarts from its page"
+        );
+        assert_eq!(dma.read_register(), 0x80);
+    }
+
+    #[test]
+    fn only_the_source_area_is_contended() {
+        let mut dma = OamDma::default();
+        dma.start(0x80);
+        dma.step();
+        dma.step();
+        assert!(dma.conflicts_with(0x8000), "VRAM-sourced copy");
+        assert!(!dma.conflicts_with(0xFDFF), "WRAM is free");
+        assert!(!dma.conflicts_with(0x0000));
+        assert_eq!(dma.current_index(), Some(0));
+
+        dma.cancel();
+        dma.start(0xC0);
+        dma.step();
+        dma.step();
+        assert!(dma.is_running());
+        assert!(
+            dma.conflicts_with(0xFDFF),
+            "WRAM-sourced copy contends WRAM"
+        );
+        assert!(dma.conflicts_with(0x0150), "and ROM");
+        assert!(!dma.conflicts_with(0x8000), "but not VRAM");
+        assert!(!dma.conflicts_with(0xFF80), "nor HRAM");
+    }
+
+    #[test]
+    fn register_reads_back_the_last_written_value() {
+        let mut dma = OamDma::default();
+        dma.start(0x80);
+        assert_eq!(dma.read_register(), 0x80);
+        dma.cancel();
+        assert_eq!(dma.read_register(), 0x80);
     }
 }

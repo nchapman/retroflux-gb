@@ -32,7 +32,8 @@ pub struct Cpu {
     /// and by accepting an interrupt.
     pub ime: bool,
     /// EI executed; `ime` is raised once the following instruction completes.
-    pub ei_pending: bool,
+    /// Set by EI: the interrupt check after the next instruction is skipped.
+    pub ei_defer: bool,
     pub halted: bool,
     /// HALT executed with IME clear and an interrupt pending: the next
     /// opcode byte is fetched twice.
@@ -53,7 +54,7 @@ impl Default for Cpu {
             sp: 0,
             pc: 0x0100,
             ime: false,
-            ei_pending: false,
+            ei_defer: false,
             halted: false,
             halt_bug: false,
         }
@@ -236,11 +237,14 @@ impl Cpu {
 
     fn halt(&mut self, bus: &mut Bus) {
         let pending = bus.interrupts().pending() != 0;
-        if pending && !(self.ime || self.ei_pending) {
-            self.halt_bug = true;
-        } else {
+        if !pending {
             self.halted = true;
+        } else if !self.ime {
+            // HALT with IME clear and an interrupt pending: the byte after
+            // HALT is read twice instead of halting.
+            self.halt_bug = true;
         }
+        // With IME set and an interrupt pending, HALT is just a 4-cycle NOP.
     }
 }
 
@@ -311,6 +315,11 @@ mod tests {
     /// A DMG bus with `program` at the reset entry point, and a post-boot CPU
     /// pointed at it. Returns the M-cycles the run took.
     fn run(program: &[u8], steps: usize) -> (Cpu, Bus) {
+        run_with_flags(program, steps, 0)
+    }
+
+    /// [`run`] with the flags register preset.
+    fn run_with_flags(program: &[u8], steps: usize, flags: u8) -> (Cpu, Bus) {
         let mut rom = vec![0u8; 32 * 1024];
         rom[0x143] = 0x00;
         rom[0x14D] = rom[0x134..=0x14C]
@@ -322,10 +331,114 @@ mod tests {
             Model::Dmg,
         );
         let mut cpu = Cpu::post_boot(Model::Dmg);
+        cpu.f = flags;
         for _ in 0..steps {
             cpu.step(&mut bus);
         }
         (cpu, bus)
+    }
+
+    /// Documented T-cycle counts for every opcode; branches list
+    /// (not taken, taken). Mirrors the SM83 instruction table.
+    fn expected_cycles(opcode: u8) -> (u32, u32) {
+        let low = opcode & 7;
+        match opcode {
+            0x00 | 0x07 | 0x0F | 0x17 | 0x1F | 0x27 | 0x2F | 0x37 | 0x3F | 0xF3 | 0xFB | 0x10
+            | 0xE9 => (4, 4),
+            0xF9 => (8, 8),
+            0x08 => (20, 20),
+            0x18 => (12, 12),
+            0x20 | 0x28 | 0x30 | 0x38 => (8, 12),
+            0xC3 => (16, 16),
+            0xC2 | 0xCA | 0xD2 | 0xDA => (12, 16),
+            0xCD => (24, 24),
+            0xC4 | 0xCC | 0xD4 | 0xDC => (12, 24),
+            0xC7 | 0xCF | 0xD7 | 0xDF | 0xE7 | 0xEF | 0xF7 | 0xFF => (16, 16),
+            0xC0 | 0xC8 | 0xD0 | 0xD8 => (8, 16),
+            0xC9 | 0xD9 => (16, 16),
+            0xC1 | 0xD1 | 0xE1 | 0xF1 => (12, 12),
+            0xC5 | 0xD5 | 0xE5 | 0xF5 => (16, 16),
+            0x01 | 0x11 | 0x21 | 0x31 => (12, 12),
+            0x02 | 0x12 | 0x22 | 0x32 | 0x0A | 0x1A | 0x2A | 0x3A => (8, 8),
+            0x03 | 0x13 | 0x23 | 0x33 | 0x0B | 0x1B | 0x2B | 0x3B => (8, 8),
+            0x09 | 0x19 | 0x29 | 0x39 => (8, 8),
+            0xE8 => (16, 16),
+            0xF8 => (12, 12),
+            0x04 | 0x0C | 0x14 | 0x1C | 0x24 | 0x2C | 0x3C | 0x05 | 0x0D | 0x15 | 0x1D | 0x25
+            | 0x2D | 0x3D => (4, 4),
+            0x34 | 0x35 => (12, 12),
+            0x06 | 0x0E | 0x16 | 0x1E | 0x26 | 0x2E | 0x3E => (8, 8),
+            0x36 => (12, 12),
+            0x40..=0x7F if opcode != 0x76 => {
+                if low == 6 || (opcode >> 3) & 7 == 6 {
+                    (8, 8)
+                } else {
+                    (4, 4)
+                }
+            }
+            0x80..=0xBF => {
+                if low == 6 {
+                    (8, 8)
+                } else {
+                    (4, 4)
+                }
+            }
+            0xC6 | 0xCE | 0xD6 | 0xDE | 0xE6 | 0xEE | 0xF6 | 0xFE => (8, 8),
+            0xE0 | 0xF0 => (12, 12),
+            0xE2 | 0xF2 => (8, 8),
+            0xEA | 0xFA => (16, 16),
+            // HALT, CB prefix and the invalid opcodes are covered separately.
+            _ => (0, 0),
+        }
+    }
+
+    fn cycles_for(opcode: u8, flags: u8) -> u64 {
+        // Operand bytes are 0x00 (n), 0x0050 (d16, inside ROM) and 0xC000 (d16
+        // data); (HL) is 0x014D, which reads ROM and ignores writes.
+        run_with_flags(&[opcode, 0x00, 0x50, 0x01, 0x00, 0xC0], 1, flags)
+            .1
+            .dots()
+    }
+
+    #[test]
+    fn every_opcode_takes_its_documented_cycles() {
+        for opcode in 0u8..=0xFF {
+            let (not_taken, taken) = expected_cycles(opcode);
+            if not_taken == 0 {
+                continue;
+            }
+            // Flags clear: NZ and NC are taken, Z and C are not.
+            let (flags_clear, z_and_c) = if taken != not_taken && (opcode >> 3) & 1 == 1 {
+                (not_taken, taken)
+            } else if taken != not_taken {
+                (taken, not_taken)
+            } else {
+                (not_taken, taken)
+            };
+            assert_eq!(
+                cycles_for(opcode, 0),
+                flags_clear as u64,
+                "opcode {opcode:#04x}, flags clear"
+            );
+            assert_eq!(
+                cycles_for(opcode, FLAG_Z | FLAG_C),
+                z_and_c as u64,
+                "opcode {opcode:#04x}, Z and C set"
+            );
+        }
+    }
+
+    #[test]
+    fn cb_opcodes_take_8_cycles_except_memory_ones() {
+        for opcode in 0u8..=0xFF {
+            let expected = match opcode & 7 {
+                6 if (0x40..=0x7F).contains(&opcode) => 12, // BIT n,(HL)
+                6 => 16,
+                _ => 8,
+            };
+            let (_, bus) = run(&[0xCB, opcode], 1);
+            assert_eq!(bus.dots(), expected, "CB {opcode:#04x}");
+        }
     }
 
     #[test]
