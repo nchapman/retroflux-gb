@@ -1,7 +1,7 @@
 //! Run a cartridge and print each instruction's registers, for debugging.
 //!
 //! ```sh
-//! cargo run --release --example trace -- <rom> [instructions|cycles<N>] [every<K>] [until=<pc>] [peek=<hex>,<count>...]
+//! cargo run --release --example trace -- <rom> [instructions|cycles<N>] [every<K>] [until=<pc>] [nth=<n>] [peek=<hex>:<count>...] [model=cgb|dmg]
 //! ```
 //!
 //! With `until=`, stop when the CPU reaches that pc (the `nth=` hit, default 1)
@@ -32,8 +32,15 @@ fn main() {
     let mut until = None;
     let mut nth = 1usize;
     let mut peeks = Vec::new();
+    let mut model = ModelPreference::Force(Model::Dmg);
     for arg in args {
-        if let Some(pc) = arg.strip_prefix("until=") {
+        if let Some(name) = arg.strip_prefix("model=") {
+            model = match name {
+                "cgb" => ModelPreference::Force(Model::Cgb),
+                "dmg" => ModelPreference::Force(Model::Dmg),
+                other => panic!("unknown model {other}"),
+            };
+        } else if let Some(pc) = arg.strip_prefix("until=") {
             until = Some(u16::from_str_radix(pc, 16).expect("hex pc"));
         } else if let Some(count) = arg.strip_prefix("nth=") {
             nth = count.parse().expect("hit number");
@@ -49,8 +56,7 @@ fn main() {
     }
 
     let rom = fs::read(&path).expect("read cartridge");
-    let mut game_boy =
-        GameBoy::new(&rom, ModelPreference::Force(Model::Dmg)).expect("load cartridge");
+    let mut game_boy = GameBoy::new(&rom, model).expect("load cartridge");
 
     let mut recent = VecDeque::new();
     while game_boy.bus().dots() < budget {

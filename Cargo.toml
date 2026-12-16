@@ -21,6 +21,8 @@ retroflux-sdk = { path = "../retroflux/crates/retroflux-sdk" }
 
 [dev-dependencies]
 retroflux-test-host = { path = "../retroflux/crates/retroflux-test-host" }
+blake3 = "1.8"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [lints.rust]
 unsafe_code = "forbid"

@@ -1,0 +1,40 @@
+# Playability sample: commercial games that must boot and run through the
+# native core. Each line is `blake3-of-rom  <zip under $RETROFLUX_GB_ROMS>`;
+# the zip holds exactly one ROM. No ROM is ever committed. Chosen to cover
+# DMG and CGB models, ROM-only, MBC1 (+RAM), MBC2, MBC3 (+RTC), MBC5 (+RAM)
+# and HuC1 (+RAM).
+# Playability sample: commercial games that must boot and run through the
+# native core. Each line is `blake3-of-rom  <zip under $RETROFLUX_GB_ROMS>`;
+# the zip holds exactly one ROM. No ROM is ever committed. Regenerate lines
+# with `cargo run --example smoke-digests -- <rom root> <zip>...`.
+#
+# DMG games: ROM-only, MBC1, MBC1+RAM, MBC2, MBC3, MBC3+RTC?, HuC1+RAM, MBC5.
+# CGB games (run as CGB by the Auto model): MBC1+RAM, MBC5+RAM, MBC3+RTC.
+
+# DMG, ROM-only
+e16890cb52fe5f0c20c1ad89e1e1a56bb2958b1be8d8124f05f3776e956c41f7  Nintendo - Game Boy/Tetris (World) (Rev 1).zip
+# DMG, MBC1
+c74781b5150ca9b46e7362d8e78974b09c4906193704e80c95d4cf05273cd1d4  Nintendo - Game Boy/Super Mario Land (World) (Rev 1).zip
+# DMG, MBC1+RAM+BAT (SGB enhanced)
+b92860ba07649eefa0fc446680d5e8a7b66da968c1216238b27dd5aef193e1ef  Nintendo - Game Boy/Donkey Kong Land (USA, Europe) (SGB Enhanced).zip
+9d76e1e8b2bafe422d896d897b51b01b407596da0407b49d78c5bf57791f20ff  Nintendo - Game Boy/Kirby's Dream Land 2 (USA, Europe) (SGB Enhanced).zip
+# DMG, MBC2+RAM
+9a30673239eeed695dc3375a99cd23b7573ec90a6ae4d2fc938297581376464c  Nintendo - Game Boy/Final Fantasy Adventure (USA).zip
+# DMG, MBC3+RAM+BAT
+26362b30d69e2c9f2fb8fec83eae65da46e700e0b8fd0f8c8d7c64b43562b5e7  Nintendo - Game Boy/Pokemon - Red Version (USA, Europe) (SGB Enhanced).zip
+# DMG, HuC1+RAM+BAT
+c8ed5906502219d5625261cfa5f3d74df72b889cbfcf39b268ec465b25f5d195  Nintendo - Game Boy/Chousoku Spinner (Japan) (SGB Enhanced).zip
+# CGB compatible (CGB+SGB enhanced), MBC5+RAM+BAT
+45f8254e8ab7ba35cc84153c47bc0e1b78ecc5a3ef89978b767021c43eb99075  Nintendo - Game Boy/Pokemon - Yellow Version - Special Pikachu Edition (USA, Europe) (CGB+SGB Enhanced).zip
+# CGB compatible (GB compatible), HuC1
+7f7da802ec6b6eefc52bdb4b836d91e53c887dc1ade976bba2e154deb7375a86  Nintendo - Game Boy Color/Robopon - Sun Version (USA) (SGB Enhanced) (GB Compatible).zip
+# CGB compatible (GB compatible), MBC5+RAM+BAT
+1c6af6106394ab1056adaf537ff467e14e1834762e2e8f23b48ed1214fbe5a96  Nintendo - Game Boy Color/Legend of Zelda, The - Link's Awakening DX (USA, Europe) (Rev 2) (SGB Enhanced) (GB Compatible).zip
+# CGB only, MBC5+RAM+BAT
+c3be1b6e500acfe7070fd756df337f5ff409dec10a8a72e1d671e93e39d51a4a  Nintendo - Game Boy Color/Super Mario Bros. Deluxe (USA, Europe) (Rev 1).zip
+00a1a97541f9174f51654f695f9ff13bc018b9cd22674f1c5eb5b852f8299c30  Nintendo - Game Boy Color/Wario Land 3 (World) (En,Ja).zip
+622a2f71ed4c88ea4d0d1c46b7e9a89e2816020682bf1e9f04147bc9c0f8d3c7  Nintendo - Game Boy Color/Mario Golf (USA).zip
+# CGB compatible (GB compatible), MBC1+RAM+BAT
+b1c3c2132f3956c68dd7f86cb290473b1973894173599da90c3b13367aa52340  Nintendo - Game Boy Color/Tetris DX (World) (SGB Enhanced) (GB Compatible).zip
+# CGB only, MBC3+RAM+BAT+RTC
+ea796d08ed85b3664eb2f156728cba5eb5b10c2f1231b9ecd60d3e15c0028554  Nintendo - Game Boy Color/Pokemon - Crystal Version (USA, Europe) (Rev 1).zip
