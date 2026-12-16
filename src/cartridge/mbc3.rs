@@ -12,6 +12,8 @@ const CYCLES_PER_SECOND: u32 = 4_194_304;
 const SECONDS: usize = 0;
 const DAY_HIGH: usize = 4;
 
+use crate::state::{Reader, StateError, StateValue, Writer};
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rtc {
     live: [u8; 5],
@@ -175,5 +177,32 @@ impl Mbc3 {
             }
             _ => {}
         }
+    }
+}
+
+impl Mbc3 {
+    pub const STATE_BYTES: usize = bool::SIZE + 2 * u8::SIZE + 16;
+
+    /// Writes [`Self::STATE_BYTES`] and returns that size.
+    pub fn save(&self, writer: &mut Writer<'_>) -> usize {
+        writer.put(self.ram_enabled);
+        writer.put(self.rom_bank);
+        writer.put(self.ram_bank);
+        match &self.rtc {
+            Some(rtc) => writer.put_slice(&rtc.to_bytes()),
+            None => writer.put_slice(&[0; 16]),
+        }
+        Self::STATE_BYTES
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.ram_enabled = reader.get()?;
+        self.rom_bank = reader.get()?;
+        self.ram_bank = reader.get()?;
+        let clock = reader.get_slice(16)?;
+        if let Some(rtc) = &mut self.rtc {
+            rtc.from_bytes(clock);
+        }
+        Ok(())
     }
 }

@@ -8,6 +8,7 @@ mod decode;
 
 use crate::bus::Bus;
 use crate::model::Model;
+use crate::state::{Reader, StateError, StateValue, Writer};
 
 pub const FLAG_Z: u8 = 0x80;
 pub const FLAG_N: u8 = 0x40;
@@ -283,6 +284,50 @@ fn add_offset(base: u16, offset: i8) -> (u16, u8) {
         base.wrapping_add_signed(offset as i16),
         flags(false, false, half, carry),
     )
+}
+
+impl Cpu {
+    /// Register file and interrupt state, as the save-state image stores it.
+    pub const STATE_BYTES: usize = 8 * u8::SIZE + 2 * u16::SIZE + 3 * bool::SIZE + u64::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        for register in [
+            self.a, self.f, self.b, self.c, self.d, self.e, self.h, self.l,
+        ] {
+            writer.put(register);
+        }
+        writer.put(self.sp);
+        writer.put(self.pc);
+        writer.put(self.ime);
+        writer.put(self.ei_defer);
+        writer.put(self.halted);
+        writer.put(self.halt_bug);
+        writer.put(self.instructions);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        for register in [
+            &mut self.a,
+            &mut self.f,
+            &mut self.b,
+            &mut self.c,
+            &mut self.d,
+            &mut self.e,
+            &mut self.h,
+            &mut self.l,
+        ] {
+            *register = reader.get()?;
+        }
+        self.sp = reader.get()?;
+        self.pc = reader.get()?;
+        self.ime = reader.get()?;
+        self.ei_defer = reader.get()?;
+        self.halted = reader.get()?;
+        self.halt_bug = reader.get()?;
+        self.instructions = reader.get()?;
+        self.f &= 0xF0;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

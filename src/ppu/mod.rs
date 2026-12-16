@@ -9,6 +9,7 @@ mod render;
 
 use crate::interrupt::{Interrupts, STAT, VBLANK};
 use crate::model::Model;
+use crate::state::{Reader, StateError, StateValue, Writer};
 use render::{Fetcher, Fifo, Sprite, SpriteFetcher, SpritePixel, TileLayout};
 
 pub const WIDTH: usize = 160;
@@ -801,6 +802,179 @@ impl Ppu {
         }
         let shade = (self.obp[pixel.palette as usize] >> (pixel.shade * 2)) & 3;
         DMG_SHADES[shade as usize]
+    }
+}
+
+impl PaletteRam {
+    const STATE_BYTES: usize = PALETTE_ENTRIES * u16::SIZE + u8::SIZE;
+
+    fn save(&self, writer: &mut Writer<'_>) {
+        writer.put(self.colors);
+        writer.put(self.index);
+    }
+
+    fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.colors = reader.get()?;
+        self.index = reader.get()?;
+        Ok(())
+    }
+}
+
+impl Ppu {
+    /// Fixed size of the save-state section: memories, registers, and the
+    /// in-flight line (fetchers, FIFOs, sprite list).
+    pub const STATE_BYTES: usize = 0x4000
+        + 0xA0
+        + WIDTH * HEIGHT * u16::SIZE
+        + Model::SIZE
+        + 2 * PaletteRam::STATE_BYTES
+        + 13 * u8::SIZE
+        + u16::SIZE
+        + Mode::SIZE
+        + 7 * u8::SIZE
+        + u16::SIZE
+        + MAX_SPRITES * Sprite::SIZE
+        + 2 * u8::SIZE
+        + SpriteFetcher::STATE_BYTES
+        + Fetcher::STATE_BYTES
+        + 4 * u8::SIZE
+        + u16::SIZE
+        + Fifo::<render::BgPixel>::STATE_BYTES
+        + Fifo::<SpritePixel, { MAX_SPRITES * 8 }>::STATE_BYTES
+        + 2 * u8::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        writer.put_slice(&self.vram[..]);
+        writer.put_slice(&self.oam);
+        for row in &self.frame[..] {
+            for pixel in row {
+                writer.put(*pixel);
+            }
+        }
+        writer.put(self.model);
+        self.bg_palette.save(writer);
+        self.obj_palette.save(writer);
+        writer.put(self.hdma_request);
+        for register in [
+            self.lcdc,
+            self.stat,
+            self.scy,
+            self.scx,
+            self.ly,
+            self.lyc,
+            self.bgp,
+            self.obp[0],
+            self.obp[1],
+            self.wy,
+            self.wx,
+            self.vram_bank,
+            self.line,
+        ] {
+            writer.put(register);
+        }
+        writer.put(self.dot);
+        writer.put(self.mode);
+        writer.put(self.window_line);
+        for flag in [
+            self.window_triggered,
+            self.window_active,
+            self.lyc_match,
+            self.stat_line,
+            self.brief_hblank,
+        ] {
+            writer.put(flag);
+        }
+        writer.put(self.hblank_dot);
+        for sprite in &self.sprites {
+            writer.put(*sprite);
+        }
+        writer.put(self.sprite_count as u8);
+        writer.put(self.next_sprite as u8);
+        self.sprite_fetcher.save(writer);
+        self.fetcher.save(writer);
+        for byte in [
+            self.fetch_column,
+            self.tiles_pushed,
+            self.pixel_x,
+            self.discarded,
+        ] {
+            writer.put(byte);
+        }
+        writer.put(self.fetch_delay);
+        self.bg_fifo.save(writer);
+        self.obj_fifo.save(writer);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.vram.copy_from_slice(reader.get_slice(0x4000)?);
+        self.oam.copy_from_slice(reader.get_slice(0xA0)?);
+        for row in &mut self.frame[..] {
+            for pixel in row {
+                *pixel = reader.get()?;
+            }
+        }
+        self.model = reader.get()?;
+        self.bg_palette.load(reader)?;
+        self.obj_palette.load(reader)?;
+        self.hdma_request = reader.get()?;
+        self.lcdc = reader.get()?;
+        self.stat = reader.get()?;
+        self.scy = reader.get()?;
+        self.scx = reader.get()?;
+        self.ly = reader.get()?;
+        self.lyc = reader.get()?;
+        self.bgp = reader.get()?;
+        self.obp[0] = reader.get()?;
+        self.obp[1] = reader.get()?;
+        self.wy = reader.get()?;
+        self.wx = reader.get()?;
+        self.vram_bank = reader.get()?;
+        self.line = reader.get()?;
+        self.dot = reader.get()?;
+        self.mode = reader.get()?;
+        self.window_line = reader.get()?;
+        self.window_triggered = reader.get()?;
+        self.window_active = reader.get()?;
+        self.lyc_match = reader.get()?;
+        self.stat_line = reader.get()?;
+        self.brief_hblank = reader.get()?;
+        self.hblank_dot = reader.get()?;
+        for sprite in &mut self.sprites {
+            *sprite = reader.get()?;
+        }
+        let sprite_count = reader.get::<u8>()? as usize;
+        let next_sprite = reader.get::<u8>()? as usize;
+        self.sprite_fetcher.load(reader)?;
+        self.fetcher.load(reader)?;
+        self.fetch_column = reader.get()?;
+        self.tiles_pushed = reader.get()?;
+        self.pixel_x = reader.get()?;
+        self.discarded = reader.get()?;
+        self.fetch_delay = reader.get()?;
+        self.bg_fifo.load(reader)?;
+        self.obj_fifo.load(reader)?;
+        if sprite_count > MAX_SPRITES || next_sprite > MAX_SPRITES {
+            return Err(StateError::Corrupt);
+        }
+        self.sprite_count = sprite_count;
+        self.next_sprite = next_sprite;
+        Ok(())
+    }
+}
+
+impl crate::state::StateValue for Mode {
+    const SIZE: usize = 1;
+    fn write(&self, writer: &mut crate::state::Writer<'_>) {
+        writer.put(self.bits());
+    }
+    fn read(reader: &mut crate::state::Reader<'_>) -> Result<Self, crate::state::StateError> {
+        match reader.get::<u8>()? {
+            0 => Ok(Self::Hblank),
+            1 => Ok(Self::Vblank),
+            2 => Ok(Self::OamScan),
+            3 => Ok(Self::Drawing),
+            _ => Err(crate::state::StateError::Corrupt),
+        }
     }
 }
 

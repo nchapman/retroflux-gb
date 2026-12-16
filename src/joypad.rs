@@ -4,6 +4,7 @@
 //! input line requests the joypad interrupt.
 
 use crate::interrupt::{Interrupts, JOYPAD};
+use crate::state::{Reader, StateError, StateValue, Writer};
 
 /// Button identifiers are the four low bits, ordered to match the register.
 pub const A: u8 = 1 << 0;
@@ -85,6 +86,23 @@ impl Joypad {
             interrupts.request(JOYPAD);
         }
         self.buttons = buttons;
+    }
+}
+
+impl Joypad {
+    pub const STATE_BYTES: usize = 3 * u8::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        writer.put(self.select);
+        writer.put(self.buttons.actions);
+        writer.put(self.buttons.directions);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.select = reader.get()?;
+        self.buttons.actions = reader.get()?;
+        self.buttons.directions = reader.get()?;
+        Ok(())
     }
 }
 

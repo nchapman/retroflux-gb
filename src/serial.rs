@@ -17,6 +17,7 @@
 //! transfer, as Gambatte does.
 
 use crate::interrupt::{Interrupts, SERIAL};
+use crate::state::{Reader, StateError, StateValue, Writer};
 use std::collections::VecDeque;
 
 /// T-cycles per bit at the default 8192 Hz shift clock.
@@ -128,6 +129,30 @@ impl Serial {
 fn edges_before(time: u64, period: u64) -> u64 {
     let phase = CLOCK_PHASE % period;
     time.saturating_sub(phase).div_ceil(period)
+}
+
+impl Serial {
+    /// Transfer state; the bytes already shifted out are not machine state.
+    pub const STATE_BYTES: usize = 3 * u8::SIZE + u64::SIZE + u32::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        writer.put(self.sb);
+        writer.put(self.sc);
+        writer.put(self.cgb);
+        writer.put(self.clock);
+        writer.put(self.remaining_edges);
+        writer.put(self.period);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.sb = reader.get()?;
+        self.sc = reader.get()?;
+        self.cgb = reader.get()?;
+        self.clock = reader.get()?;
+        self.remaining_edges = reader.get()?;
+        self.period = reader.get()?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

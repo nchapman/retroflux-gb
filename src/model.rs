@@ -49,3 +49,17 @@ impl ModelPreference {
         }
     }
 }
+
+impl crate::state::StateValue for Model {
+    const SIZE: usize = 1;
+    fn write(&self, writer: &mut crate::state::Writer<'_>) {
+        writer.put(u8::from(*self == Self::Cgb));
+    }
+    fn read(reader: &mut crate::state::Reader<'_>) -> Result<Self, crate::state::StateError> {
+        match reader.get::<u8>()? {
+            0 => Ok(Self::Dmg),
+            1 => Ok(Self::Cgb),
+            _ => Err(crate::state::StateError::Corrupt),
+        }
+    }
+}

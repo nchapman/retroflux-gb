@@ -14,8 +14,10 @@ pub mod joypad;
 pub mod model;
 pub mod ppu;
 pub mod serial;
+pub mod state;
 pub mod timer;
 
+use crate::state::{Reader, StateError, StateValue, Writer};
 use std::fmt;
 
 use bus::Bus;
@@ -58,6 +60,7 @@ impl fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 /// One loaded machine.
+#[derive(Clone, Debug)]
 pub struct GameBoy {
     cpu: Cpu,
     bus: Bus,
@@ -67,6 +70,73 @@ pub struct GameBoy {
 }
 
 impl GameBoy {
+    /// Bytes of a save state; the layout is fixed so hosts allocate once.
+    pub const SAVE_STATE_BYTES: usize =
+        state::HEADER_BYTES + Cpu::STATE_BYTES + Bus::STATE_BYTES + 2 * u64::SIZE;
+
+    /// Write the machine snapshot: header, CPU, bus, then the frame pacing.
+    pub fn save_state(&self, bytes: &mut [u8]) -> Result<(), StateError> {
+        if bytes.len() != Self::SAVE_STATE_BYTES {
+            return Err(StateError::WrongSize {
+                expected: Self::SAVE_STATE_BYTES,
+                actual: bytes.len(),
+            });
+        }
+        let mut writer = Writer::new(bytes);
+        writer.put_slice(&state::MAGIC);
+        writer.put(state::VERSION);
+        writer.put_slice(&self.bus.cartridge.identity());
+        writer.put_slice(&[0; 2]);
+        self.cpu.save(&mut writer);
+        self.bus.save(&mut writer);
+        writer.put(self.dots_into_frame as u64);
+        writer.put(self.audio_remainder as u64);
+        debug_assert_eq!(writer.position(), Self::SAVE_STATE_BYTES);
+        Ok(())
+    }
+
+    /// Restore a snapshot written by [`Self::save_state`]. The image is
+    /// checked and decoded on a copy, so a rejected state leaves the
+    /// machine exactly as it was.
+    pub fn restore_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        if bytes.len() != Self::SAVE_STATE_BYTES {
+            return Err(StateError::WrongSize {
+                expected: Self::SAVE_STATE_BYTES,
+                actual: bytes.len(),
+            });
+        }
+        let mut reader = Reader::new(bytes);
+        if reader.get_slice(4)? != state::MAGIC {
+            return Err(StateError::BadMagic);
+        }
+        let version = reader.get::<u16>()?;
+        if version != state::VERSION {
+            return Err(StateError::UnsupportedVersion(version));
+        }
+        if reader.get_slice(4)? != self.bus.cartridge.identity() {
+            return Err(StateError::DifferentCartridge);
+        }
+        if reader.get_slice(2)? != [0; 2] {
+            return Err(StateError::Corrupt);
+        }
+
+        let mut restored = self.clone();
+        restored.cpu.load(&mut reader)?;
+        restored.bus.load(&mut reader)?;
+        let dots_into_frame = reader.get::<u64>()? as usize;
+        let audio_remainder = reader.get::<u64>()? as usize;
+        if dots_into_frame >= DOTS_PER_FRAME || audio_remainder >= DOTS_PER_SAMPLE {
+            return Err(StateError::Corrupt);
+        }
+        if reader.position() != bytes.len() {
+            return Err(StateError::Corrupt);
+        }
+        restored.dots_into_frame = dots_into_frame;
+        restored.audio_remainder = audio_remainder;
+        *self = restored;
+        Ok(())
+    }
+
     /// Load a cartridge image and resolve the console model.
     pub fn new(bytes: &[u8], preference: ModelPreference) -> Result<Self, LoadError> {
         let cartridge = cartridge::Cartridge::parse(bytes).map_err(LoadError::Header)?;
@@ -159,18 +229,16 @@ impl GameBoy {
         {
             *byte = cell.get();
         }
-        if let Some(rtc) = self.bus.cartridge.rtc_mut() {
-            let bytes: Vec<u8> = frame.rtc().iter().map(|cell| cell.get()).collect();
-            rtc.from_bytes(&bytes);
-        }
+        let clock: Vec<u8> = frame.rtc().iter().map(|cell| cell.get()).collect();
+        self.bus.cartridge.restore_clock(&clock);
     }
 
     fn push_persistence(&self, frame: &FrameContext<'_>) {
         for (cell, byte) in frame.save_ram().iter().zip(self.bus.cartridge.ram.iter()) {
             cell.set(*byte);
         }
-        if let Some(rtc) = self.bus.cartridge.rtc() {
-            for (cell, byte) in frame.rtc().iter().zip(rtc.to_bytes()) {
+        if let Some(clock) = self.bus.cartridge.clock_bytes() {
+            for (cell, byte) in frame.rtc().iter().zip(clock) {
                 cell.set(byte);
             }
         }
@@ -287,6 +355,18 @@ impl Emulator for GameBoy {
         Ok(Step::Continue)
     }
 
+    fn state_bytes(&self) -> usize {
+        Self::SAVE_STATE_BYTES
+    }
+
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        self.save_state(bytes).map_err(Into::into)
+    }
+
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        self.restore_state(bytes).map_err(Into::into)
+    }
+
     fn reset(&mut self) {
         self.cpu = Cpu::post_boot(self.model);
         self.bus.reset();
@@ -299,7 +379,10 @@ impl Emulator for GameBoy {
     }
 
     fn rtc_bytes(&self) -> usize {
-        if self.bus.cartridge.has_rtc() { 16 } else { 0 }
+        self.bus
+            .cartridge
+            .clock_bytes()
+            .map_or(0, |clock| clock.len())
     }
 
     fn init_save_ram(&self, bytes: &mut [u8]) {

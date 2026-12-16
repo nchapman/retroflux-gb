@@ -1,4 +1,5 @@
 //! OAM DMA (`$FF46`). Writing a source page schedules a 160-byte copy into
+
 //! OAM at one byte per M-cycle. The copy begins two M-cycles after the write,
 //! so the instruction after the write still sees OAM, and from then until the
 //! cycle after the last byte the CPU is locked out of everything except
@@ -12,6 +13,8 @@
 //! from is contended, and a CPU access there returns the byte the transfer is
 //! copying (a ROM-, SRAM- or WRAM-sourced copy contends everything below
 //! `$FE00` except VRAM; a VRAM-sourced one contends only VRAM).
+
+use crate::state::{Reader, StateError, StateValue, Writer};
 
 pub const LENGTH: u8 = 0xA0;
 /// M-cycles between the register write and the first copied byte.
@@ -103,6 +106,27 @@ impl OamDma {
     pub fn cancel(&mut self) {
         self.running = false;
         self.start_delay = 0;
+    }
+}
+
+impl OamDma {
+    pub const STATE_BYTES: usize = 4 * u8::SIZE + bool::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        writer.put(self.register);
+        writer.put(self.source_page);
+        writer.put(self.index);
+        writer.put(self.running);
+        writer.put(self.start_delay);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.register = reader.get()?;
+        self.source_page = reader.get()?;
+        self.index = reader.get()?;
+        self.running = reader.get()?;
+        self.start_delay = reader.get()?;
+        Ok(())
     }
 }
 

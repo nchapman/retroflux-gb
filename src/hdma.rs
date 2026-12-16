@@ -6,6 +6,7 @@
 //! clock in either CPU speed.
 
 use crate::bus::Bus;
+use crate::state::{Reader, StateError, StateValue, Writer};
 
 const BLOCK: usize = 16;
 /// Base-clock T-cycles one block takes.
@@ -126,6 +127,25 @@ impl Hdma {
             copied += 1;
         }
         bus.pass_dots(BLOCK_DOTS * copied as u32);
+    }
+}
+
+impl Hdma {
+    pub const STATE_BYTES: usize = 2 * u16::SIZE + u8::SIZE + bool::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        writer.put(self.source);
+        writer.put(self.destination);
+        writer.put(self.remaining);
+        writer.put(self.active);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.source = reader.get()?;
+        self.destination = reader.get()?;
+        self.remaining = reader.get()?;
+        self.active = reader.get()?;
+        Ok(())
     }
 }
 

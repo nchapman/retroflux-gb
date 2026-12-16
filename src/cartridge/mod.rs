@@ -9,6 +9,7 @@ mod mbc3;
 mod mbc5;
 
 use crate::model::Model;
+use crate::state::{Reader, StateError, StateValue, Writer};
 use std::fmt;
 
 pub use mbc3::Rtc;
@@ -343,6 +344,30 @@ impl Cartridge {
         }
     }
 
+    /// The cartridge clock in its persistent form, for hosts to store
+    /// between sessions: the MBC3 registers or the HuC3 register file.
+    pub fn clock_bytes(&self) -> Option<Vec<u8>> {
+        match &self.mapper {
+            Mapper::Mbc3(mbc) => mbc.rtc.as_ref().map(|rtc| rtc.to_bytes().to_vec()),
+            Mapper::HuC3(huc3) => Some(huc3.to_bytes()),
+            _ => None,
+        }
+    }
+
+    /// Reload a clock stored by [`Self::clock_bytes`]; a buffer of another
+    /// size is ignored.
+    pub fn restore_clock(&mut self, bytes: &[u8]) {
+        match &mut self.mapper {
+            Mapper::Mbc3(mbc) => {
+                if let Some(rtc) = &mut mbc.rtc {
+                    rtc.from_bytes(bytes);
+                }
+            }
+            Mapper::HuC3(huc3) => huc3.restore(bytes),
+            _ => {}
+        }
+    }
+
     fn banking(&self) -> Option<&dyn Banking> {
         match &self.mapper {
             Mapper::Mbc1(mbc) => Some(mbc),
@@ -474,6 +499,84 @@ impl Cartridge {
             Mapper::HuC1(_) => Mapper::HuC1(huc1::HuC1::default()),
         };
         self.mapper = fresh;
+    }
+}
+
+impl Cartridge {
+    /// Four header bytes identifying the cartridge a save state belongs to:
+    /// header checksum, cartridge type, ROM size code and RAM size code.
+    pub fn identity(&self) -> [u8; 4] {
+        [
+            self.rom[0x14D],
+            self.rom[0x147],
+            self.rom[0x148],
+            self.rom[0x149],
+        ]
+    }
+
+    /// Mapper control state and chip clocks. Battery RAM is host storage and
+    /// is not part of the image; the section is sized for the widest mapper.
+    pub const STATE_BYTES: usize = MapperKind::SIZE + huc3::Huc3::STATE_BYTES;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        writer.put(self.mapper());
+        let start = writer.position();
+        let section = match &self.mapper {
+            Mapper::None => 0,
+            Mapper::Mbc1(mbc) => mbc.save(writer),
+            Mapper::Mbc2(mbc) => mbc.save(writer),
+            Mapper::Mbc3(mbc) => mbc.save(writer),
+            Mapper::Mbc5(mbc) => mbc.save(writer),
+            Mapper::HuC1(mbc) => mbc.save(writer),
+            Mapper::HuC3(huc3) => huc3.save(writer),
+        };
+        debug_assert_eq!(
+            writer.position() - start,
+            section,
+            "mapper wrote its declared size"
+        );
+        while writer.position() - start < huc3::Huc3::STATE_BYTES {
+            writer.put(0u8);
+        }
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        let kind = reader.get::<MapperKind>()?;
+        if kind != self.mapper() {
+            return Err(StateError::DifferentCartridge);
+        }
+        let start = reader.position();
+        match &mut self.mapper {
+            Mapper::None => {}
+            Mapper::Mbc1(mbc) => mbc.load(reader)?,
+            Mapper::Mbc2(mbc) => mbc.load(reader)?,
+            Mapper::Mbc3(mbc) => mbc.load(reader)?,
+            Mapper::Mbc5(mbc) => mbc.load(reader)?,
+            Mapper::HuC1(mbc) => mbc.load(reader)?,
+            Mapper::HuC3(huc3) => huc3.load(reader)?,
+        }
+        let used = reader.position() - start;
+        reader.get_slice(huc3::Huc3::STATE_BYTES - used)?;
+        Ok(())
+    }
+}
+
+impl crate::state::StateValue for MapperKind {
+    const SIZE: usize = 1;
+    fn write(&self, writer: &mut crate::state::Writer<'_>) {
+        writer.put(*self as u8);
+    }
+    fn read(reader: &mut crate::state::Reader<'_>) -> Result<Self, crate::state::StateError> {
+        match reader.get::<u8>()? {
+            0 => Ok(Self::None),
+            1 => Ok(Self::Mbc1),
+            2 => Ok(Self::Mbc2),
+            3 => Ok(Self::Mbc3),
+            4 => Ok(Self::Mbc5),
+            5 => Ok(Self::HuC1),
+            6 => Ok(Self::HuC3),
+            _ => Err(crate::state::StateError::Corrupt),
+        }
     }
 }
 

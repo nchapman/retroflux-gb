@@ -6,6 +6,8 @@
 //! columns; sprites carry their left edge so the mixer can match them.
 
 /// One background or window pixel before palette lookup.
+use crate::state::{Reader, StateError, StateValue, Writer};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BgPixel {
     /// Tile colour index, 0-3.
@@ -304,6 +306,146 @@ impl SpriteFetcher {
             };
         }
         pixels
+    }
+}
+
+impl StateValue for BgPixel {
+    const SIZE: usize = 2 * u8::SIZE + bool::SIZE;
+    fn write(&self, writer: &mut Writer<'_>) {
+        writer.put(self.shade);
+        writer.put(self.palette);
+        writer.put(self.priority);
+    }
+    fn read(reader: &mut Reader<'_>) -> Result<Self, StateError> {
+        Ok(Self {
+            shade: reader.get()?,
+            palette: reader.get()?,
+            priority: reader.get()?,
+        })
+    }
+}
+
+impl StateValue for SpritePixel {
+    const SIZE: usize = 3 * u8::SIZE + i16::SIZE;
+    fn write(&self, writer: &mut Writer<'_>) {
+        writer.put(self.shade);
+        writer.put(self.palette);
+        writer.put(self.behind_background);
+        writer.put(self.x);
+    }
+    fn read(reader: &mut Reader<'_>) -> Result<Self, StateError> {
+        Ok(Self {
+            shade: reader.get()?,
+            palette: reader.get()?,
+            behind_background: reader.get()?,
+            x: reader.get()?,
+        })
+    }
+}
+
+impl StateValue for Sprite {
+    const SIZE: usize = 5 * u8::SIZE;
+    fn write(&self, writer: &mut Writer<'_>) {
+        writer.put(self.index);
+        writer.put(self.x);
+        writer.put(self.attributes);
+        writer.put(self.tile);
+        writer.put(self.row);
+    }
+    fn read(reader: &mut Reader<'_>) -> Result<Self, StateError> {
+        Ok(Self {
+            index: reader.get()?,
+            x: reader.get()?,
+            attributes: reader.get()?,
+            tile: reader.get()?,
+            row: reader.get()?,
+        })
+    }
+}
+
+impl<T: StateValue + Copy + Default, const N: usize> Fifo<T, N> {
+    pub const STATE_BYTES: usize = N * T::SIZE + 2 * u16::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        for slot in &self.slots {
+            writer.put(*slot);
+        }
+        writer.put(self.head as u16);
+        writer.put(self.len as u16);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        for slot in &mut self.slots {
+            *slot = reader.get()?;
+        }
+        let head = reader.get::<u16>()? as usize;
+        let len = reader.get::<u16>()? as usize;
+        if head >= N || len > N || head + len > N {
+            return Err(StateError::Corrupt);
+        }
+        self.head = head;
+        self.len = len;
+        Ok(())
+    }
+}
+
+impl Fetcher {
+    pub const STATE_BYTES: usize = 7 * u8::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        let step: u8 = match self.step {
+            None => 0,
+            Some(Step::Map) => 1,
+            Some(Step::Low) => 2,
+            Some(Step::High) => 3,
+            Some(Step::Push) => 4,
+        };
+        writer.put(step);
+        writer.put(self.step_dots);
+        writer.put(self.tile);
+        writer.put(self.attributes);
+        writer.put(self.low);
+        writer.put(self.high);
+        writer.put(self.column);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.step = match reader.get::<u8>()? {
+            0 => None,
+            1 => Some(Step::Map),
+            2 => Some(Step::Low),
+            3 => Some(Step::High),
+            4 => Some(Step::Push),
+            _ => return Err(StateError::Corrupt),
+        };
+        self.step_dots = reader.get()?;
+        self.tile = reader.get()?;
+        self.attributes = reader.get()?;
+        self.low = reader.get()?;
+        self.high = reader.get()?;
+        self.column = reader.get()?;
+        Ok(())
+    }
+}
+
+impl SpriteFetcher {
+    pub const STATE_BYTES: usize = u8::SIZE + Sprite::SIZE + 2 * u8::SIZE + bool::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        writer.put(self.dots);
+        writer.put(self.sprite);
+        writer.put(self.low);
+        writer.put(self.high);
+        writer.put(self.cgb);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.dots = reader.get()?;
+        self.sprite = reader.get()?;
+        self.low = reader.get()?;
+        self.high = reader.get()?;
+        self.cgb = reader.get()?;
+        Ok(())
     }
 }
 

@@ -3,6 +3,8 @@
 //! the IR register over `$A000-$BFFF`; any other value maps cartridge RAM
 //! there. Some games still write `$0A`/`$00` as if it were an MBC1.
 
+use crate::state::{Reader, StateError, StateValue, Writer};
+
 #[derive(Clone, Debug, Default)]
 pub struct HuC1 {
     /// The IR register, not RAM, answers at `$A000-$BFFF`.
@@ -42,6 +44,25 @@ impl HuC1 {
             // Nothing is mapped at $6000-$7FFF.
             _ => {}
         }
+    }
+}
+
+impl HuC1 {
+    pub const STATE_BYTES: usize = bool::SIZE + 2 * u8::SIZE;
+
+    /// Writes [`Self::STATE_BYTES`] and returns that size.
+    pub fn save(&self, writer: &mut Writer<'_>) -> usize {
+        writer.put(self.ir_mode);
+        writer.put(self.rom_bank);
+        writer.put(self.ram_bank);
+        Self::STATE_BYTES
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.ir_mode = reader.get()?;
+        self.rom_bank = reader.get()?;
+        self.ram_bank = reader.get()?;
+        Ok(())
     }
 }
 

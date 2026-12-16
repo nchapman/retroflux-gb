@@ -1,5 +1,8 @@
 //! Interrupt enable (`IE`, $FFFF) and request (`IF`, $FF0F) registers.
+
 //! Lower bit number is higher priority. Only the low five bits exist.
+
+use crate::state::{Reader, StateError, StateValue, Writer};
 
 pub const VBLANK: u8 = 1 << 0;
 pub const STAT: u8 = 1 << 1;
@@ -37,6 +40,21 @@ impl Interrupts {
         let bit = pending.trailing_zeros() as u8;
         self.flagged &= !(1 << bit);
         Some(0x0040 | ((bit as u16) << 3))
+    }
+}
+
+impl Interrupts {
+    pub const STATE_BYTES: usize = 2 * u8::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        writer.put(self.enabled);
+        writer.put(self.flagged);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.enabled = reader.get()?;
+        self.flagged = reader.get()?;
+        Ok(())
     }
 }
 

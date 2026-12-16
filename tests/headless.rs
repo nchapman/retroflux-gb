@@ -1,5 +1,7 @@
-use retroflux_gb::GameBoy;
+use retroflux_gb::model::{Model, ModelPreference};
 use retroflux_gb::ppu::DMG_SHADES;
+use retroflux_gb::state::StateError;
+use retroflux_gb::{DOTS_PER_FRAME, GameBoy};
 use retroflux_sdk::{Content, Step};
 use retroflux_test_host::TestHost;
 
@@ -79,4 +81,242 @@ fn reset_restarts_audio_phase() {
     host.reset().unwrap();
     host.run_frames(1).unwrap();
     assert_eq!(host.audio.samples().len(), 2 * 548);
+}
+
+/// A 32 KiB MBC cartridge whose entry code keeps the machine busy: it
+/// enables RAM, leaves a marker in RAM bank 2, then loops scrolling the
+/// screen and feeding WRAM, VRAM and HRAM from a counter while copying
+/// RAM bank 1 into tile 0, so the picture depends on the battery too.
+/// `with_rtc` latches the MBC3 clock first.
+fn working_rom(cart_type: u8, ram_size_code: u8, with_rtc: bool) -> Vec<u8> {
+    let mut rom = vec![0u8; 32768];
+    rom[0x134..0x134 + 11].copy_from_slice(b"RETROFLUXGB");
+    rom[0x147] = cart_type;
+    rom[0x148] = 0;
+    rom[0x149] = ram_size_code;
+    // RAM enable, banking mode 1 (without it RAM stays on bank 0), a marker
+    // written to RAM bank 2, then bank 1 selected for the loop to read.
+    let mut code = vec![
+        0x3E, 0x0A, 0xEA, 0x00, 0x00, 0x3E, 0x01, 0xEA, 0x00, 0x60, 0x3E, 0x02, 0xEA, 0x00, 0x40,
+        0x21, 0x00, 0xA0, 0x36, 0xAB, 0x3E, 0x01, 0xEA, 0x00, 0x40,
+    ];
+    if with_rtc {
+        code.extend_from_slice(&[0x3E, 0x00, 0xEA, 0x00, 0x60, 0x3E, 0x01, 0xEA, 0x00, 0x60]);
+    }
+    // LCD on with the background showing unsigned tiles; WRAM pointer.
+    code.extend_from_slice(&[0x3E, 0x91, 0xEA, 0x40, 0xFF, 0x21, 0x00, 0xC1]);
+    // loop: INC (HL); LD A,(HL); LD ($FF42),A; LD ($8000),A; LD A,($A000);
+    //       LD ($8001),A; LD ($FF80),A; JR loop
+    let body = [
+        0x34, 0x7E, 0xEA, 0x42, 0xFF, 0xEA, 0x00, 0x80, 0xFA, 0x00, 0xA0, 0xEA, 0x01, 0x80, 0xEA,
+        0x80, 0xFF,
+    ];
+    code.extend_from_slice(&body);
+    code.push(0x18);
+    code.push((-(body.len() as i8 + 2)) as u8);
+    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    fix_header_checksum(&mut rom);
+    rom
+}
+
+fn native(rom: &[u8], model: Model) -> GameBoy {
+    GameBoy::new(rom, ModelPreference::Force(model)).unwrap()
+}
+
+fn native_frames(gb: &mut GameBoy, count: usize) -> Vec<Vec<u8>> {
+    (0..count)
+        .map(|_| {
+            gb.run_cycles(DOTS_PER_FRAME as u32);
+            gb.bus()
+                .ppu
+                .frame()
+                .iter()
+                .flatten()
+                .flat_map(|p| p.to_le_bytes())
+                .collect()
+        })
+        .collect()
+}
+
+#[test]
+fn a_restored_state_resumes_the_same_run() {
+    let rom = working_rom(0x03, 2, false);
+    let mut original = Host::load(Content::Bytes(&rom)).unwrap();
+    original.run_frames(120).unwrap();
+    let state = original.capture_state().unwrap();
+    assert_eq!(state.len(), original.session().state_bytes());
+    let battery = original.save_ram().unwrap();
+    let mut expected = Vec::new();
+    for _ in 0..90 {
+        original.run_frames(1).unwrap();
+        expected.push(original.video.last_frame().unwrap().data.to_vec());
+    }
+    assert!(
+        expected.iter().any(|frame| frame != &expected[0]),
+        "the run keeps changing"
+    );
+
+    // Battery RAM is not part of a state; the host restores it separately.
+    let mut resumed = Host::load(Content::Bytes(&rom)).unwrap();
+    resumed.run_frames(5).unwrap();
+    resumed.restore_save_ram(&battery).unwrap();
+    resumed.restore_state(&state).unwrap();
+    for frame in &expected {
+        resumed.run_frames(1).unwrap();
+        assert_eq!(&resumed.video.last_frame().unwrap().data, frame);
+    }
+    assert_eq!(resumed.save_ram().unwrap(), original.save_ram().unwrap());
+}
+
+#[test]
+fn save_states_are_rejected_without_touching_the_machine() {
+    let rom = working_rom(0x03, 2, false);
+    let mut gb = native(&rom, Model::Dmg);
+    native_frames(&mut gb, 30);
+    let size = GameBoy::SAVE_STATE_BYTES;
+    let mut state = vec![0u8; size];
+    gb.save_state(&mut state).unwrap();
+    let mut wrong_version = state.clone();
+    wrong_version[4..6].copy_from_slice(&9u16.to_le_bytes());
+    let mut other_cartridge = state.clone();
+    other_cartridge[6] ^= 0xFF;
+    let mut reserved_set = state.clone();
+    reserved_set[10] = 1;
+    let mut too_long = state.clone();
+    too_long.push(0);
+    let cases: Vec<(Vec<u8>, StateError)> = vec![
+        (
+            Vec::new(),
+            StateError::WrongSize {
+                expected: size,
+                actual: 0,
+            },
+        ),
+        (
+            too_long,
+            StateError::WrongSize {
+                expected: size,
+                actual: size + 1,
+            },
+        ),
+        (vec![0u8; size], StateError::BadMagic),
+        (wrong_version, StateError::UnsupportedVersion(9)),
+        (other_cartridge, StateError::DifferentCartridge),
+        (reserved_set, StateError::Corrupt),
+    ];
+    for (bytes, expected) in cases {
+        let before = format!("{gb:?}");
+        assert_eq!(
+            gb.restore_state(&bytes),
+            Err(expected.clone()),
+            "{} bytes",
+            bytes.len()
+        );
+        assert_eq!(
+            format!("{gb:?}"),
+            before,
+            "a rejected state changes nothing"
+        );
+    }
+    // A state is also refused by the same cartridge on the other model.
+    let mut cgb = native(&rom, Model::Cgb);
+    assert_eq!(cgb.restore_state(&state), Err(StateError::DifferentModel));
+    let mut wrong_buffer = vec![0u8; size - 1];
+    assert_eq!(
+        gb.save_state(&mut wrong_buffer),
+        Err(StateError::WrongSize {
+            expected: size,
+            actual: size - 1
+        })
+    );
+}
+
+#[test]
+fn a_restored_native_state_matches_an_uninterrupted_run() {
+    let rom = working_rom(0x13, 3, false);
+    let mut uninterrupted = native(&rom, Model::Dmg);
+    let mut resumed = native(&rom, Model::Dmg);
+    native_frames(&mut uninterrupted, 40);
+    native_frames(&mut resumed, 40);
+    let mut state = vec![0u8; GameBoy::SAVE_STATE_BYTES];
+    resumed.save_state(&mut state).unwrap();
+    let expected = native_frames(&mut uninterrupted, 120);
+    // Wander elsewhere first, then come back to the saved point.
+    native_frames(&mut resumed, 77);
+    resumed.restore_state(&state).unwrap();
+    assert_eq!(native_frames(&mut resumed, 120), expected);
+    assert_eq!(resumed.cpu().pc, uninterrupted.cpu().pc);
+}
+
+#[test]
+fn battery_ram_round_trips_through_the_host() {
+    // 32 KiB of RAM is four 8 KiB banks; the marker goes into bank 2.
+    let rom = working_rom(0x03, 3, false);
+    let mut first = Host::load(Content::Bytes(&rom)).unwrap();
+    first.run_frames(30).unwrap();
+    let saved = first.save_ram().unwrap();
+    assert_eq!(saved.len(), 32768);
+    assert_eq!(saved[2 * 8192], 0xAB, "the marker landed in RAM bank 2");
+    assert!(
+        saved
+            .iter()
+            .enumerate()
+            .all(|(i, byte)| i == 2 * 8192 || *byte == 0xFF)
+    );
+
+    // Only the host can put data into the bank the game reads.
+    let mut stored = saved.clone();
+    stored[8192] = 0x42;
+    let mut blank = Host::load(Content::Bytes(&rom)).unwrap();
+    assert_eq!(blank.save_ram().unwrap()[8192], 0xFF);
+    let mut restored = Host::load(Content::Bytes(&rom)).unwrap();
+    restored.restore_save_ram(&stored).unwrap();
+    restored.run_frames(2).unwrap();
+    blank.run_frames(2).unwrap();
+    assert_eq!(restored.save_ram().unwrap(), stored);
+    // The game copies bank 1 into tile 0, so what it draws shows what it was given.
+    assert_ne!(
+        restored.video.last_frame().unwrap().data,
+        blank.video.last_frame().unwrap().data
+    );
+    assert!(
+        restored.restore_save_ram(&saved[..1]).is_err(),
+        "the size must match"
+    );
+}
+
+#[test]
+fn the_mbc3_clock_round_trips_through_the_host() {
+    let rom = working_rom(0x10, 2, true);
+    let mut first = Host::load(Content::Bytes(&rom)).unwrap();
+    assert_eq!(first.session().rtc().len(), 16);
+    first.run_frames(75).unwrap();
+    let saved = first.rtc().unwrap();
+    assert_eq!(saved.len(), 16);
+    assert_eq!(saved[5], 0, "the game latched the clock at power-on");
+    assert!(
+        (1..=3).contains(&saved[0]),
+        "75 frames are about 1.3 s: {}",
+        saved[0]
+    );
+
+    // A new session continues from the stored time instead of restarting.
+    let mut resumed = Host::load(Content::Bytes(&rom)).unwrap();
+    assert_eq!(resumed.rtc().unwrap()[0], 0);
+    resumed.restore_rtc(&saved).unwrap();
+    resumed.run_frames(1).unwrap();
+    let now = resumed.rtc().unwrap();
+    assert!(
+        now[0] == saved[0] || now[0] == saved[0] + 1,
+        "{} then {}",
+        saved[0],
+        now[0]
+    );
+    assert!(
+        resumed.restore_rtc(&saved[..4]).is_err(),
+        "the size must match"
+    );
+
+    let mut plain = Host::load(Content::Bytes(&working_rom(0x03, 2, false))).unwrap();
+    assert!(plain.rtc().unwrap().is_empty(), "no clock, no storage");
 }

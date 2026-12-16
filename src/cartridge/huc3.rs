@@ -19,6 +19,8 @@ const LATCHED: usize = 0x00;
 const EVENT: usize = 0x58;
 
 /// What `$A000-$BFFF` maps, chosen by the low nibble of the mode register.
+use crate::state::{Reader, StateError, StateValue, Writer};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mapping {
     /// Nothing is mapped; the bus reads open bus.
@@ -270,6 +272,42 @@ impl Huc3 {
         self.command = bytes[0x105] & 7;
         self.data = bytes[0x106] & 0x0F;
         self.address = bytes[0x107];
+    }
+}
+
+impl Huc3 {
+    /// Registers and clock, the widest mapper section.
+    pub const STATE_BYTES: usize = 6 * u8::SIZE + 0x100 + u8::SIZE + u32::SIZE;
+
+    /// Writes [`Self::STATE_BYTES`] and returns that size.
+    pub fn save(&self, writer: &mut Writer<'_>) -> usize {
+        for byte in [
+            self.mode,
+            self.rom_bank,
+            self.ram_bank,
+            self.command,
+            self.data,
+            self.address,
+        ] {
+            writer.put(byte);
+        }
+        writer.put_slice(&self.registers);
+        writer.put(self.clock.seconds);
+        writer.put(self.clock.sub_second_cycles);
+        Self::STATE_BYTES
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.mode = reader.get()?;
+        self.rom_bank = reader.get()?;
+        self.ram_bank = reader.get()?;
+        self.command = reader.get()?;
+        self.data = reader.get()?;
+        self.address = reader.get()?;
+        self.registers = reader.get()?;
+        self.clock.seconds = reader.get()?;
+        self.clock.sub_second_cycles = reader.get()?;
+        Ok(())
     }
 }
 

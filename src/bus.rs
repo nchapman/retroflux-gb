@@ -10,6 +10,7 @@ use crate::joypad::Joypad;
 use crate::model::Model;
 use crate::ppu::Ppu;
 use crate::serial::Serial;
+use crate::state::{Reader, StateError, StateValue, Writer};
 use crate::timer::Timer;
 
 /// T-cycles in one M-cycle at normal speed.
@@ -394,6 +395,85 @@ impl Bus {
         self.enter_post_boot_state();
     }
 }
+impl Bus {
+    /// Fixed size of the save-state section: every device, the memories the
+    /// CPU owns, and the clock.
+    pub const STATE_BYTES: usize = Interrupts::STATE_BYTES
+        + Timer::STATE_BYTES
+        + Serial::STATE_BYTES
+        + Joypad::STATE_BYTES
+        + Ppu::STATE_BYTES
+        + Cartridge::STATE_BYTES
+        + OamDma::STATE_BYTES
+        + Hdma::STATE_BYTES
+        + Model::SIZE
+        + 6 * u8::SIZE
+        + WRAM_BANK_SIZE * WRAM_BANKS
+        + u8::SIZE
+        + 0x7F
+        + 2 * bool::SIZE
+        + 0x30 * u8::SIZE
+        + u64::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        self.interrupts.save(writer);
+        self.timer.save(writer);
+        self.serial.save(writer);
+        self.joypad.save(writer);
+        self.ppu.save(writer);
+        self.cartridge.save(writer);
+        self.dma.save(writer);
+        self.hdma.save(writer);
+        writer.put(self.model);
+        writer.put_slice(&self.cgb_unused);
+        writer.put_slice(&self.wram[..]);
+        writer.put(self.wram_bank as u8);
+        writer.put_slice(&self.hram);
+        writer.put(self.double_speed);
+        writer.put(self.speed_switch_armed);
+        writer.put_slice(&self.apu_registers);
+        writer.put(self.dots);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.interrupts.load(reader)?;
+        self.timer.load(reader)?;
+        self.serial.load(reader)?;
+        self.joypad.load(reader)?;
+        self.ppu.load(reader)?;
+        self.cartridge.load(reader)?;
+        self.dma.load(reader)?;
+        self.hdma.load(reader)?;
+        let model = reader.get::<Model>()?;
+        if model != self.model {
+            return Err(StateError::DifferentModel);
+        }
+        self.cgb_unused = reader
+            .get_slice(6)?
+            .try_into()
+            .map_err(|_| StateError::Corrupt)?;
+        self.wram
+            .copy_from_slice(reader.get_slice(WRAM_BANK_SIZE * WRAM_BANKS)?);
+        let wram_bank = reader.get::<u8>()? as usize;
+        self.hram = reader
+            .get_slice(0x7F)?
+            .try_into()
+            .map_err(|_| StateError::Corrupt)?;
+        self.double_speed = reader.get()?;
+        self.speed_switch_armed = reader.get()?;
+        self.apu_registers = reader
+            .get_slice(0x30)?
+            .try_into()
+            .map_err(|_| StateError::Corrupt)?;
+        self.dots = reader.get()?;
+        if wram_bank >= WRAM_BANKS {
+            return Err(StateError::Corrupt);
+        }
+        self.wram_bank = wram_bank;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

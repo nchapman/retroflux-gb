@@ -2,6 +2,8 @@
 //! Unlike MBC1 it accepts bank 0, and every write only looks at the bits it
 //! owns, so a program can set the whole range without clobbering the rest.
 
+use crate::state::{Reader, StateError, StateValue, Writer};
+
 #[derive(Clone, Debug, Default)]
 pub struct Mbc5 {
     pub ram_enabled: bool,
@@ -26,5 +28,24 @@ impl Mbc5 {
             0x4000..=0x5FFF => self.ram_bank = value & 0x0F,
             _ => {}
         }
+    }
+}
+
+impl Mbc5 {
+    pub const STATE_BYTES: usize = bool::SIZE + u16::SIZE + u8::SIZE;
+
+    /// Writes [`Self::STATE_BYTES`] and returns that size.
+    pub fn save(&self, writer: &mut Writer<'_>) -> usize {
+        writer.put(self.ram_enabled);
+        writer.put(self.rom_bank);
+        writer.put(self.ram_bank);
+        Self::STATE_BYTES
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.ram_enabled = reader.get()?;
+        self.rom_bank = reader.get()?;
+        self.ram_bank = reader.get()?;
+        Ok(())
     }
 }

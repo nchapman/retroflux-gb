@@ -7,6 +7,7 @@
 //! from TMA and requests a timer interrupt.
 
 use crate::interrupt::{Interrupts, TIMER};
+use crate::state::{Reader, StateError, StateValue, Writer};
 
 /// Counter bit selected by TAC bits 1-0, in T-cycles between TIMA ticks:
 /// 4096 Hz, 262144 Hz, 65536 Hz and 16384 Hz respectively.
@@ -110,6 +111,29 @@ impl Timer {
             }
             value => self.tima = value + 1,
         }
+    }
+}
+
+impl Timer {
+    pub const STATE_BYTES: usize = u16::SIZE + 3 * u8::SIZE + bool::SIZE + u32::SIZE;
+
+    pub fn save(&self, writer: &mut Writer<'_>) {
+        writer.put(self.counter);
+        writer.put(self.tima);
+        writer.put(self.tma);
+        writer.put(self.tac);
+        writer.put(self.edge_was_high);
+        writer.put(self.reload_in);
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.counter = reader.get()?;
+        self.tima = reader.get()?;
+        self.tma = reader.get()?;
+        self.tac = reader.get()?;
+        self.edge_was_high = reader.get()?;
+        self.reload_in = reader.get()?;
+        Ok(())
     }
 }
 

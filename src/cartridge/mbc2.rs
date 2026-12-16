@@ -1,6 +1,8 @@
 //! MBC2: 256 KiB ROM with 512 half-bytes of internal RAM. Control is selected
 //! by address line A8 rather than by address range, and RAM is always bank 0.
 
+use crate::state::{Reader, StateError, StateValue, Writer};
+
 #[derive(Clone, Debug, Default)]
 pub struct Mbc2 {
     pub ram_enabled: bool,
@@ -22,5 +24,22 @@ impl Mbc2 {
         } else {
             self.rom_bank = value & 0x0F;
         }
+    }
+}
+
+impl Mbc2 {
+    pub const STATE_BYTES: usize = bool::SIZE + u8::SIZE;
+
+    /// Writes [`Self::STATE_BYTES`] and returns that size.
+    pub fn save(&self, writer: &mut Writer<'_>) -> usize {
+        writer.put(self.ram_enabled);
+        writer.put(self.rom_bank);
+        Self::STATE_BYTES
+    }
+
+    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.ram_enabled = reader.get()?;
+        self.rom_bank = reader.get()?;
+        Ok(())
     }
 }
