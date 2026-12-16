@@ -112,6 +112,15 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
   These colorize DMG games only; they don't change the model, emulate
   Super Game Boy hardware or override native CGB colors. Background and
   both sprite palettes are distinct. Reset and restore keep the selection.
+- **Game-specific colors.** `retroflux_gb_colorization` defaults to `Manual`
+  (the palette above). Pass `--set-option retroflux_gb_colorization=Auto`
+  to use Gambatte's title preferences, falling back to your manual palette.
+  For example, Auto picks GBC Orange for `TETRIS` and SGB 1E for `ZELDA`.
+  `GBC` and `SGB` restrict lookup to one table and fall back to GBC Dark
+  Green and SGB 1A respectively. Matching uses the original cartridge
+  title, not the filename: up to 16 bytes from `$0134`, stopping at NUL,
+  with case and spaces preserved. The 38 additional GBC palettes are
+  title-only; the manual menu still has 51 choices.
 - **Frontend steps.** Playback and movie tracing stop at the first instruction
   boundary at or after a blit. The initial deadlines are T=65724 (DMG) and
   T=70060 (CGB). After four lines off, the next scan is blank; a quicker
@@ -186,7 +195,12 @@ Model Auto, no firmware,
 (including sinc audio). Use the Rust core's defaults. For non-default
 palettes, pair `gambatte_gb_internal_palette` with the same value of
 `retroflux_gb_palette`. All 51 choices match on dmg-acid2 for 24 steps
-each (video, audio, system RAM and AV metadata).
+each (video, audio, system RAM and AV metadata). For title comparisons
+pair Gambatte's `auto`, `GBC` and `SGB` with `Auto`, `GBC` and `SGB`
+respectively. The stripe probe from `tests/palettes.rs` matches in all three
+modes for all 146 distinct reachable header titles (five steps each,
+manual fallback `GB - Pocket`). One additional upstream alias for Balloon
+Kid is 17 bytes, longer than the title field.
 Keep core/CLI hashes, revisions, platform, ROM and movie hashes, options and
 first mismatches with each run. Reproduce on a clean build before marking a
 matching revision.

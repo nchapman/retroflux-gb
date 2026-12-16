@@ -20,7 +20,10 @@
  *   59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.             *
  ***************************************************************************/
 
+mod title;
+
 use super::cgb_to_rgb565;
+pub(crate) use title::Colorization;
 
 /// Four RGB565 shades each for BGP, OBP0 and OBP1.
 pub(crate) type Palette = [[u16; 4]; 3];
@@ -74,26 +77,18 @@ const PRESETS: [(&str, Palette); 51] = [
         [0xFFFFFF, 0xFF8484, 0x943A3A, 0x000000],
         [0xFFFFFF, 0x7BFF31, 0x008400, 0x000000],
     )),
-    ("GBC - Brown", uniform([0xFFFFFF, 0xFFAD63, 0x843100, 0x000000])),
-    ("GBC - Dark Blue", split(
-        [0xFFFFFF, 0x8C8CDE, 0x52528C, 0x000000],
-        [0xFFFFFF, 0xFF8484, 0x943A3A, 0x000000],
-        [0xFFFFFF, 0xFFAD63, 0x843100, 0x000000],
-    )),
+    ("GBC - Brown", title::P012),
+    ("GBC - Dark Blue", title::P50D),
     ("GBC - Dark Brown", split(
         [0xFFE6C5, 0xCE9C84, 0x846B29, 0x5A3108],
         [0xFFFFFF, 0xFFAD63, 0x843100, 0x000000],
         [0xFFFFFF, 0xFFAD63, 0x843100, 0x000000],
     )),
-    ("GBC - Dark Green", split(
-        [0xFFFFFF, 0x7BFF31, 0x0063C5, 0x000000],
-        [0xFFFFFF, 0xFF8484, 0x943A3A, 0x000000],
-        [0xFFFFFF, 0xFF8484, 0x943A3A, 0x000000],
-    )),
-    ("GBC - Grayscale", uniform([0xFFFFFF, 0xA5A5A5, 0x525252, 0x000000])),
+    ("GBC - Dark Green", title::P31C),
+    ("GBC - Grayscale", title::P016),
     ("GBC - Green", uniform([0xFFFFFF, 0x52FF00, 0xFF4200, 0x000000])),
-    ("GBC - Inverted", uniform([0x000000, 0x008484, 0xFFDE00, 0xFFFFFF])),
-    ("GBC - Orange", uniform([0xFFFFFF, 0xFFFF00, 0xFF0000, 0x000000])),
+    ("GBC - Inverted", title::P013),
+    ("GBC - Orange", title::P007),
     ("GBC - Pastel Mix", uniform([0xFFFFA5, 0xFF9494, 0x9494FF, 0x000000])),
     ("GBC - Red", split(
         [0xFFFFFF, 0xFF8484, 0x943A3A, 0x000000],

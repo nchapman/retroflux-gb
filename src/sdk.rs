@@ -9,13 +9,22 @@ use retroflux_sdk::{
     InputDescriptor, Joypad, Pixels, Step, StereoSample,
 };
 
-/// Display palette for DMG games. The values use Gambatte's preset names.
+/// Choose a manual or title-specific palette for DMG games.
+pub const COLORIZATION_OPTION: &str = "retroflux_gb_colorization";
+/// Manual palette and fallback for unrecognized titles in Auto mode.
 pub const PALETTE_OPTION: &str = "retroflux_gb_palette";
 pub const MODEL_OPTION: &str = "retroflux_gb_model";
 const MODEL_OPTION_DEFAULT: &str = ModelPreference::AUTO_KEY;
 const MODEL_INFO: &str = "Auto follows the cartridge header; DMG and CGB force a console model.";
 
 impl GameBoy {
+    fn update_palette(&mut self) {
+        let colors = self
+            .colorization
+            .resolve(self.bus.cartridge.internal_title(), self.manual_palette);
+        self.bus.ppu.set_dmg_palette(colors);
+    }
+
     /// Copy battery RAM and clock between the cartridge and the host's cells.
     fn pull_persistence(&mut self, frame: &FrameContext<'_>) {
         for (cell, byte) in frame
@@ -57,6 +66,12 @@ impl Emulator for GameBoy {
             values: ModelPreference::CHOICES,
         },
         retroflux_sdk::CoreOption {
+            key: COLORIZATION_OPTION,
+            description: "Game Boy colorization",
+            default: palette::Colorization::CHOICES[0],
+            values: palette::Colorization::CHOICES,
+        },
+        retroflux_sdk::CoreOption {
             key: PALETTE_OPTION,
             description: "Game Boy palette",
             default: palette::NAMES[0],
@@ -72,8 +87,14 @@ impl Emulator for GameBoy {
             labels: &[],
         },
         retroflux_sdk::OptionMetadata {
+            key: COLORIZATION_OPTION,
+            info: "Auto chooses a GBC or SGB palette by cartridge title. GBC and SGB use only that system's table. Does not affect CGB mode.",
+            category: "",
+            labels: &[],
+        },
+        retroflux_sdk::OptionMetadata {
             key: PALETTE_OPTION,
-            info: "Change the colors of original Game Boy games without restarting. Does not affect CGB mode.",
+            info: "Palette for Manual mode and for games without a title match in Auto mode.",
             category: "",
             labels: &[],
         },
@@ -200,10 +221,14 @@ impl Emulator for GameBoy {
         let invalid = || format!("{value:?} is not a {key} choice");
         match key {
             MODEL_OPTION => self.select_model(ModelPreference::parse(value).ok_or_else(invalid)?),
-            PALETTE_OPTION => self
-                .bus
-                .ppu
-                .set_dmg_palette(palette::find(value).ok_or_else(invalid)?),
+            COLORIZATION_OPTION => {
+                self.colorization = palette::Colorization::parse(value).ok_or_else(invalid)?;
+                self.update_palette();
+            }
+            PALETTE_OPTION => {
+                self.manual_palette = palette::find(value).ok_or_else(invalid)?;
+                self.update_palette();
+            }
             _ => return Err(format!("unknown option {key}").into()),
         }
         Ok(())

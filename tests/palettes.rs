@@ -1,5 +1,6 @@
 use retroflux_gb::{
-    DMG_SHADES, DOTS_PER_FRAME, GameBoy, MODEL_OPTION, ModelPreference, PALETTE_OPTION as PALETTE,
+    COLORIZATION_OPTION as COLORIZATION, DMG_SHADES, DOTS_PER_FRAME, GameBoy, MODEL_OPTION,
+    ModelPreference, PALETTE_OPTION as PALETTE,
 };
 use retroflux_sdk::{Content, Emulator};
 use retroflux_test_host::TestHost;
@@ -33,6 +34,84 @@ fn stripes() -> Vec<u8> {
     }
     rom[pc..pc + 2].copy_from_slice(&[0x18, 0xfe]);
     rom
+}
+
+fn titled_stripes(title: &[u8]) -> Vec<u8> {
+    let mut rom = stripes();
+    rom[0x134..=0x143][..title.len()].copy_from_slice(title);
+    rom[0x14d] = rom[0x134..=0x14c]
+        .iter()
+        .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));
+    rom
+}
+
+#[test]
+fn switching_title_modes_recolors_sprites_and_preserves_the_manual_choice() {
+    assert_eq!(COLORIZATION, "retroflux_gb_colorization");
+    let option = GameBoy::OPTIONS
+        .iter()
+        .find(|o| o.key == COLORIZATION)
+        .unwrap();
+    assert_eq!(option.default, "Manual");
+    assert_eq!(option.values, ["Manual", "Auto", "GBC", "SGB"]);
+    let mut gb = GameBoy::new(&titled_stripes(b"ZELDA\0ignored"), ModelPreference::Auto).unwrap();
+    gb.run_cycles(2 * DOTS_PER_FRAME as u32);
+    assert_eq!(gb.frame()[0][..4], DMG_SHADES);
+    gb.set_option(COLORIZATION, "GBC").unwrap();
+    // GBC p511, not the SGB 1E mapping or the manual GBC - Red preset.
+    let line = gb.frame()[0];
+    assert_eq!(line[..4], [0xffdf, 0xfc10, 0x91c7, 0]);
+    assert_eq!(line[9..12], [0x07c0, 0x3400, 0x0240]);
+    assert_eq!(line[17..20], [0x651f, 0x001f, 0]);
+    gb.set_option(PALETTE, "GB - Pocket").unwrap();
+    assert!(gb.set_option(COLORIZATION, "Custom").is_err());
+    assert_eq!(gb.frame()[0], line);
+    gb.set_option(COLORIZATION, "Auto").unwrap();
+    assert_eq!(gb.frame()[0][..4], [0xf695, 0x7dcf, 0x6c48, 0x59c4]);
+    gb.set_option(COLORIZATION, "Manual").unwrap();
+    assert_eq!(gb.frame()[0][..4], [0xa593, 0x848f, 0x5309, 0x2984]);
+}
+
+#[test]
+fn auto_uses_gambatte_priority_and_matches_exact_header_bytes() {
+    for (title, expected) in [
+        (&b"TETRIS"[..], 0xffc0),      // GBC Orange instead of SGB 3A
+        (b"POKEMON RED", 0xfc10),      // GBC only
+        (b"CONTRA ALIEN WAR", 0xdc4a), // SGB only
+        (b"SUPER BOMBLISS  ", 0xfcc0), // trailing spaces count
+        (b"SUPER BOMBLISS", 0x848f),
+        (b"Tetris", 0x848f),
+        (b"", 0x848f),
+    ] {
+        let mut gb = GameBoy::new(&titled_stripes(title), ModelPreference::Auto).unwrap();
+        gb.set_option(COLORIZATION, "Auto").unwrap();
+        gb.set_option(PALETTE, "GB - Pocket").unwrap();
+        gb.run_cycles(2 * DOTS_PER_FRAME as u32);
+        assert_eq!(gb.frame()[0][1], expected, "{title:?}");
+    }
+}
+
+#[test]
+fn forced_modes_use_their_own_defaults_and_do_not_recolor_cgb() {
+    let mut gb = GameBoy::new(&titled_stripes(b"UNKNOWN"), ModelPreference::Auto).unwrap();
+    gb.run_cycles(2 * DOTS_PER_FRAME as u32);
+    gb.set_option(COLORIZATION, "GBC").unwrap();
+    assert_eq!(gb.frame()[0][..4], [0xffdf, 0x7fc6, 0x0318, 0]);
+    gb.set_option(COLORIZATION, "SGB").unwrap();
+    assert_eq!(gb.frame()[0][..4], [0xf718, 0xd489, 0xa144, 0x30ca]);
+
+    let mut gb = GameBoy::new(&titled_stripes(b"TETRIS"), ModelPreference::Auto).unwrap();
+    gb.set_option(COLORIZATION, "SGB").unwrap();
+    gb.run_cycles(2 * DOTS_PER_FRAME as u32);
+    assert_eq!(gb.frame()[0][..4], [0xf652, 0x75d7, 0xf305, 0x324c]);
+    gb.set_option(MODEL_OPTION, "CGB").unwrap();
+    gb.run_cycles(2 * DOTS_PER_FRAME as u32);
+    let original = gb.frame()[0];
+    gb.set_option(COLORIZATION, "GBC").unwrap();
+    assert_eq!(gb.frame()[0], original);
+    gb.set_option(MODEL_OPTION, "DMG").unwrap();
+    gb.run_cycles(2 * DOTS_PER_FRAME as u32);
+    assert_eq!(gb.frame()[0][..4], [0xffdf, 0xffc0, 0xf800, 0]);
 }
 
 #[test]

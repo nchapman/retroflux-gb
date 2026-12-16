@@ -292,7 +292,18 @@ impl Cartridge {
         })
     }
 
-    /// The model the cartridge asks for.
+    // Gambatte keys colorization on the original 16-byte C string, even
+    // when a CGB-capable cartridge is forced into DMG mode. Never read it
+    // through a switched ROM bank or the shortened, decoded display title.
+    pub(crate) fn internal_title(&self) -> &[u8] {
+        let title = &self.rom[0x134..=0x143];
+        let end = title
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(title.len());
+        &title[..end]
+    }
+
     /// Which mapper family the cartridge uses.
     pub fn mapper(&self) -> MapperKind {
         match &self.mapper {
