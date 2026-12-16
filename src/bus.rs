@@ -1,0 +1,320 @@
+//! Memory bus. Every CPU access advances one M-cycle and, with it, every
+//! timed component: the LCD controller, timer, serial port and OAM DMA. The
+//! bus is where the machine's clock lives.
+
+use crate::cartridge::Cartridge;
+use crate::dma::OamDma;
+use crate::interrupt::Interrupts;
+use crate::joypad::Joypad;
+use crate::model::Model;
+use crate::ppu::Ppu;
+use crate::serial::Serial;
+use crate::timer::Timer;
+
+/// T-cycles in one M-cycle at normal speed.
+pub const CYCLES_PER_M_CYCLE: u32 = 4;
+const WRAM_BANK_SIZE: usize = 0x1000;
+const WRAM_BANKS: usize = 8;
+
+#[derive(Clone, Debug)]
+pub struct Bus {
+    pub interrupts: Interrupts,
+    pub timer: Timer,
+    pub serial: Serial,
+    pub joypad: Joypad,
+    pub ppu: Ppu,
+    pub cartridge: Cartridge,
+    pub dma: OamDma,
+    pub model: Model,
+    /// Work RAM: bank 0 at $C000, a switchable bank at $D000 (always 1 on DMG).
+    pub wram: Box<[u8; WRAM_BANK_SIZE * WRAM_BANKS]>,
+    wram_bank: usize,
+    pub hram: [u8; 0x7F],
+    /// CGB double speed.
+    pub double_speed: bool,
+    /// KEY1 bit 0: a speed switch is armed for the next STOP.
+    pub speed_switch_armed: bool,
+    /// Audio registers until the APU lands; kept so reads are stable.
+    pub apu_registers: [u8; 0x30],
+    /// T-cycles since power-on; each M-cycle adds four (eight at double speed).
+    dots: u64,
+}
+
+impl Bus {
+    pub fn new(cartridge: Cartridge, model: Model) -> Self {
+        Self {
+            interrupts: Interrupts {
+                enabled: 0x00,
+                flagged: 0xE1,
+            },
+            timer: Timer::default(),
+            serial: Serial::new(model.is_cgb()),
+            joypad: Joypad::default(),
+            ppu: Ppu::new(model),
+            cartridge,
+            dma: OamDma::default(),
+            model,
+            wram: Box::new([0; WRAM_BANK_SIZE * WRAM_BANKS]),
+            wram_bank: 1,
+            hram: [0; 0x7F],
+            double_speed: false,
+            speed_switch_armed: false,
+            apu_registers: [0; 0x30],
+            dots: 0,
+        }
+    }
+
+    /// T-cycles since power-on.
+    pub fn dots(&self) -> u64 {
+        self.dots
+    }
+
+    /// T-cycles the CPU clock runs at per M-cycle right now.
+    pub fn cycles_per_m_cycle(&self) -> u32 {
+        if self.double_speed {
+            2 * CYCLES_PER_M_CYCLE
+        } else {
+            CYCLES_PER_M_CYCLE
+        }
+    }
+
+    // ----- Clock --------------------------------------------------------------
+
+    /// Pass one M-cycle: every component sees the same four dots.
+    pub fn idle(&mut self) {
+        let cycles = self.cycles_per_m_cycle();
+        self.dots += cycles as u64;
+        let mut interrupts = core::mem::take(&mut self.interrupts);
+        for _ in 0..CYCLES_PER_M_CYCLE {
+            self.ppu.tick(&mut interrupts);
+        }
+        self.timer.tick(cycles, &mut interrupts);
+        self.serial.tick(cycles, &mut interrupts);
+        if let Some((source, index)) = self.dma.step() {
+            self.ppu.oam[index] = self.peek_raw(source);
+        }
+        self.interrupts = interrupts;
+    }
+
+    pub fn interrupts(&self) -> &Interrupts {
+        &self.interrupts
+    }
+
+    pub fn interrupts_mut(&mut self) -> &mut Interrupts {
+        &mut self.interrupts
+    }
+
+    /// STOP on CGB with KEY1 armed switches between normal and double speed.
+    pub fn speed_switch_requested(&mut self) {
+        if self.model.is_cgb() && self.speed_switch_armed {
+            self.double_speed = !self.double_speed;
+            self.speed_switch_armed = false;
+            // The switch stalls the CPU for about 20 µs; model it as idle.
+            let stall = 0x20000u32 / CYCLES_PER_M_CYCLE;
+            for _ in 0..stall {
+                self.idle();
+            }
+        }
+    }
+
+    // ----- CPU access ---------------------------------------------------------
+
+    pub fn read(&mut self, address: u16) -> u8 {
+        self.idle();
+        self.peek(address)
+    }
+
+    pub fn write(&mut self, address: u16, value: u8) {
+        self.idle();
+        self.poke(address, value);
+    }
+
+    /// Read without advancing time. During OAM DMA the CPU sees 0xFF outside
+    /// high RAM and I/O.
+    pub fn peek(&self, address: u16) -> u8 {
+        if self.dma.is_active() && !(0xFF00..=0xFFFE).contains(&address) {
+            return 0xFF;
+        }
+        self.peek_raw(address)
+    }
+
+    pub fn poke(&mut self, address: u16, value: u8) {
+        if self.dma.is_active() && !(0xFF00..=0xFFFE).contains(&address) {
+            return;
+        }
+        self.poke_raw(address, value);
+    }
+
+    /// Address decode without timing or DMA rules.
+    pub fn peek_raw(&self, address: u16) -> u8 {
+        match address {
+            0x0000..=0x7FFF => self.cartridge.read_rom(address),
+            0x8000..=0x9FFF => self.ppu.read_vram(address),
+            0xA000..=0xBFFF => self.cartridge.read_ram(address),
+            0xC000..=0xFDFF => self.wram[self.wram_offset(address)],
+            0xFE00..=0xFE9F => self.ppu.read_oam(address),
+            0xFEA0..=0xFEFF => 0x00,
+            0xFF00..=0xFF7F => self.read_io(address),
+            0xFF80..=0xFFFE => self.hram[(address - 0xFF80) as usize],
+            0xFFFF => self.interrupts.enabled | 0xE0,
+        }
+    }
+
+    pub fn poke_raw(&mut self, address: u16, value: u8) {
+        match address {
+            0x0000..=0x7FFF => self.cartridge.write_rom(address, value),
+            0x8000..=0x9FFF => self.ppu.write_vram(address, value),
+            0xA000..=0xBFFF => self.cartridge.write_ram(address, value),
+            0xC000..=0xFDFF => {
+                let offset = self.wram_offset(address);
+                self.wram[offset] = value;
+            }
+            0xFE00..=0xFE9F => self.ppu.write_oam(address, value),
+            0xFEA0..=0xFEFF => {}
+            0xFF00..=0xFF7F => self.write_io(address, value),
+            0xFF80..=0xFFFE => self.hram[(address - 0xFF80) as usize] = value,
+            0xFFFF => self.interrupts.enabled = value & 0x1F,
+        }
+    }
+
+    fn wram_offset(&self, address: u16) -> usize {
+        let bank = if address & 0x1000 == 0 {
+            0
+        } else {
+            self.wram_bank
+        };
+        (bank * WRAM_BANK_SIZE) | (address as usize & 0x0FFF)
+    }
+
+    // ----- I/O ----------------------------------------------------------------
+
+    fn read_io(&self, address: u16) -> u8 {
+        match address {
+            0xFF00 => self.joypad.read(),
+            0xFF01 => self.serial.sb,
+            0xFF02 => self.serial.read_sc(),
+            0xFF04 => self.timer.read_div(),
+            0xFF05 => self.timer.read_tima(),
+            0xFF06 => self.timer.tma,
+            0xFF07 => self.timer.read_tac(),
+            0xFF0F => self.interrupts.flagged | 0xE0,
+            0xFF46 => self.dma.read_register(),
+            0xFF10..=0xFF3F => self.apu_registers[(address - 0xFF10) as usize],
+            0xFF40..=0xFF4B => self.ppu.read(address),
+            0xFF4D if self.model.is_cgb() => {
+                0x7E | (self.double_speed as u8) | (self.speed_switch_armed as u8) << 7
+            }
+            0xFF4F if self.model.is_cgb() => self.ppu.read(address),
+            0xFF70 if self.model.is_cgb() => self.wram_bank as u8 | 0xF8,
+            _ => 0xFF,
+        }
+    }
+
+    fn write_io(&mut self, address: u16, value: u8) {
+        match address {
+            0xFF00 => self.joypad.write(value),
+            0xFF01 => self.serial.write_sb(value),
+            0xFF02 => self.serial.write_sc(value),
+            0xFF04 => self.timer.write_div(&mut self.interrupts),
+            0xFF05 => self.timer.write_tima(value),
+            0xFF06 => self.timer.write_tma(value),
+            0xFF07 => self.timer.write_tac(value, &mut self.interrupts),
+            0xFF0F => self.interrupts.flagged = value & 0x1F,
+            0xFF10..=0xFF3F => self.apu_registers[(address - 0xFF10) as usize] = value,
+            0xFF46 => self.dma.start(value),
+            0xFF40..=0xFF4B => {
+                let mut interrupts = core::mem::take(&mut self.interrupts);
+                self.ppu.write(address, value, &mut interrupts);
+                self.interrupts = interrupts;
+            }
+            0xFF4D if self.model.is_cgb() => self.speed_switch_armed = value & 1 != 0,
+            0xFF4F if self.model.is_cgb() => {
+                let mut interrupts = core::mem::take(&mut self.interrupts);
+                self.ppu.write(address, value, &mut interrupts);
+                self.interrupts = interrupts;
+            }
+            0xFF50 => {}
+            0xFF70 if self.model.is_cgb() => self.wram_bank = (value & 7).max(1) as usize,
+            _ => {}
+        }
+    }
+
+    /// Set the joypad state, requesting the interrupt on a press.
+    pub fn set_buttons(&mut self, buttons: crate::joypad::Buttons) {
+        let mut interrupts = core::mem::take(&mut self.interrupts);
+        self.joypad.set_buttons(buttons, &mut interrupts);
+        self.interrupts = interrupts;
+    }
+
+    /// Reset to the post-boot state, keeping cartridge RAM, work RAM and
+    /// video memory as a console reset does.
+    pub fn reset(&mut self) {
+        let enabled = self.interrupts.enabled;
+        self.interrupts = Interrupts {
+            enabled,
+            flagged: 0xE1,
+        };
+        self.timer = Timer::default();
+        self.serial = Serial::new(self.model.is_cgb());
+        self.joypad = Joypad::default();
+        self.ppu.reset();
+        self.cartridge.reset_mapper();
+        self.dma = OamDma::default();
+        self.wram_bank = 1;
+        self.hram = [0; 0x7F];
+        self.double_speed = false;
+        self.speed_switch_armed = false;
+        self.apu_registers = [0; 0x30];
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cartridge::Cartridge;
+
+    fn bus(model: Model) -> Bus {
+        let mut rom = vec![0u8; 32 * 1024];
+        rom[0x143] = model as u8 * 0xC0;
+        rom[0x14D] = rom[0x134..=0x14C]
+            .iter()
+            .fold(0u8, |acc, byte| acc.wrapping_sub(*byte).wrapping_sub(1));
+        Bus::new(Cartridge::parse(&rom).unwrap(), model)
+    }
+
+    #[test]
+    fn wram_echoes_the_low_bank_and_banks_the_upper_one() {
+        let mut bus = bus(Model::Cgb);
+        bus.poke_raw(0xC100, 0x11);
+        bus.poke_raw(0xD100, 0x22);
+        bus.poke_raw(0xE100, 0x33);
+        bus.poke_raw(0xF100, 0x44);
+        assert_eq!(bus.peek_raw(0xC100), 0x33, "echo overwrites bank 0");
+        assert_eq!(bus.peek_raw(0xD100), 0x44, "echo at +0x2000 hits bank 1");
+        bus.poke_raw(0xFF70, 2);
+        assert_eq!(bus.peek_raw(0xD100), 0, "bank 2 is fresh");
+        bus.poke_raw(0xD100, 0x55);
+        bus.poke_raw(0xFF70, 1);
+        assert_eq!(bus.peek_raw(0xD100), 0x44);
+        bus.poke_raw(0xFF70, 0);
+        assert_eq!(bus.peek_raw(0xD100), 0x44, "bank 0 selects bank 1");
+    }
+
+    #[test]
+    fn dma_locks_the_cpu_out_of_rom_but_not_hram() {
+        let mut bus = bus(Model::Dmg);
+        bus.hram[0x10] = 0x42;
+        bus.dma.start(0xC0);
+        assert_eq!(bus.peek(0x0150), 0xFF);
+        assert_eq!(bus.peek(0xFF90), 0x42);
+        assert_eq!(bus.peek(0xFF46), 0xC0, "the DMA register stays readable");
+    }
+
+    #[test]
+    fn interrupt_registers_mask_their_upper_bits() {
+        let mut bus = bus(Model::Dmg);
+        bus.poke_raw(0xFFFF, 0xFF);
+        bus.poke_raw(0xFF0F, 0x00);
+        assert_eq!(bus.peek_raw(0xFFFF), 0x1F | 0xE0);
+        assert_eq!(bus.peek_raw(0xFF0F), 0xE0);
+    }
+}

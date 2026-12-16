@@ -3,7 +3,7 @@
 
 use std::{fs, process::Command};
 
-use retroflux_gb::GameBoy;
+use retroflux_gb::{GameBoy, model::Model, model::ModelPreference};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 
@@ -65,16 +65,63 @@ fn native_load() {
     for (name, _) in dmg_cases() {
         let rom = fs::read(path(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
         let result = TestHost::<GameBoy>::load(Content::Bytes(&rom));
-        if name == "oam_dma/sources-GS" {
-            assert_eq!(rom[0x147], 0x1b); // MBC5 + RAM + battery
-            assert!(result.is_err(), "unexpected mapper support: {name}");
-        } else {
-            result.unwrap_or_else(|e| panic!("{name}: {e}"));
-            loaded += 1;
+        result.unwrap_or_else(|e| panic!("{name}: {e}"));
+        loaded += 1;
+    }
+    assert_eq!(loaded, 66);
+    eprintln!("native: {loaded} loaded; no instructions executed");
+}
+
+/// Emulated seconds to give one test before declaring no verdict.
+const NATIVE_BUDGET_SECONDS: u32 = 20;
+
+/// Run one cartridge on a fresh DMG until it reports a verdict.
+fn native_result(rom: &[u8]) -> ResultCode {
+    let mut game_boy = GameBoy::new(rom, ModelPreference::Force(Model::Dmg))
+        .unwrap_or_else(|e| panic!("load: {e}"));
+    for _ in 0..NATIVE_BUDGET_SECONDS {
+        game_boy.run_cycles(4_194_304);
+        let verdict = serial_result(&game_boy.serial_output());
+        if verdict != ResultCode::NoReport {
+            return verdict;
         }
     }
-    assert_eq!(loaded, 65);
-    eprintln!("native: {loaded} loaded, 1 unsupported MBC5; no instructions executed");
+    ResultCode::NoReport
+}
+
+/// The capability gate: every case the pinned Gambatte reference passes must
+/// pass natively. Failures the reference also has are reported, not asserted.
+#[test]
+#[ignore = "mise run mooneye:native (requires fetched ROMs)"]
+fn native_dmg() {
+    let mut table = Vec::new();
+    let mut regressions = Vec::new();
+    let mut passed = 0;
+    let mut failed = 0;
+    let mut no_report = Vec::new();
+    for (name, reference) in dmg_cases() {
+        let rom = fs::read(path(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let actual = native_result(&rom);
+        match actual {
+            ResultCode::Pass => passed += 1,
+            ResultCode::Fail => failed += 1,
+            ResultCode::NoReport => no_report.push(name),
+        }
+        if reference == ResultCode::Pass && actual != ResultCode::Pass {
+            regressions.push(name);
+        }
+        table.push(format!("{:>8?} -> {:>8?}  {name}", reference, actual));
+    }
+    eprintln!("{}", table.join("\n"));
+    eprintln!(
+        "native DMG: {passed} passed, {failed} failed, {} no verdict; reference passes 40",
+        no_report.len()
+    );
+    assert!(
+        regressions.is_empty(),
+        "cases the reference passes but the native core does not:\n{}",
+        regressions.join("\n")
+    );
 }
 
 #[test]

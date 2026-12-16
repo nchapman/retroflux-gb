@@ -1,0 +1,164 @@
+//! Serial port ($FF01 SB, $FF02 SC). There is no link peer: a transfer with
+//! the internal clock shifts out `SB` and leaves `0xFF` in its place, which is
+//! what a cable with nothing on the other end reads.
+//!
+//! Transmitted bytes are kept for the test harness, which uses them as
+//! Mooneye's reporting channel. They are observed when a transfer *starts*,
+//! like a sniffer on the cable: test ROMs write `SC=$83` and move on after a
+//! short timeout, so on a DMG, where one byte takes 4096 dots, the byte in
+//! flight would otherwise be overwritten by the next before it completed.
+//! Writing `SC` without both the start and internal-clock bits abandons the
+//! transfer, as Gambatte does.
+
+use crate::interrupt::{Interrupts, SERIAL};
+use std::collections::VecDeque;
+
+/// T-cycles per bit at the default 8192 Hz shift clock.
+pub const CYCLES_PER_BIT: u32 = 512;
+/// How many transmitted bytes are retained for observers.
+const HISTORY: usize = 64;
+
+#[derive(Clone, Debug)]
+pub struct Serial {
+    pub sb: u8,
+    sc: u8,
+    /// Whether the model has the CGB fast clock (SC bit 1 is readable).
+    cgb: bool,
+    /// Cycles left in the running transfer.
+    remaining: u32,
+    /// Transmitted bytes, oldest first, capped at [`HISTORY`].
+    transmitted: VecDeque<u8>,
+}
+
+impl Serial {
+    pub fn new(cgb: bool) -> Self {
+        Self {
+            sb: 0x00,
+            sc: 0x7E,
+            cgb,
+            remaining: 0,
+            transmitted: VecDeque::new(),
+        }
+    }
+
+    pub fn read_sc(&self) -> u8 {
+        // Unused bits read as 1; bit 1 is only real on the CGB.
+        self.sc | if self.cgb { 0x7C } else { 0x7E }
+    }
+
+    pub fn write_sb(&mut self, value: u8) {
+        self.sb = value;
+    }
+
+    pub fn write_sc(&mut self, value: u8) {
+        self.sc = value & 0x83;
+        if value & 0x81 == 0x81 {
+            self.record(self.sb);
+            self.remaining = 8 * CYCLES_PER_BIT;
+        } else {
+            self.remaining = 0;
+        }
+    }
+
+    /// Whether a transfer is in progress (SC bit 7).
+    pub fn is_transferring(&self) -> bool {
+        self.remaining != 0
+    }
+
+    pub fn tick(&mut self, dots: u32, interrupts: &mut Interrupts) {
+        if self.remaining == 0 {
+            return;
+        }
+        if dots < self.remaining {
+            self.remaining -= dots;
+            return;
+        }
+        self.remaining = 0;
+        self.sc &= !0x80;
+        self.sb = 0xFF;
+        interrupts.request(SERIAL);
+    }
+
+    fn record(&mut self, byte: u8) {
+        if self.transmitted.len() == HISTORY {
+            self.transmitted.pop_front();
+        }
+        self.transmitted.push_back(byte);
+    }
+
+    /// Bytes transmitted so far, oldest first.
+    pub fn transmitted(&self) -> impl Iterator<Item = u8> + '_ {
+        self.transmitted.iter().copied()
+    }
+
+    pub fn reset_for_state_load(&mut self) {
+        self.remaining = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn internal_clock_transfer_completes_after_eight_bits() {
+        let mut serial = Serial::new(false);
+        let mut interrupts = Interrupts::default();
+        serial.write_sb(0x3C);
+        serial.write_sc(0x81);
+        assert!(serial.is_transferring());
+        serial.tick(8 * CYCLES_PER_BIT - 1, &mut interrupts);
+        assert_eq!(serial.read_sc() & 0x80, 0x80, "still transferring");
+        serial.tick(1, &mut interrupts);
+        assert_eq!(serial.read_sc() & 0x80, 0, "transfer bit clears");
+        assert_eq!(serial.sb, 0xFF, "no peer on the cable");
+        assert_eq!(interrupts.flagged & SERIAL, SERIAL);
+        assert_eq!(serial.transmitted().collect::<Vec<_>>(), [0x3C]);
+    }
+
+    #[test]
+    fn bytes_are_observed_when_the_transfer_starts() {
+        let mut serial = Serial::new(false);
+        let interrupts = &mut Interrupts::default();
+        // Mooneye's output routine: six SC=$83 writes ~1150 dots apart.
+        for byte in [0x03, 0x05, 0x08, 0x0D, 0x15, 0x22] {
+            serial.write_sb(byte);
+            serial.write_sc(0x83);
+            serial.tick(1152, interrupts);
+        }
+        assert_eq!(
+            serial.transmitted().collect::<Vec<_>>(),
+            [0x03, 0x05, 0x08, 0x0D, 0x15, 0x22]
+        );
+        assert!(
+            serial.is_transferring(),
+            "the last transfer is still in flight"
+        );
+    }
+
+    #[test]
+    fn writing_sc_without_a_start_abandons_the_transfer() {
+        let mut serial = Serial::new(false);
+        let interrupts = &mut Interrupts::default();
+        serial.write_sc(0x81);
+        serial.write_sc(0x00);
+        serial.tick(8 * CYCLES_PER_BIT, interrupts);
+        assert_eq!(serial.read_sc() & 0x80, 0);
+        assert_eq!(interrupts.flagged & SERIAL, 0, "no completion interrupt");
+    }
+
+    #[test]
+    fn unused_bits_read_as_one_and_the_fast_clock_bit_only_on_cgb() {
+        let mut dmg = Serial::new(false);
+        dmg.write_sc(0x80);
+        assert_eq!(dmg.read_sc(), 0xFE);
+        assert_eq!(
+            dmg.transmitted().count(),
+            0,
+            "external clock without a peer never starts"
+        );
+        let mut cgb = Serial::new(true);
+        cgb.write_sc(0x80);
+        assert_eq!(cgb.read_sc(), 0xFC);
+    }
+}

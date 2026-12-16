@@ -1,0 +1,414 @@
+//! Pixel fetchers and FIFOs for the LCD controller.
+//!
+//! Background and sprite pixels are fetched a tile at a time into small
+//! queues; the controller pops one background pixel per dot and overlays any
+//! sprite pixels that land on that column. Pixel positions are screen
+//! columns; sprites carry their left edge so the mixer can match them.
+
+/// One background or window pixel before palette lookup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BgPixel {
+    /// Tile colour index, 0-3.
+    pub shade: u8,
+    /// Palette RAM index on CGB; 0 on DMG.
+    pub palette: u8,
+    /// CGB attribute bit 7: lose to sprites.
+    pub priority: bool,
+}
+
+/// One sprite pixel. Shade 0 is transparent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SpritePixel {
+    pub shade: u8,
+    /// DMG: OBP0/OBP1 (0/1). CGB: palette RAM index.
+    pub palette: u8,
+    /// Show behind non-transparent background (OAM attribute bit 7).
+    pub behind_background: bool,
+    /// Screen column this pixel occupies.
+    pub x: i16,
+}
+
+/// A sprite selected for the current line during OAM scan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sprite {
+    /// OAM index, which settles priority between overlapping sprites on DMG.
+    pub index: u8,
+    /// OAM X: screen column of the left edge plus 8.
+    pub x: u8,
+    pub attributes: u8,
+    pub tile: u8,
+    /// Row of the sprite that falls on this line, after vertical flip.
+    pub row: u8,
+}
+
+/// Fixed-capacity FIFO; the hardware queues are 16 pixels deep.
+#[derive(Clone, Copy, Debug)]
+pub struct Fifo<T: Copy + Default, const N: usize = 16> {
+    slots: [T; N],
+    head: usize,
+    len: usize,
+}
+
+impl<T: Copy + Default, const N: usize> Default for Fifo<T, N> {
+    fn default() -> Self {
+        Self {
+            slots: [T::default(); N],
+            head: 0,
+            len: 0,
+        }
+    }
+}
+
+impl<T: Copy + Default, const N: usize> Fifo<T, N> {
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Append, dropping the pixel if the queue is full as hardware does.
+    pub fn push(&mut self, value: T) {
+        if self.len < N {
+            self.slots[(self.head + self.len) % N] = value;
+            self.len += 1;
+        }
+    }
+
+    pub fn pop(&mut self) -> Option<T> {
+        if self.len == 0 {
+            return None;
+        }
+        let value = self.slots[self.head];
+        self.head = (self.head + 1) % N;
+        self.len -= 1;
+        Some(value)
+    }
+
+    pub fn front(&self) -> Option<T> {
+        (self.len > 0).then(|| self.slots[self.head])
+    }
+
+    pub fn clear(&mut self) {
+        self.head = 0;
+        self.len = 0;
+    }
+
+    /// Entries from the front, without removing them.
+    pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
+        (0..self.len).map(move |i| self.slots[(self.head + i) % N])
+    }
+}
+
+/// Reads video RAM for a fetcher: bank 0 or 1 (CGB), address within `$8000-$9FFF`.
+pub type VramRead<'a> = &'a dyn Fn(u8, u16) -> u8;
+
+/// Which tile map and tile data area LCDC selects.
+#[derive(Clone, Copy, Debug)]
+pub struct TileLayout {
+    pub map_base: u16,
+    /// True for `$8000` unsigned indexing; false for `$9000` signed.
+    pub unsigned_tiles: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Step {
+    Map,
+    Low,
+    High,
+    Push,
+}
+
+/// Background and window fetcher: three two-dot reads per tile, then a push
+/// of eight pixels. The controller drives it one dot at a time and supplies
+/// the map row and the row within the tile.
+#[derive(Clone, Debug, Default)]
+pub struct Fetcher {
+    step: Option<Step>,
+    step_dots: u8,
+    tile: u8,
+    attributes: u8,
+    low: u8,
+    high: u8,
+    /// Tile column in the map, 0-31, wrapping.
+    column: u8,
+}
+
+impl Fetcher {
+    /// Begin a tile at `column`. The fetcher starts with the map read.
+    pub fn restart(&mut self, column: u8) {
+        self.step = Some(Step::Map);
+        self.step_dots = 0;
+        self.column = column;
+    }
+
+    /// Advance one dot. Returns eight pixels when a tile completes.
+    pub fn tick(
+        &mut self,
+        vram: VramRead<'_>,
+        layout: TileLayout,
+        map_row: u8,
+        tile_row: u8,
+        cgb: bool,
+    ) -> Option<[BgPixel; 8]> {
+        let step = self.step?;
+        self.step_dots += 1;
+        if self.step_dots < 2 {
+            return None;
+        }
+        self.step_dots = 0;
+        match step {
+            Step::Map => {
+                let map_address = layout.map_base | ((map_row as u16) << 5) | self.column as u16;
+                self.tile = vram(0, map_address);
+                self.attributes = if cgb { vram(1, map_address) } else { 0 };
+                self.step = Some(Step::Low);
+                None
+            }
+            Step::Low => {
+                self.low = vram(
+                    self.attributes >> 3 & 1,
+                    self.tile_address(layout, tile_row),
+                );
+                self.step = Some(Step::High);
+                None
+            }
+            Step::High => {
+                let address = self.tile_address(layout, tile_row);
+                self.high = vram(self.attributes >> 3 & 1, address + 1);
+                self.step = Some(Step::Push);
+                None
+            }
+            Step::Push => {
+                self.step = None;
+                self.column = self.column.wrapping_add(1);
+                Some(Self::pixels(self.low, self.high, self.attributes))
+            }
+        }
+    }
+
+    fn tile_address(&self, layout: TileLayout, tile_row: u8) -> u16 {
+        let row = if self.attributes & 0x40 != 0 {
+            7 - tile_row
+        } else {
+            tile_row
+        };
+        if layout.unsigned_tiles {
+            0x8000 + self.tile as u16 * 16 + row as u16 * 2
+        } else {
+            0x9000u16.wrapping_add_signed(self.tile as i8 as i16 * 16) + row as u16 * 2
+        }
+    }
+
+    fn pixels(low: u8, high: u8, attributes: u8) -> [BgPixel; 8] {
+        let flip_horizontal = attributes & 0x20 != 0;
+        let palette = attributes & 0x07;
+        let priority = attributes & 0x80 != 0;
+        let mut pixels = [BgPixel::default(); 8];
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            let bit = if flip_horizontal { i } else { 7 - i };
+            *pixel = BgPixel {
+                shade: ((high >> bit) & 1) << 1 | ((low >> bit) & 1),
+                palette,
+                priority,
+            };
+        }
+        pixels
+    }
+}
+
+/// Sprite fetcher: the controller hands it a sprite, it reads the tile row
+/// in two two-dot steps with a two-dot lead-in, then produces eight pixels.
+#[derive(Clone, Debug, Default)]
+pub struct SpriteFetcher {
+    pub dots: u8,
+    sprite: Sprite,
+    low: u8,
+    high: u8,
+    cgb: bool,
+}
+
+/// Dots a sprite fetch takes from the background fetcher.
+pub const SPRITE_FETCH_DOTS: u8 = 6;
+
+impl SpriteFetcher {
+    pub fn start(&mut self, sprite: Sprite, cgb: bool) {
+        self.dots = SPRITE_FETCH_DOTS;
+        self.sprite = sprite;
+        self.low = 0;
+        self.high = 0;
+        self.cgb = cgb;
+    }
+
+    pub fn busy(&self) -> bool {
+        self.dots != 0
+    }
+
+    /// Advance one dot; returns the sprite's pixels on the final dot.
+    pub fn tick(
+        &mut self,
+        vram: VramRead<'_>,
+        obj_mode_8x16: bool,
+    ) -> Option<(Sprite, [SpritePixel; 8])> {
+        if self.dots == 0 {
+            return None;
+        }
+        self.dots -= 1;
+        let address = self.tile_address(obj_mode_8x16);
+        match self.dots {
+            3 => self.low = vram(self.sprite.attributes >> 3 & 1, address),
+            1 => self.high = vram(self.sprite.attributes >> 3 & 1, address + 1),
+            0 => {
+                let sprite = self.sprite;
+                return Some((sprite, self.pixels()));
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn tile_address(&self, obj_mode_8x16: bool) -> u16 {
+        let (tile, row) = if obj_mode_8x16 {
+            (
+                self.sprite.tile & 0xFE | (self.sprite.row >> 3),
+                self.sprite.row & 7,
+            )
+        } else {
+            (self.sprite.tile, self.sprite.row)
+        };
+        0x8000 + tile as u16 * 16 + row as u16 * 2
+    }
+
+    fn pixels(&self) -> [SpritePixel; 8] {
+        let flip_horizontal = self.sprite.attributes & 0x20 != 0;
+        let left = self.sprite.x as i16 - 8;
+        let mut pixels = [SpritePixel::default(); 8];
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            let bit = if flip_horizontal { i } else { 7 - i };
+            *pixel = SpritePixel {
+                shade: ((self.high >> bit) & 1) << 1 | ((self.low >> bit) & 1),
+                palette: self.sprite.attributes >> 4 & 1,
+                behind_background: self.sprite.attributes & 0x80 != 0,
+                x: left + i as i16,
+            };
+        }
+        pixels
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fifo_wraps_and_drops_when_full() {
+        let mut fifo = Fifo::<u8, 4>::default();
+        fifo.push(1);
+        fifo.push(2);
+        assert_eq!(fifo.pop(), Some(1));
+        for value in 3..=6 {
+            fifo.push(value);
+        }
+        assert_eq!(
+            fifo.iter().collect::<Vec<_>>(),
+            [2, 3, 4, 5],
+            "sixth entry dropped"
+        );
+        assert_eq!(fifo.front(), Some(2));
+        fifo.clear();
+        assert!(fifo.is_empty() && fifo.pop().is_none());
+    }
+
+    #[test]
+    fn fetcher_reads_map_then_two_planes_then_pushes() {
+        let layout = TileLayout {
+            map_base: 0x9800,
+            unsigned_tiles: true,
+        };
+        // Tile 2 at map (3, 1); tile 2 row 4 = $F0 low, $0F high.
+        const MAP_ENTRY: u16 = 0x9800 + 32 + 3;
+        const TILE_LOW: u16 = 0x8000 + 2 * 16 + 4 * 2;
+        let read = |bank: u8, address: u16| -> u8 {
+            assert_eq!(bank, 0);
+            match address {
+                MAP_ENTRY => 2,
+                TILE_LOW => 0xF0,
+                _ if address == TILE_LOW + 1 => 0x0F,
+                _ => 0xAA,
+            }
+        };
+        let mut fetcher = Fetcher::default();
+        fetcher.restart(3);
+        let mut result = None;
+        for _ in 0..8 {
+            if let Some(pixels) = fetcher.tick(&read, layout, 1, 4, false) {
+                result = Some(pixels);
+            }
+        }
+        let pixels = result.expect("tile completes after four two-dot steps");
+        assert_eq!(pixels.map(|p| p.shade), [1, 1, 1, 1, 2, 2, 2, 2]);
+    }
+
+    #[test]
+    fn signed_tile_addressing_and_vertical_flip() {
+        let layout = TileLayout {
+            map_base: 0x9C00,
+            unsigned_tiles: false,
+        };
+        // Attributes come from bank 1 on CGB: vertical flip set.
+        let read = |bank: u8, address: u16| -> u8 {
+            if address == 0x9C00 {
+                return if bank == 1 { 0x40 } else { 0x80 };
+            }
+            // Tile $80 is tile -128 at $8800; flipped row 2 -> row 5.
+            assert!(
+                address == 0x8800 + 5 * 2 || address == 0x8800 + 5 * 2 + 1,
+                "bank {bank}"
+            );
+            0xFF
+        };
+        let mut fetcher = Fetcher::default();
+        fetcher.restart(0);
+        let mut result = None;
+        for _ in 0..8 {
+            if let Some(pixels) = fetcher.tick(&read, layout, 0, 2, true) {
+                result = Some(pixels);
+            }
+        }
+        assert_eq!(result.map(|p| p.map(|q| q.shade)), Some([3; 8]));
+    }
+
+    #[test]
+    fn sprite_pixels_carry_their_screen_columns() {
+        let mut fetcher = SpriteFetcher::default();
+        let sprite = Sprite {
+            index: 7,
+            x: 12,
+            attributes: 0x10,
+            tile: 1,
+            row: 3,
+        };
+        fetcher.start(sprite, false);
+        let read = |_: u8, address: u16| {
+            if address == 0x8000 + 16 + 3 * 2 {
+                0x80
+            } else {
+                0x00
+            }
+        };
+        let mut result = None;
+        for _ in 0..SPRITE_FETCH_DOTS {
+            result = fetcher.tick(&read, false).or(result);
+        }
+        let (done, pixels) = result.expect("completes after the lead-in and two reads");
+        assert_eq!(done, sprite);
+        assert_eq!(pixels.map(|p| p.x), [4, 5, 6, 7, 8, 9, 10, 11]);
+        assert_eq!(pixels[0].shade, 1, "low plane bit 7 only");
+        assert!(
+            pixels
+                .iter()
+                .all(|p| p.palette == 1 && !p.behind_background)
+        );
+    }
+}
