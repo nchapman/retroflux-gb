@@ -2,6 +2,8 @@
 //! timed component: the LCD controller, audio, timer, serial port and OAM DMA.
 //! The bus is where the machine's clock lives.
 
+mod wram;
+
 use crate::apu::Apu;
 use crate::cartridge::Cartridge;
 use crate::dma::OamDma;
@@ -78,11 +80,12 @@ impl Bus {
         bus
     }
 
-    /// The IO state a console has when its boot ROM hands over to the
+    /// The state a console has when its boot ROM hands over to the
     /// cartridge. The CGB boot ROM's palette RAM and VRAM contents are not
     /// modelled; its registers match the DMG's except for the audio ones,
     /// which games program before use.
     fn enter_post_boot_state(&mut self) {
+        wram::initialize(&mut self.wram, self.model);
         let enabled = self.interrupts.enabled;
         self.interrupts = Interrupts {
             enabled,
@@ -379,8 +382,8 @@ impl Bus {
         self.joypad.set_buttons(buttons, &mut self.interrupts);
     }
 
-    /// Reset to the post-boot state, keeping cartridge RAM, work RAM and
-    /// video memory as a console reset does.
+    /// Gambatte reinitializes work RAM even on soft reset. Keep cartridge
+    /// RAM independent. Video memory is still preserved here.
     pub fn reset(&mut self) {
         self.apu = Apu::new(self.model);
         self.joypad = Joypad::default();
@@ -558,6 +561,29 @@ mod tests {
         check!(dma, OamDma);
         check!(hdma, Hdma);
         check!(apu, Apu);
+    }
+
+    #[test]
+    fn post_boot_work_ram_matches_gambatte_in_every_bank() {
+        // BLAKE3 over the physical bytes returned by the pinned initstate.cpp
+        // setInitialDmgWram (8 KiB) and setInitialCgbWram (32 KiB).
+        for (model, expected) in [
+            (
+                Model::Dmg,
+                "6d0c893654ca1eb9686f0607dcec263dee13ce894f36a7e3310d731e358cc96d",
+            ),
+            (
+                Model::Cgb,
+                "5deda261bea25ff71cbf38f27916bf45e905e0e7f337c0b01e7670150dac2c04",
+            ),
+        ] {
+            let mut bus = bus(model);
+            let digest = |bus: &Bus| blake3::hash(bus.work_ram(model)).to_string();
+            assert_eq!(digest(&bus), expected, "{model:?} load");
+            bus.wram.fill(0x5a);
+            bus.reset();
+            assert_eq!(digest(&bus), expected, "{model:?} reset");
+        }
     }
 
     #[test]

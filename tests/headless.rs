@@ -77,8 +77,10 @@ fn memory_views_show_all_physical_banks_without_mirrors() {
             "queries must not mutate state"
         );
         host.reset().unwrap();
-        assert!(host.session().system_ram() == ram);
+        assert!(host.session().system_ram() == initial_ram);
         assert!(host.session().video_ram() == vram);
+        host.restore_state(&state).unwrap();
+        assert!(host.session().system_ram() == ram);
         host.restore_state(&initial).unwrap();
         assert!(host.session().system_ram() == initial_ram);
         assert!(host.session().video_ram() == initial_vram);

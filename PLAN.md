@@ -144,8 +144,8 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
 For [frame comparison](../retroflux/docs/diff.md) use the macOS ARM64
 **libretro** oracle at the revision below, SHA-256
 `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
-The frame baseline below uses the machine from `bf66c4e` with the RAM views
-and trace mapping added here, and a CLI built from Retroflux `eb5095b`.
+The measurements below use the RAM views and trace mapping from `03c8bf1`,
+the WRAM initialization below, and a CLI built from Retroflux `eb5095b`.
 Set `RETROFLUX_CLI` to select an isolated executable for `compare` and
 `verify`; both default to `../retroflux/target/debug/retroflux`.
 Model Auto, no firmware,
@@ -183,11 +183,28 @@ all three ROMs. Save bytes also matched for all 300 steps on the battery
 cartridge, Blargg `dmg_sound/01-registers.gb`. Neither of those results implies
 video or audio equivalence.
 
-**First combined mismatch: WRAM before execution.** At physical offset
-`$0000` (CPU `$C000`), both DMG workloads read `08` vs `00` and cgb-acid2
-reads `FF` vs `00`. Gambatte's `initstate.cpp` fills model-specific patterns
-and applies sparse corrections; the port zero-fills. Compare the complete
-banks, not just the first byte. The independent video and audio runs show:
+**WRAM now matches at load on all three workloads.** At `03c8bf1` physical
+offset `$0000` (CPU `$C000`) was already different: `08` vs `00` on DMG,
+`FF` vs `00` on CGB. `src/bus/wram.rs` now applies the patterns and sparse
+corrections from `initstate.cpp` at load and on soft reset, as Gambatte's
+`full_init` does. Guard the entire 8/32 KiB with
+`post_boot_work_ram_matches_gambatte_in_every_bank`, not just the first byte.
+This does not initialize video RAM or change the battery policy.
+
+The first remaining WRAM differences occur **after execution**. For each
+address, both movie bus traces show the **same write at the same CPU tick**
+but on opposite sides of a step boundary:
+
+| Workload | First WRAM difference (Gambatte vs Rust) | Write | Step (Gambatte vs Rust) |
+| --- | --- | --- | --- |
+| dmg-acid2 | Step 1, `$CFFB`: `4F` vs `6A` | `6A` at T=65956 | 2 vs 1 |
+| 01-registers | Step 1, `$C800`: `FF` vs `30` | `30` at T=65752 | 2 vs 1 |
+| cgb-acid2 | Step 12, `$CFFD`: `DB` vs `CF` | `DB` at T=844240 | 12 vs 13 |
+
+Reproduce from step 1 with 45,000 DMG or 205,000 CGB bus events as below.
+Inspect writes to the listed CPU addresses, not just the first trace error.
+This explains these bytes, not the entire access stream. The independent
+video and audio runs still show:
 
 | Workload | First different video pixel | First different audio sample |
 | --- | --- | --- |
@@ -291,7 +308,8 @@ oracle are patched. Its bounded `runFor` calls are not frontend steps.
   transition. Track hashes, inputs, reached checkpoints, and the first
   difference or matching revision and duration **per channel**. The 15-game
   smoke gate and three neutral movies do not establish gameplay parity.
-- [ ] Close startup gaps first, then step boundaries and input sampling,
+- [x] Match initial physical WRAM and localize its next differences to step boundaries.
+- [ ] Close remaining startup gaps, then step boundaries and input sampling,
   CPU bus events, LCD timing, audio, and cartridge/RTC behaviour. Re-run
   strict comparisons and regression gates after each isolated change.
 - [ ] Require a reproducible clean matching revision for each exercised
