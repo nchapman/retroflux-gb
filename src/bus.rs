@@ -4,7 +4,7 @@
 
 use crate::cartridge::Cartridge;
 use crate::dma::OamDma;
-use crate::interrupt::Interrupts;
+use crate::interrupt::{Interrupts, VBLANK};
 use crate::joypad::Joypad;
 use crate::model::Model;
 use crate::ppu::Ppu;
@@ -35,18 +35,38 @@ pub struct Bus {
     /// KEY1 bit 0: a speed switch is armed for the next STOP.
     pub speed_switch_armed: bool,
     /// Audio registers until the APU lands; kept so reads are stable.
+    /// Indexed by address from $FF10; unmapped entries read $FF.
     pub apu_registers: [u8; 0x30],
     /// T-cycles since power-on; each M-cycle adds four (eight at double speed).
     dots: u64,
 }
 
+/// Audio registers as the DMG boot ROM leaves them, by offset from $FF10.
+/// Mooneye's `boot_hwio` reads these back on a DMG ABC and MGB.
+const DMG_BOOT_APU: [u8; 0x30] = [
+    0x80, 0xBF, 0xF3, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, //
+    0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF, //
+    0xFF, 0x00, 0x00, 0xBF, 0x77, 0xF3, 0xF1, 0xFF, //
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, //
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+];
+
+/// Bits of the DMG audio registers that read as 1 whatever was written,
+/// including whole addresses nothing is mapped to. Mooneye's `unused_hwio`.
+const DMG_APU_READ_ONE: [u8; 0x30] = [
+    0x80, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, //
+    0xFF, 0x00, 0x00, 0x7F, 0x00, 0x9F, 0x00, 0xFF, //
+    0xC0, 0x00, 0x00, 0x3F, 0x00, 0x00, 0x70, 0xFF, //
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, //
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+];
+
 impl Bus {
     pub fn new(cartridge: Cartridge, model: Model) -> Self {
-        Self {
-            interrupts: Interrupts {
-                enabled: 0x00,
-                flagged: 0xE1,
-            },
+        let mut bus = Self {
+            interrupts: Interrupts::default(),
             timer: Timer::default(),
             serial: Serial::new(model.is_cgb()),
             joypad: Joypad::default(),
@@ -61,6 +81,24 @@ impl Bus {
             speed_switch_armed: false,
             apu_registers: [0; 0x30],
             dots: 0,
+        };
+        bus.enter_post_boot_state();
+        bus
+    }
+
+    /// The IO state a console has when its boot ROM hands over to the
+    /// cartridge. The CGB boot ROM's values are not modelled yet.
+    fn enter_post_boot_state(&mut self) {
+        let enabled = self.interrupts.enabled;
+        self.interrupts = Interrupts {
+            enabled,
+            // The boot ROM's VBlank wait leaves the flag raised.
+            flagged: VBLANK,
+        };
+        self.timer = Timer::post_boot();
+        self.serial = Serial::new(self.model.is_cgb());
+        if !self.model.is_cgb() {
+            self.apu_registers = DMG_BOOT_APU;
         }
     }
 
@@ -173,7 +211,7 @@ impl Bus {
             0xFEA0..=0xFEFF => 0x00,
             0xFF00..=0xFF7F => self.read_io(address),
             0xFF80..=0xFFFE => self.hram[(address - 0xFF80) as usize],
-            0xFFFF => self.interrupts.enabled | 0xE0,
+            0xFFFF => self.interrupts.enabled & 0x1F,
         }
     }
 
@@ -216,7 +254,15 @@ impl Bus {
             0xFF07 => self.timer.read_tac(),
             0xFF0F => self.interrupts.flagged | 0xE0,
             0xFF46 => self.dma.read_register(),
-            0xFF10..=0xFF3F => self.apu_registers[(address - 0xFF10) as usize],
+            0xFF10..=0xFF3F => {
+                let index = (address - 0xFF10) as usize;
+                self.apu_registers[index]
+                    | if self.model.is_cgb() {
+                        0
+                    } else {
+                        DMG_APU_READ_ONE[index]
+                    }
+            }
             0xFF40..=0xFF4B => self.ppu.read(address),
             0xFF4D if self.model.is_cgb() => {
                 0x7E | ((self.double_speed as u8) << 7) | self.speed_switch_armed as u8
@@ -266,13 +312,7 @@ impl Bus {
     /// Reset to the post-boot state, keeping cartridge RAM, work RAM and
     /// video memory as a console reset does.
     pub fn reset(&mut self) {
-        let enabled = self.interrupts.enabled;
-        self.interrupts = Interrupts {
-            enabled,
-            flagged: 0xE1,
-        };
-        self.timer = Timer::default();
-        self.serial = Serial::new(self.model.is_cgb());
+        self.apu_registers = [0; 0x30];
         self.joypad = Joypad::default();
         self.ppu.reset();
         self.cartridge.reset_mapper();
@@ -281,7 +321,7 @@ impl Bus {
         self.hram = [0; 0x7F];
         self.double_speed = false;
         self.speed_switch_armed = false;
-        self.apu_registers = [0; 0x30];
+        self.enter_post_boot_state();
     }
 }
 #[cfg(test)]
@@ -418,7 +458,8 @@ mod tests {
         let mut bus = bus(Model::Dmg);
         bus.poke_raw(0xFFFF, 0xFF);
         bus.poke_raw(0xFF0F, 0x00);
-        assert_eq!(bus.peek_raw(0xFFFF), 0x1F | 0xE0);
+        // IF's unused bits read as 1, IE's as 0 (Mooneye unused_hwio).
+        assert_eq!(bus.peek_raw(0xFFFF), 0x1F);
         assert_eq!(bus.peek_raw(0xFF0F), 0xE0);
     }
 }

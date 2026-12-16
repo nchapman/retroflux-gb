@@ -46,9 +46,11 @@ pub struct Joypad {
 }
 
 impl Default for Joypad {
+    /// The register powers up with both rows selected, so `$FF00` reads
+    /// `$CF` until software picks a row.
     fn default() -> Self {
         Self {
-            select: 0x30,
+            select: 0x00,
             buttons: Buttons::EMPTY,
         }
     }
@@ -110,6 +112,8 @@ mod tests {
     #[test]
     fn pressing_a_button_requests_the_interrupt_once() {
         let mut joypad = Joypad::default();
+        assert_eq!(joypad.read(), 0xCF, "both rows selected at power-up");
+        joypad.write(0x30);
         // Neither row selected: a press drives no line and raises no interrupt.
         let mut unselected = Interrupts::default();
         joypad.set_buttons(

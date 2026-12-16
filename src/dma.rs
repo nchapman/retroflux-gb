@@ -17,7 +17,7 @@ pub const LENGTH: u8 = 0xA0;
 /// M-cycles between the register write and the first copied byte.
 const START_DELAY: u8 = 2;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OamDma {
     register: u8,
     /// Source page of the running copy, fixed when it began.
@@ -28,6 +28,19 @@ pub struct OamDma {
     running: bool,
     /// M-cycles left before the scheduled start takes effect.
     start_delay: u8,
+}
+
+impl Default for OamDma {
+    /// The register powers up reading $FF.
+    fn default() -> Self {
+        Self {
+            register: 0xFF,
+            source_page: 0,
+            index: 0,
+            running: false,
+            start_delay: 0,
+        }
+    }
 }
 
 impl OamDma {

@@ -4,9 +4,15 @@
 //!
 //! Transmitted bytes are kept for the test harness, which uses them as
 //! Mooneye's reporting channel. They are observed when a transfer *starts*,
+//! The bit clock is divided from the main clock, so its edges stay aligned to
+//! reset time rather than to the moment a transfer starts: a byte takes
+//! between 7 and 8 bit periods depending on where `SC` was written.
+//!
+//! Transmitted bytes are kept for the test harness, which uses them as
+//! Mooneye's reporting channel. They are observed when a transfer *starts*,
 //! like a sniffer on the cable: test ROMs write `SC=$83` and move on after a
-//! short timeout, so on a DMG, where one byte takes 4096 dots, the byte in
-//! flight would otherwise be overwritten by the next before it completed.
+//! short timeout, so on a DMG, where one byte takes up to 4096 dots, the byte
+//! in flight would otherwise be overwritten by the next before it completed.
 //! Writing `SC` without both the start and internal-clock bits abandons the
 //! transfer, as Gambatte does.
 
@@ -15,6 +21,12 @@ use std::collections::VecDeque;
 
 /// T-cycles per bit at the default 8192 Hz shift clock.
 pub const CYCLES_PER_BIT: u32 = 512;
+/// T-cycles per bit at the CGB's 262144 Hz shift clock.
+pub const FAST_CYCLES_PER_BIT: u32 = 16;
+/// Dots from reset to the first slow-clock edge, pinned by the DMG boot ROM's
+/// duration: Mooneye's `boot_sclk_align` sees a transfer started at dot 84
+/// complete at dot 4124, the eighth edge after that.
+const CLOCK_PHASE: u64 = 28;
 /// How many transmitted bytes are retained for observers.
 const HISTORY: usize = 64;
 
@@ -24,8 +36,12 @@ pub struct Serial {
     sc: u8,
     /// Whether the model has the CGB fast clock (SC bit 1 is readable).
     cgb: bool,
-    /// Cycles left in the running transfer.
-    remaining: u32,
+    /// T-cycles since reset, for aligning the bit clock.
+    clock: u64,
+    /// Clock edges still to come before the running transfer completes.
+    remaining_edges: u8,
+    /// Period of the running transfer's bit clock in T-cycles.
+    period: u32,
     /// Transmitted bytes, oldest first, capped at [`HISTORY`].
     transmitted: VecDeque<u8>,
 }
@@ -36,7 +52,9 @@ impl Serial {
             sb: 0x00,
             sc: 0x7E,
             cgb,
-            remaining: 0,
+            clock: 0,
+            remaining_edges: 0,
+            period: CYCLES_PER_BIT,
             transmitted: VecDeque::new(),
         }
     }
@@ -52,31 +70,40 @@ impl Serial {
 
     pub fn write_sc(&mut self, value: u8) {
         self.sc = value & 0x83;
+        self.remaining_edges = 0;
         if value & 0x81 == 0x81 {
             self.record(self.sb);
-            self.remaining = 8 * CYCLES_PER_BIT;
-        } else {
-            self.remaining = 0;
+            self.remaining_edges = 8;
+            self.period = if self.cgb && value & 0x02 != 0 {
+                FAST_CYCLES_PER_BIT
+            } else {
+                CYCLES_PER_BIT
+            };
         }
     }
 
     /// Whether a transfer is in progress (SC bit 7).
     pub fn is_transferring(&self) -> bool {
-        self.remaining != 0
+        self.remaining_edges != 0
     }
 
     pub fn tick(&mut self, dots: u32, interrupts: &mut Interrupts) {
-        if self.remaining == 0 {
+        let before = self.clock;
+        self.clock += u64::from(dots);
+        if self.remaining_edges == 0 {
             return;
         }
-        if dots < self.remaining {
-            self.remaining -= dots;
-            return;
+        let period = u64::from(self.period);
+        let mut edges = edges_before(self.clock, period) - edges_before(before, period);
+        while edges > 0 && self.remaining_edges > 0 {
+            edges -= 1;
+            self.remaining_edges -= 1;
         }
-        self.remaining = 0;
-        self.sc &= !0x80;
-        self.sb = 0xFF;
-        interrupts.request(SERIAL);
+        if self.remaining_edges == 0 {
+            self.sc &= !0x80;
+            self.sb = 0xFF;
+            interrupts.request(SERIAL);
+        }
     }
 
     fn record(&mut self, byte: u8) {
@@ -92,8 +119,14 @@ impl Serial {
     }
 
     pub fn reset_for_state_load(&mut self) {
-        self.remaining = 0;
+        self.remaining_edges = 0;
     }
+}
+
+/// Clock edges that fall before `time`, the first being [`CLOCK_PHASE`].
+fn edges_before(time: u64, period: u64) -> u64 {
+    let phase = CLOCK_PHASE % period;
+    time.saturating_sub(phase).div_ceil(period)
 }
 
 #[cfg(test)]
@@ -107,13 +140,42 @@ mod tests {
         serial.write_sb(0x3C);
         serial.write_sc(0x81);
         assert!(serial.is_transferring());
-        serial.tick(8 * CYCLES_PER_BIT - 1, &mut interrupts);
+        // Started at reset: the eight edges are at 28 + k * 512 dots, and an
+        // edge is processed by the M-cycle that contains it.
+        serial.tick(28 + 7 * CYCLES_PER_BIT, &mut interrupts);
         assert_eq!(serial.read_sc() & 0x80, 0x80, "still transferring");
         serial.tick(1, &mut interrupts);
         assert_eq!(serial.read_sc() & 0x80, 0, "transfer bit clears");
         assert_eq!(serial.sb, 0xFF, "no peer on the cable");
         assert_eq!(interrupts.flagged & SERIAL, SERIAL);
         assert_eq!(serial.transmitted().collect::<Vec<_>>(), [0x3C]);
+    }
+
+    #[test]
+    fn the_bit_clock_stays_aligned_to_reset_time() {
+        // Mooneye boot_sclk_align: SC is written at dot 84 and the transfer
+        // completes during dots 4124..4128, the eighth edge after the write.
+        let mut serial = Serial::new(false);
+        let mut interrupts = Interrupts::default();
+        serial.tick(84, &mut interrupts);
+        serial.write_sc(0x81);
+        serial.tick(4124 - 84, &mut interrupts);
+        assert_eq!(serial.read_sc() & 0x80, 0x80, "still transferring at 4124");
+        serial.tick(4, &mut interrupts);
+        assert_eq!(serial.read_sc() & 0x80, 0, "complete by 4128");
+        assert_eq!(interrupts.flagged & SERIAL, SERIAL);
+    }
+
+    #[test]
+    fn the_cgb_fast_clock_runs_at_262144_hz() {
+        let mut serial = Serial::new(true);
+        let mut interrupts = Interrupts::default();
+        serial.write_sc(0x83);
+        serial.tick(12 + 7 * FAST_CYCLES_PER_BIT - 1, &mut interrupts);
+        assert_eq!(serial.read_sc() & 0x80, 0x80);
+        serial.tick(2, &mut interrupts);
+        assert_eq!(serial.read_sc() & 0x80, 0, "eight 16-dot periods");
+        assert_eq!(interrupts.flagged & SERIAL, SERIAL);
     }
 
     #[test]

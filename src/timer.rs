@@ -26,7 +26,21 @@ pub struct Timer {
     reload_in: u32,
 }
 
+/// Value of the free-running counter when the DMG boot ROM hands over to
+/// the cartridge. Mooneye's `boot_div` pins DIV to $AB with its next increment
+/// 33 to 36 dots after the handoff; the bits above DIV are arbitrary.
+pub const DMG_BOOT_COUNTER: u16 = 0xABDE;
+
 impl Timer {
+    /// The counter as the boot ROM leaves it, so DIV and its phase match a
+    /// console that has just run the boot ROM.
+    pub fn post_boot() -> Self {
+        Self {
+            counter: DMG_BOOT_COUNTER,
+            ..Self::default()
+        }
+    }
+
     pub fn read_div(&self) -> u8 {
         (self.counter >> 8) as u8
     }
