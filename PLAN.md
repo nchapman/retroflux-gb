@@ -1,10 +1,42 @@
 # Retroflux GB — port handoff
 
-Build a Game Boy / Game Boy Color emulator in safe Rust. Make it useful as a
-native Retroflux core first; export the same machine through libretro. This is
-also our first real SDK trial. Choose the machine design and first milestone.
+Port [Gambatte](https://github.com/libretro/gambatte-libretro) to safe Rust as a
+Game Boy / Game Boy Color core. Make it useful as a native Retroflux core first;
+export the same machine through libretro. This is also our first real SDK trial
+and our first emulator port, so it sets the pattern for the ports that follow.
 If an SDK constraint gets in the way, bring back a small example and a suggested
 change rather than hiding the problem in the wrapper.
+
+## What a port is
+
+Retroflux, the frontend, is a clean-room libretro-compatible host, and
+[`../retroflux/docs/clean-room.md`](../retroflux/docs/clean-room.md) governs
+frontend work only. **The emulators are not clean-room.** Each is a port of an
+existing open-source emulator, released under that project's license with its
+notices preserved. This crate is `GPL-2.0-only` because Gambatte is; see
+`LICENSE` and [Upstream](#upstream-gambatte).
+
+Port the **functionality, not the layout**. Everything Gambatte does — accuracy,
+timing, mapper behaviour, save formats, options and the quirks games rely on —
+is the specification, and its test ROMs and observable behaviour are the
+oracles. Its C++ class structure, file layout, templates and memory layout are
+not the specification. Re-express the machine the way a Rust programmer would,
+and make this the port that others copy:
+
+- **Idiomatic and safe.** `unsafe_code = "forbid"`. Plain owned data, enums for
+  states, newtypes for registers and addresses where they earn their keep.
+- **Well factored.** Small single-purpose modules with explicit inputs and
+  outputs. The bus is a struct, not a class hierarchy. No deep nesting.
+- **Tested.** Synthetic tests beside each module, Mooneye as the accuracy gate,
+  native-vs-exported parity for the wrapper.
+- **Readable.** Someone who knows the Game Boy should find code without a map
+  of the C++. Comment intent, not translation.
+
+Robustness, performance and maintainability are the reasons to port. Measure
+before optimizing, and don't carry over micro-optimizations that only made
+sense in 2007 C++. When Gambatte's design and a natural Rust design disagree,
+prefer the Rust design unless it changes behaviour. Keep behaviour changes
+deliberate, documented and tested.
 
 ## Start here
 
@@ -65,20 +97,33 @@ Promote actual native passes into regression tests. Keep missing features and
 wrong-model tests separate from failures; aim to beat the reference, not copy
 its errors. Keep fast, synthetic Rust tests alongside these opt-in ROM checks.
 
-## Gambatte source notes
+## Upstream: Gambatte
 
-Reviewed [libretro/gambatte-libretro](https://github.com/libretro/gambatte-libretro/tree/c29be25df4e65241cb91830f138e2ef93a4cbdbd)
-at `c29be25df4e65241cb91830f138e2ef93a4cbdbd`. The checkout's `test/link/`
-exercises link scenarios, not a general CPU, timer or PPU regression suite.
-The README credits Sindre Aamås (2007) and specifies GPL version 2; see
-`COPYING` and each file's notices, including other contributors. No emulator
-implementation is vendored here. The local reference binary links GPL code;
-don't distribute it. Before translating or adapting upstream code, decide the
-port's licensing and compatibility, preserve applicable notices and attribution,
-and meet source and license obligations. A rewrite in Rust doesn't waive them.
-Keep frontend work within `../retroflux/docs/clean-room.md`.
+The specification is
+[libretro/gambatte-libretro](https://github.com/libretro/gambatte-libretro/tree/c29be25df4e65241cb91830f138e2ef93a4cbdbd)
+at `c29be25df4e65241cb91830f138e2ef93a4cbdbd`. Keep the pin until a deliberate
+update, and record the move in the commit that makes it. The checkout's
+`test/link/` exercises link scenarios, not a general CPU, timer or PPU
+regression suite, so Mooneye and the suites below are the oracles.
 
-Useful landmarks under `libgambatte/`:
+**License.** Every upstream header says "GNU General Public License version 2"
+with no "or later" clause, so this port is `GPL-2.0-only`. `LICENSE` is
+upstream's `COPYING` verbatim (SHA-256
+`ab15fd526bd8dd18a9e77ebc139656bf4d33e97fc7238cd11bf60e2b9b8666c6`). Reading,
+translating and adapting the source is expected and permitted under those terms.
+In return: keep the GPL on this crate and on anything that links it, keep
+upstream's copyright notices and attribution wherever code is translated, and
+say so in the file when it derives from one.
+
+**Attribution.** `libgambatte` is Copyright (C) 2007–2010 Sindre Aamås
+(sinamas). The libretro integration and bundled `common/` code carry notices
+from The RetroArch team (2010–2024), Hans-Kristian Arntzen, Bouhlel Ali,
+Alexander Chemeris and Ryan McClelland. The upstream headers are the complete
+list; consult them when porting a file. The reference binary from
+`tools/build-reference.sh` is a GPL test aid: keep it out of the tree like any
+build product, and never link it into either Rust crate.
+
+Landmarks under `libgambatte/`, as a reading order rather than a module map:
 
 - `include/gambatte.h`, `src/gambatte.cpp` and `src/initstate.cpp`: the machine
   API, boot vs post-boot state and reset. `runFor` stops on video or an audio
