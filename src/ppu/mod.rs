@@ -50,19 +50,15 @@ const STAT_VBLANK_INT: u8 = 0x10;
 const STAT_OAM_INT: u8 = 0x20;
 const STAT_LYC_INT: u8 = 0x40;
 
-/// Four shades the DMG boot ROM programs into BGP, as RGB565.
+/// Gambatte's internal GB - DMG palette (gbcpalettes.h, gbdmg).
 pub const DMG_SHADES: [u16; 4] = [
-    rgb565(155, 188, 15),
-    rgb565(139, 172, 15),
-    rgb565(42, 94, 45),
-    rgb565(15, 56, 15),
+    cgb_to_rgb565(0x020B),
+    cgb_to_rgb565(0x01C6),
+    cgb_to_rgb565(0x1140),
+    cgb_to_rgb565(0x0500),
 ];
 
-const fn rgb565(red: u8, green: u8, blue: u8) -> u16 {
-    ((red as u16) >> 3 << 11) | ((green as u16) >> 2 << 5) | ((blue as u16) >> 3)
-}
-
-/// Entries in each of the two CGB palette RAMs: eight palettes of four.
+/// Byte addresses per CGB palette RAM: eight palettes of four 16-bit words.
 const PALETTE_ENTRIES: usize = 64;
 /// CGB white, as palette RAM stores it (five bits per channel).
 const CGB_WHITE: u16 = 0x7FFF;
@@ -110,21 +106,22 @@ impl PaletteRam {
             self.colors[index - 1] = (self.colors[index - 1] & 0x00FF) | (value as u16 & 0x7F) << 8;
         }
         if self.index & 0x80 != 0 {
-            self.index = (self.index & 0xC0) | ((self.index + 1) & 0x3F);
+            self.index = (self.index & 0xC0) | (self.index.wrapping_add(1) & 0x3F);
         }
     }
 
     fn color(&self, palette: u8, shade: u8) -> u16 {
-        self.colors[(palette as usize & 7) * 4 + (shade as usize & 3)]
+        // Save states store each word at its even byte address.
+        self.colors[2 * ((palette as usize & 7) * 4 + (shade as usize & 3))]
     }
 }
 
-/// Expand a palette RAM colour to RGB565: the green channel gains a bit.
+/// Gambatte's uncorrected RGB565 output leaves green's low bit clear.
 pub const fn cgb_to_rgb565(color: u16) -> u16 {
     let red = color & 0x1F;
     let green = color >> 5 & 0x1F;
     let blue = color >> 10 & 0x1F;
-    red << 11 | (green << 1 | green >> 4) << 5 | blue
+    red << 11 | green << 6 | blue
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,7 +185,7 @@ pub struct Ppu {
     /// Dot at which the current line requests its HBlank interrupt and turns
     /// to mode 0 one dot later.
     hblank_dot: u16,
-    /// The first line after the LCD is enabled is 84 dots of mode 0.
+    /// LCD enable replaces the first OAM scan with mode 0.
     brief_hblank: bool,
 
     sprites: [Sprite; MAX_SPRITES],
@@ -211,7 +208,7 @@ impl Ppu {
         // The CGB boot ROM programs background palette 0 to a grey ramp so
         // the logo it drew stays visible; games that care set their own.
         for (shade, color) in [0x7FFF, 0x56B5, 0x2D6B, 0x0000].into_iter().enumerate() {
-            bg_palette.colors[shade] = color;
+            bg_palette.colors[2 * shade] = color;
         }
         Self {
             vram: Box::new([0; 0x4000]),
@@ -298,13 +295,27 @@ impl Ppu {
         self.enabled()
     }
 
-    /// Reset to the post-boot state, keeping VRAM and OAM as a console reset does.
+    /// Gambatte's post-boot LCD phase (initstate.cpp, videoCycles). The
+    /// entry point is in VBlank, not at the start of visible line zero.
+    pub(crate) fn post_boot(model: Model) -> Self {
+        let mut ppu = Self::new(model);
+        // Gambatte reads at the start of the M-cycle (cpu.cpp READ),
+        // our bus advances four dots before the first access instead.
+        (ppu.line, ppu.dot, ppu.ly) = match model {
+            Model::Dmg => (153, 396 - 4, 0),
+            Model::Cgb => (144, 164 - 4, 144),
+        };
+        ppu.mode = Mode::Vblank;
+        ppu.lyc_match = ppu.ly == ppu.lyc;
+        ppu
+    }
+
+    /// Reset to the post-boot state, keeping VRAM and OAM.
     pub fn reset(&mut self) {
-        self.ly = 0;
-        self.line = 0;
-        self.dot = 0;
-        self.window_line = 0;
-        self.start_line(&mut Interrupts::default());
+        let mut reset = Self::post_boot(self.model);
+        core::mem::swap(&mut reset.vram, &mut self.vram);
+        reset.oam = self.oam;
+        *self = reset;
     }
 
     fn enabled(&self) -> bool {
@@ -312,6 +323,17 @@ impl Ppu {
     }
 
     // ----- IO -----------------------------------------------------------------
+
+    /// Gambatte's getLyReg leads the line transition by four CPU ticks.
+    /// The STAT comparator uses its own timing. In double speed only, LY
+    /// stays at 153 for the first eight CPU ticks of the last line.
+    pub(crate) fn read_ly(&self, double_speed: bool) -> u8 {
+        if self.line == 153 {
+            return if double_speed && self.dot < 4 { 153 } else { 0 };
+        }
+        let lead = if double_speed { 2 } else { 4 };
+        self.line + u8::from(self.dot >= DOTS_PER_LINE - lead)
+    }
 
     pub fn read(&self, address: u16) -> u8 {
         match address {
@@ -322,7 +344,7 @@ impl Ppu {
             }
             0xFF42 => self.scy,
             0xFF43 => self.scx,
-            0xFF44 => self.ly,
+            0xFF44 => self.read_ly(false),
             0xFF45 => self.lyc,
             0xFF47 => self.bgp,
             0xFF48 => self.obp[0],
@@ -432,7 +454,7 @@ impl Ppu {
                 self.stat_line = false;
                 // The comparison clock restarts against line 0.
                 self.compare_lyc(interrupts);
-                // The first line is cut short: 80 dots of mode 0, then line 1.
+                // Line zero starts in mode 0 instead of scanning OAM.
                 self.reset_line();
                 self.mode = Mode::Hblank;
                 self.evaluate_stat(interrupts);
@@ -508,8 +530,6 @@ impl Ppu {
         self.reset_line();
         if self.line < VISIBLE_LINES {
             self.mode = Mode::OamScan;
-            self.fetch_column = self.scx >> 3;
-            self.fetcher.restart(self.fetch_column);
             self.evaluate_stat(interrupts);
         } else if self.line == VISIBLE_LINES {
             // The scan for line 144 begins before the PPU notices it is in
@@ -544,6 +564,7 @@ impl Ppu {
             self.dot = 0;
             self.line = (self.line + 1) % LINE_COUNT;
             if self.line == 0 {
+                self.window_line = 0;
                 self.window_triggered = false;
             }
             self.start_line(interrupts);
@@ -552,31 +573,34 @@ impl Ppu {
 
     fn tick_visible(&mut self, interrupts: &mut Interrupts) {
         if self.brief_hblank {
-            if self.dot == OAM_SCAN_DOTS {
-                self.brief_hblank = false;
-                self.dot = 0;
-                self.line = 1;
-                self.start_line(interrupts);
+            if self.dot < OAM_SCAN_DOTS {
+                return;
             }
-            return;
-        }
-        if self.dot <= OAM_SCAN_DOTS {
+        } else if self.dot <= OAM_SCAN_DOTS {
             self.tick_oam_scan();
             return;
         }
-        if self.mode == Mode::OamScan {
+        if self.mode == Mode::OamScan || self.brief_hblank {
+            let first_line = self.brief_hblank;
+            self.brief_hblank = false;
             // Pixel fetching begins. Lines with a scrolled tile boundary take
             // one or two M-cycles longer to draw, taken out of HBlank.
             self.mode = Mode::Drawing;
             self.evaluate_stat(interrupts);
+            self.fetch_column = self.scx >> 3;
+            self.fetcher.restart(self.fetch_column);
             self.fetch_delay = DRAW_START_DELAY;
+            // Selection is in OAM order; fetches are in screen order.
+            self.sprites[..self.sprite_count].sort_unstable_by_key(|s| (s.x, s.index));
             self.hblank_dot = OAM_SCAN_DOTS
                 + DRAW_DOTS
                 + 4 * match self.scx % 8 {
                     5..=7 => 2,
                     1..=4 => 1,
                     _ => 0,
-                };
+                }
+                + self.sprite_delay()
+                - u16::from(first_line);
         }
         if self.dot == self.hblank_dot {
             // The interrupt line follows the mode change one M-cycle before
@@ -595,6 +619,30 @@ impl Ppu {
         }
         self.tick_sprite_fetcher();
         self.tick_pixel_output();
+    }
+
+    /// Like Gambatte's addSpriteCycles, charge six dots per fetch plus a
+    /// wait for the background fetcher once per tile. The leftmost sprite
+    /// has the longest wait, regardless of OAM order. X=0 still fetches.
+    fn sprite_delay(&self) -> u16 {
+        if self.sprite_count == 0 {
+            return 0;
+        }
+        let mut waits = [0; LINE_TILES as usize + 1];
+        let mut dots = 0;
+        for sprite in &self.sprites[..self.sprite_count] {
+            if sprite.x as usize >= WIDTH + 8 {
+                continue;
+            }
+            let x = sprite.x + (self.scx & 7);
+            let wait = &mut waits[(x / 8) as usize];
+            *wait = (*wait).max(5u8.saturating_sub(x % 8));
+            dots += u16::from(render::SPRITE_FETCH_DOTS);
+        }
+        dots += waits.into_iter().map(u16::from).sum::<u16>();
+        // The mode 2 to HBlank interrupt interval gains one M-cycle per
+        // four accumulated dots, not per individually rounded fetch.
+        dots / 4 * 4
     }
 
     fn tick_oam_scan(&mut self) {
@@ -620,11 +668,6 @@ impl Ppu {
         let top = y.wrapping_sub(16);
         let row = self.line.wrapping_sub(top);
         if row < height && self.lcdc & LCDC_OBJ_ENABLE != 0 {
-            let row = if attributes & 0x40 != 0 {
-                height - 1 - row
-            } else {
-                row
-            };
             self.sprites[self.sprite_count] = Sprite {
                 index: entry as u8,
                 x,
@@ -668,7 +711,11 @@ impl Ppu {
             return;
         }
         let window_start = self.wx as i16 - 7;
-        if self.window_triggered && !self.window_active && self.fetched_x() >= window_start {
+        if self.window_triggered
+            && self.lcdc & LCDC_WIN_ENABLE != 0
+            && !self.window_active
+            && self.fetched_x() >= window_start
+        {
             self.window_active = true;
             self.fetch_column = 0;
             self.fetcher.restart(0);
@@ -694,7 +741,7 @@ impl Ppu {
                 self.bg_fifo.push(pixel);
             }
             self.tiles_pushed += 1;
-            self.fetch_column = self.fetch_column.wrapping_add(1);
+            self.fetch_column = (self.fetch_column.wrapping_add(1)) & 31;
             if self.tiles_pushed < LINE_TILES {
                 self.fetcher.restart(self.fetch_column);
             }
@@ -729,7 +776,37 @@ impl Ppu {
         }
     }
 
+    fn sprite_at_column(&self) -> Option<SpritePixel> {
+        if self.lcdc & LCDC_OBJ_ENABLE == 0 {
+            return None;
+        }
+        // Every completed fetch appends eight pixels, including transparent
+        // ones. Keep the groups paired with their source until end of line.
+        let mut candidates = self.sprites[..self.next_sprite]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, sprite)| {
+                let offset = (self.pixel_x + 8).wrapping_sub(sprite.x);
+                if offset >= 8 {
+                    return None;
+                }
+                let pixel = self.obj_fifo.get(8 * i + usize::from(offset))?;
+                (pixel.shade != 0).then_some((sprite.index, pixel))
+            });
+        let winner = if self.model.is_cgb() {
+            candidates.min_by_key(|(index, _)| *index)
+        } else {
+            candidates.next()
+        };
+        winner.map(|(_, pixel)| pixel)
+    }
+
     fn tick_pixel_output(&mut self) {
+        // Don't emit a column until all objects covering it have arrived.
+        let fetched = self.obj_fifo.len() / 8;
+        if fetched < self.sprite_count && self.sprites[fetched].x <= self.pixel_x + 8 {
+            return;
+        }
         let last_tile = self.tiles_pushed == LINE_TILES;
         if self.bg_fifo.len() <= 8 && !(last_tile && !self.bg_fifo.is_empty()) {
             return;
@@ -741,17 +818,8 @@ impl Ppu {
             self.discarded += 1;
             return;
         }
-        while self
-            .obj_fifo
-            .front()
-            .is_some_and(|pixel| pixel.x < self.pixel_x as i16)
-        {
-            self.obj_fifo.pop();
-        }
         let sprite = self
-            .obj_fifo
-            .iter()
-            .find(|pixel| pixel.x == self.pixel_x as i16 && pixel.shade != 0)
+            .sprite_at_column()
             .filter(|sprite| self.sprite_wins(sprite, &bg));
         let column = self.pixel_x as usize;
         let line = self.line as usize;
@@ -781,12 +849,8 @@ impl Ppu {
 
     fn background_color(&self, pixel: render::BgPixel) -> u16 {
         if self.model.is_cgb() {
-            let shade = if self.lcdc & LCDC_BG_ENABLE == 0 {
-                0
-            } else {
-                pixel.shade
-            };
-            return cgb_to_rgb565(self.bg_palette.color(pixel.palette, shade));
+            // LCDC.0 disables priority on CGB, not the background itself.
+            return cgb_to_rgb565(self.bg_palette.color(pixel.palette, pixel.shade));
         }
         let shade = if self.lcdc & LCDC_BG_ENABLE == 0 {
             0
@@ -983,6 +1047,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn raw_rgb565_matches_gambattes_internal_dmg_and_uncorrected_cgb() {
+        assert_eq!(DMG_SHADES, [0x5C00, 0x3380, 0x0284, 0x0201]);
+        assert_eq!(cgb_to_rgb565(0x7FFF), 0xFFDF);
+    }
+
+    #[test]
+    fn palette_byte_addresses_select_the_same_colors_as_the_pixel_mixer() {
+        let mut ppu = Ppu::new(Model::Cgb);
+        let mut interrupts = Interrupts::default();
+        ppu.write(0xFF68, 0x80, &mut interrupts);
+        for color in 0..32u16 {
+            for byte in (color * 0x101).to_le_bytes() {
+                ppu.write(0xFF69, byte, &mut interrupts);
+            }
+        }
+        // On CGB, LCDC.0 controls priority, not visibility of the background.
+        ppu.lcdc &= !LCDC_BG_ENABLE;
+        for i in 0..32u8 {
+            let pixel = render::BgPixel {
+                palette: i / 4,
+                shade: i % 4,
+                priority: false,
+            };
+            assert_eq!(
+                ppu.background_color(pixel),
+                cgb_to_rgb565(u16::from(i) * 0x101)
+            );
+        }
+    }
+
+    #[test]
+    fn window_resumes_after_being_hidden_and_restarts_each_frame() {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut interrupts = Interrupts::default();
+        ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+        ppu.wx = 7;
+        ppu.bgp = 0xE4;
+        ppu.vram[0x1C00] = 1;
+        ppu.vram[16] = 0xFF;
+        ppu.vram[19] = 0xFF;
+        for line in 0..=LINE_COUNT {
+            if line == 1 {
+                ppu.lcdc &= !LCDC_WIN_ENABLE;
+            } else if line == 2 {
+                ppu.lcdc |= LCDC_WIN_ENABLE;
+            }
+            for _ in 0..DOTS_PER_LINE {
+                ppu.tick(&mut interrupts);
+            }
+        }
+        assert_eq!(ppu.frame[0][0], DMG_SHADES[1]);
+        assert_eq!(ppu.frame[1][0], DMG_SHADES[0]);
+        assert_eq!(ppu.frame[2][0], DMG_SHADES[2]);
+    }
+
+    #[test]
     fn stat_read_combines_mode_lyc_and_control_bits() {
         let mut ppu = Ppu::new(Model::Dmg);
         ppu.stat = 0x78;
@@ -1011,11 +1131,7 @@ mod tests {
         assert_eq!(interrupts.flagged & VBLANK, 0);
         ppu.tick(&mut interrupts);
         assert_eq!(interrupts.flagged & VBLANK, VBLANK, "at the line boundary");
-        assert_eq!(
-            ppu.read(0xFF44),
-            143,
-            "LY still shows the old line until dot 4"
-        );
+        assert_eq!(ppu.read(0xFF44), 144);
         for _ in 0..LY_UPDATE_DOT {
             ppu.tick(&mut interrupts);
         }
@@ -1031,7 +1147,7 @@ mod tests {
             ppu.tick(&mut interrupts);
         }
         // Line 1 begins after exactly one line of dots: OAM interrupt.
-        assert_eq!(ppu.read(0xFF44), 0, "LY lags the line counter by 4 dots");
+        assert_eq!(ppu.read(0xFF44), 1);
         assert_eq!(ppu.read(0xFF41) & 0x03, 2);
         assert_eq!(
             interrupts.flagged & STAT,
@@ -1099,7 +1215,40 @@ mod tests {
     }
 
     #[test]
-    fn enabling_the_lcd_runs_a_short_mode_0_before_line_1() {
+    fn sprite_fetches_delay_hblank_by_whole_m_cycles() {
+        // Mooneye intr_2_mode0_timing_sprites: X is the raw OAM coordinate.
+        for model in [Model::Dmg, Model::Cgb] {
+            for (xs, delay) in [
+                (&[0][..], 8),
+                (&[167], 4),
+                (&[168], 0),
+                (&[12, 8], 16), // The leftmost sprite in a tile need not come first.
+                (&[0; 10], 64),
+                (&[72, 64, 56, 48, 40, 32, 24, 16, 8, 0], 108),
+            ] {
+                let mut ppu = Ppu::new(model);
+                ppu.lcdc |= LCDC_OBJ_ENABLE;
+                ppu.stat = STAT_HBLANK_INT;
+                for (entry, &x) in ppu.oam.as_chunks_mut::<4>().0.iter_mut().zip(xs) {
+                    entry[0] = 16;
+                    entry[1] = x;
+                }
+                let mut interrupts = Interrupts::default();
+                for _ in 0..OAM_SCAN_DOTS + DRAW_DOTS + delay - 1 {
+                    ppu.tick(&mut interrupts);
+                }
+                assert_eq!(interrupts.flagged & STAT, 0, "{model:?} {xs:?}");
+                ppu.tick(&mut interrupts);
+                assert_eq!(interrupts.flagged & STAT, STAT, "{model:?} {xs:?}");
+                assert!(ppu.vram_blocked());
+                ppu.tick(&mut interrupts);
+                assert!(!ppu.vram_blocked());
+            }
+        }
+    }
+
+    #[test]
+    fn enabling_the_lcd_skips_oam_scan_but_draws_line_zero() {
         let mut ppu = Ppu::new(Model::Dmg);
         let mut interrupts = Interrupts::default();
         ppu.write(0xFF40, 0x80, &mut Interrupts::default());
@@ -1108,21 +1257,22 @@ mod tests {
         interrupts.flagged = 0;
         ppu.write(0xFF40, 0x80, &mut interrupts);
         assert_eq!(ppu.read(0xFF41) & 0x03, 0, "mode 0 first");
-        for _ in 0..OAM_SCAN_DOTS - 1 {
+        for dot in 1..=DOTS_PER_LINE {
             ppu.tick(&mut interrupts);
+            match dot {
+                76 => assert_eq!(ppu.read(0xFF41) & 3, 0),
+                80 => assert_eq!(ppu.read(0xFF41) & 3, 3),
+                252 => assert_eq!(ppu.read(0xFF41) & 3, 0),
+                // Blargg oam_bug/1-lcd_sync reads LY one M-cycle apart.
+                448 => assert_eq!(ppu.read(0xFF44), 0),
+                452 => assert_eq!(ppu.read(0xFF44), 1),
+                _ => {}
+            }
+            if dot < DOTS_PER_LINE {
+                assert_eq!(interrupts.flagged & STAT, 0);
+            }
         }
-        assert_eq!(
-            interrupts.flagged & STAT,
-            0,
-            "no OAM interrupt when the LCD turns on"
-        );
-        assert_eq!(ppu.read(0xFF41) & 0x03, 0);
-        ppu.tick(&mut interrupts);
-        assert_eq!(
-            interrupts.flagged & STAT,
-            STAT,
-            "line 1's OAM scan starts at dot 80"
-        );
+        assert_eq!(interrupts.flagged & STAT, STAT);
         assert_eq!(ppu.line, 1);
         assert_eq!(ppu.read(0xFF41) & 0x03, 2);
     }
@@ -1200,6 +1350,31 @@ mod tests {
         interrupts.flagged = 0;
         ppu.write(0xFF41, 0x78, &mut interrupts);
         assert_eq!(interrupts.flagged & STAT, 0, "the line was already high");
+    }
+
+    #[test]
+    fn sprites_are_fetched_left_to_right_but_cgb_priority_uses_oam_order() {
+        for model in [Model::Dmg, Model::Cgb] {
+            let mut ppu = Ppu::new(model);
+            ppu.lcdc |= LCDC_OBJ_ENABLE;
+            ppu.obp[0] = 0xE4;
+            ppu.obj_palette = ppu.bg_palette.clone();
+            // Rightmost first. The third overlaps the second on its left.
+            ppu.oam[..12].copy_from_slice(&[16, 120, 1, 0, 16, 24, 1, 0, 16, 20, 2, 0]);
+            ppu.vram[16] = 0xFF;
+            ppu.vram[33] = 0xFF;
+            for _ in 0..DOTS_PER_LINE {
+                ppu.tick(&mut Interrupts::default());
+            }
+            let colors = if model.is_cgb() {
+                [cgb_to_rgb565(0x56B5), cgb_to_rgb565(0x2D6B)]
+            } else {
+                [DMG_SHADES[1], DMG_SHADES[2]]
+            };
+            assert_eq!(ppu.frame[0][12], colors[1]);
+            assert_eq!(ppu.frame[0][16], colors[usize::from(!model.is_cgb())]);
+            assert_eq!(ppu.frame[0][20], colors[0]);
+        }
     }
 
     #[test]

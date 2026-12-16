@@ -39,7 +39,7 @@ pub struct Sprite {
     pub x: u8,
     pub attributes: u8,
     pub tile: u8,
-    /// Row of the sprite that falls on this line, after vertical flip.
+    /// Row selected by OAM scan, before the fetcher's vertical flip.
     pub row: u8,
 }
 
@@ -88,8 +88,8 @@ impl<T: Copy + Default, const N: usize> Fifo<T, N> {
         Some(value)
     }
 
-    pub fn front(&self) -> Option<T> {
-        (self.len > 0).then(|| self.slots[self.head])
+    pub fn get(&self, index: usize) -> Option<T> {
+        (index < self.len).then(|| self.slots[(self.head + index) % N])
     }
 
     pub fn clear(&mut self) {
@@ -97,8 +97,8 @@ impl<T: Copy + Default, const N: usize> Fifo<T, N> {
         self.len = 0;
     }
 
-    /// Entries from the front, without removing them.
-    pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
+    #[cfg(test)]
+    fn iter(&self) -> impl Iterator<Item = T> + '_ {
         (0..self.len).map(move |i| self.slots[(self.head + i) % N])
     }
 }
@@ -259,8 +259,8 @@ impl SpriteFetcher {
         self.dots -= 1;
         let address = self.tile_address(obj_mode_8x16);
         match self.dots {
-            3 => self.low = vram(self.sprite.attributes >> 3 & 1, address),
-            1 => self.high = vram(self.sprite.attributes >> 3 & 1, address + 1),
+            3 => self.low = vram(self.bank(), address),
+            1 => self.high = vram(self.bank(), address + 1),
             0 => {
                 let sprite = self.sprite;
                 return Some((sprite, self.pixels()));
@@ -270,15 +270,28 @@ impl SpriteFetcher {
         None
     }
 
-    fn tile_address(&self, obj_mode_8x16: bool) -> u16 {
-        let (tile, row) = if obj_mode_8x16 {
-            (
-                self.sprite.tile & 0xFE | (self.sprite.row >> 3),
-                self.sprite.row & 7,
-            )
+    fn bank(&self) -> u8 {
+        if self.cgb {
+            self.sprite.attributes >> 3 & 1
         } else {
-            (self.sprite.tile, self.sprite.row)
+            0
+        }
+    }
+
+    fn tile_address(&self, obj_mode_8x16: bool) -> u16 {
+        // LCDC may have changed since the sprite was selected in mode 2.
+        let mask = if obj_mode_8x16 { 15 } else { 7 };
+        let row = if self.sprite.attributes & 0x40 != 0 {
+            !self.sprite.row & mask
+        } else {
+            self.sprite.row & mask
         };
+        let tile = if obj_mode_8x16 {
+            self.sprite.tile & 0xFE | (row >> 3)
+        } else {
+            self.sprite.tile
+        };
+        let row = row & 7;
         0x8000 + tile as u16 * 16 + row as u16 * 2
     }
 
@@ -467,7 +480,7 @@ mod tests {
             [2, 3, 4, 5],
             "sixth entry dropped"
         );
-        assert_eq!(fifo.front(), Some(2));
+        assert_eq!(fifo.get(0), Some(2));
         fifo.clear();
         assert!(fifo.is_empty() && fifo.pop().is_none());
     }

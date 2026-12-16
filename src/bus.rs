@@ -45,7 +45,9 @@ pub struct Bus {
     /// KEY1 bit 0: a speed switch is armed for the next STOP.
     pub speed_switch_armed: bool,
     pub apu: Apu,
-    /// T-cycles since power-on; each M-cycle adds four (eight at double speed).
+    #[cfg(feature = "trace")]
+    pub(crate) probe: Option<crate::trace::Probe>,
+    /// Base-clock dots since power-on; four per M-cycle, two at double speed.
     dots: u64,
 }
 
@@ -56,7 +58,7 @@ impl Bus {
             timer: Timer::default(),
             serial: Serial::new(model.is_cgb()),
             joypad: Joypad::default(),
-            ppu: Ppu::new(model),
+            ppu: Ppu::post_boot(model),
             cartridge,
             dma: OamDma::default(),
             hdma: Hdma::default(),
@@ -68,6 +70,8 @@ impl Bus {
             double_speed: false,
             speed_switch_armed: false,
             apu: Apu::new(model),
+            #[cfg(feature = "trace")]
+            probe: None,
             dots: 0,
         };
         bus.enter_post_boot_state();
@@ -130,6 +134,10 @@ impl Bus {
     fn pass_dots_without_audio(&mut self, dots: u32) {
         let step = self.cycles_per_m_cycle();
         for _ in 0..dots / step {
+            #[cfg(feature = "trace")]
+            if let Some(probe) = &mut self.probe {
+                probe.ticks += CLOCK_STEP as u64;
+            }
             self.dots += step as u64;
             let mut interrupts = core::mem::take(&mut self.interrupts);
             for _ in 0..step {
@@ -185,14 +193,24 @@ impl Bus {
     // ----- CPU access ---------------------------------------------------------
 
     pub fn read(&mut self, address: u16) -> u8 {
+        #[cfg(feature = "trace")]
+        let ticks = self.probe.as_ref().map(|probe| probe.ticks);
         let step = self.cycles_per_m_cycle();
         self.pass_dots_without_audio(step);
         let value = self.peek(address);
+        #[cfg(feature = "trace")]
+        if let (Some(probe), Some(ticks)) = (&mut self.probe, ticks) {
+            probe.read(ticks, address, value);
+        }
         self.apu.tick(step);
         value
     }
 
     pub fn write(&mut self, address: u16, value: u8) {
+        #[cfg(feature = "trace")]
+        if let Some(probe) = &mut self.probe {
+            probe.write(address, value);
+        }
         let step = self.cycles_per_m_cycle();
         self.pass_dots_without_audio(step);
         self.poke(address, value);
@@ -285,6 +303,7 @@ impl Bus {
             0xFF0F => self.interrupts.flagged | 0xE0,
             0xFF46 => self.dma.read_register(),
             0xFF10..=0xFF3F => self.apu.read((address - 0xFF10) as usize),
+            0xFF44 => self.ppu.read_ly(self.double_speed),
             0xFF40..=0xFF4B => self.ppu.read(address),
             0xFF4D if self.model.is_cgb() => {
                 0x7E | ((self.double_speed as u8) << 7) | self.speed_switch_armed as u8
@@ -543,13 +562,49 @@ mod tests {
     }
 
     #[test]
+    fn acid2_first_ly_reads_match_the_post_boot_bus_traces() {
+        // diff-trace timestamps mark the start of the CPU read M-cycle.
+        for (model, ticks, ly) in [
+            (Model::Dmg, 468, 0),
+            (Model::Dmg, 1876, 3),
+            (Model::Cgb, 148, 144),
+        ] {
+            let mut bus = bus(model);
+            bus.pass_dots(ticks);
+            assert_eq!(bus.read(0xFF44), ly, "{model:?}");
+        }
+    }
+
+    #[test]
+    fn ly_read_lead_is_four_cpu_ticks_and_line_153_depends_on_speed() {
+        for double_speed in [true, false] {
+            let mut bus = bus(Model::Cgb);
+            bus.double_speed = double_speed;
+            // Boot starts at line 144 dot 160 on the bus timeline.
+            bus.pass_dots(8 * 456 + 452 - 160);
+            assert_eq!(bus.peek_raw(0xFF44), if double_speed { 152 } else { 153 });
+            if double_speed {
+                bus.pass_dots(2);
+                assert_eq!(bus.peek_raw(0xFF44), 153);
+                bus.pass_dots(2);
+            } else {
+                bus.pass_dots(4);
+            }
+            assert_eq!(bus.peek_raw(0xFF44), if double_speed { 153 } else { 0 });
+            bus.pass_dots(4);
+            assert_eq!(bus.peek_raw(0xFF44), 0);
+        }
+    }
+
+    #[test]
     fn ppu_registers_are_reachable_through_the_bus() {
         let mut bus = bus(Model::Dmg);
         assert_eq!(bus.peek_raw(0xFF40), 0x91, "LCDC after boot");
         bus.poke_raw(0xFF40, 0x80);
         assert_eq!(bus.peek_raw(0xFF40), 0x80);
         assert_eq!(bus.peek_raw(0xFF47), 0xFC, "BGP after boot");
-        for _ in 0..(456 + 8) / 4 {
+        // At the first access the DMG has 60 dots of VBlank left.
+        for _ in 0..(4 + 60 + 456 + 8) / 4 {
             bus.idle();
         }
         assert_eq!(bus.peek_raw(0xFF44), 1, "LY advanced one line");

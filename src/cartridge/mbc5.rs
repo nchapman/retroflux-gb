@@ -4,11 +4,23 @@
 
 use crate::state::{Reader, StateError, StateValue, Writer};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Mbc5 {
     pub ram_enabled: bool,
     rom_bank: u16,
     ram_bank: u8,
+}
+
+impl Default for Mbc5 {
+    /// Power-on: bank 1 at $4000, as on the chip. Unlike the other mappers,
+    /// MBC5 accepts bank 0, so nothing hides a wrong default.
+    fn default() -> Self {
+        Self {
+            ram_enabled: false,
+            rom_bank: 1,
+            ram_bank: 0,
+        }
+    }
 }
 
 impl Mbc5 {
@@ -47,5 +59,29 @@ impl Mbc5 {
         self.rom_bank = reader.get()?;
         self.ram_bank = reader.get()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn power_on_maps_bank_one_and_every_bit_is_writable() {
+        let mut mbc = Mbc5::default();
+        assert_eq!((mbc.rom_bank(), mbc.ram_bank()), (1, 0));
+        mbc.write(0x2000, 0x00);
+        assert_eq!(mbc.rom_bank(), 0, "MBC5 accepts bank 0");
+        mbc.write(0x2000, 0xFF);
+        mbc.write(0x3000, 0x01);
+        assert_eq!(mbc.rom_bank(), 0x1FF);
+        mbc.write(0x2000, 0x5A);
+        assert_eq!(mbc.rom_bank(), 0x15A, "the high bit survives a low write");
+        mbc.write(0x4000, 0x1F);
+        assert_eq!(mbc.ram_bank(), 0x0F);
+        mbc.write(0x0000, 0x0A);
+        assert!(mbc.ram_enabled);
+        mbc.write(0x1FFF, 0x0B);
+        assert!(!mbc.ram_enabled);
     }
 }

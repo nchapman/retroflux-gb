@@ -1,4 +1,4 @@
-//! joypad ($FF00). Two 4-bit rows share one register: the low two bits select
+//! Joypad ($FF00). Two 4-bit rows share one register: bits 4 and 5 select
 //! which of the action buttons and the direction pad is driven onto the low
 //! nibble, and an unconnected line reads as 1. A 1-to-0 transition on any
 //! input line requests the joypad interrupt.
@@ -29,14 +29,6 @@ impl Buttons {
         actions: 0,
         directions: 0,
     };
-
-    fn row(&self, select_directions: bool) -> u8 {
-        if select_directions {
-            self.directions
-        } else {
-            self.actions
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -63,10 +55,10 @@ impl Joypad {
         let p15 = self.select & 0x20 != 0;
         let mut value = 0xC0 | (self.select & 0x30) | 0x0F;
         if !p14 {
-            value &= !self.buttons.row(false);
+            value &= !self.buttons.directions;
         }
         if !p15 {
-            value &= !self.buttons.row(true);
+            value &= !self.buttons.actions;
         }
         value
     }
@@ -77,15 +69,11 @@ impl Joypad {
 
     /// Present a new button state, requesting the interrupt on a press.
     pub fn set_buttons(&mut self, buttons: Buttons, interrupts: &mut Interrupts) {
-        let new_actions = buttons.actions & !self.buttons.actions;
-        let new_directions = buttons.directions & !self.buttons.directions;
-        // Only a selected row (bit low) drives its input line low.
-        if (new_actions != 0 && self.select & 0x10 == 0)
-            || (new_directions != 0 && self.select & 0x20 == 0)
-        {
+        let old = self.read();
+        self.buttons = buttons;
+        if old & !self.read() & 0x0F != 0 {
             interrupts.request(JOYPAD);
         }
-        self.buttons = buttons;
     }
 }
 
@@ -115,14 +103,14 @@ mod tests {
         let mut joypad = Joypad {
             buttons: Buttons {
                 actions: A | START,
-                directions: RIGHT | DOWN,
+                directions: LEFT | UP,
             },
             ..Joypad::default()
         };
         joypad.write(0x10); // action row
         assert_eq!(joypad.read() & 0x0F, 0x0F & !(A | START));
         joypad.write(0x20); // direction row
-        assert_eq!(joypad.read() & 0x0F, 0x0F & !(RIGHT | DOWN));
+        assert_eq!(joypad.read() & 0x0F, 0x0F & !(LEFT | UP));
         joypad.write(0x30); // neither
         assert_eq!(joypad.read() & 0x0F, 0x0F);
     }
@@ -142,7 +130,7 @@ mod tests {
             &mut unselected,
         );
         assert_eq!(unselected.flagged & JOYPAD, 0);
-        joypad.write(0x20); // P14 low selects the button row
+        joypad.write(0x10); // P15 low selects the action row
         let mut released = Interrupts::default();
         joypad.set_buttons(Buttons::default(), &mut released);
         let mut interrupts = Interrupts::default();

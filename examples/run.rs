@@ -26,19 +26,26 @@ fn main() {
         game_boy.run_cycles(4_194_304);
         let bus = game_boy.bus();
         eprintln!(
-            "t={second} pc={:04x} halted={} ie={:02x} if={:02x} ly={:02x} div={:02x} tac={:02x} tima={:02x} lcdc={:02x} key1={:02x} vbk={:02x} svbk={:02x} hdma1={:02x} instr={}",
+            "t={second} pc={:04x} halted={} ie={:02x} if={:02x} ly={:02x} lyc={:02x} stat={:02x} div={:02x} tac={:02x} tima={:02x} lcdc={:02x} scx={:02x} scy={:02x} wx={:02x} wy={:02x} key1={:02x} vbk={:02x} svbk={:02x} opri={:02x} hdma1={:02x} instr={}",
             game_boy.cpu().pc,
             game_boy.cpu().halted,
             bus.peek_raw(0xFFFF),
             bus.peek_raw(0xFF0F),
             bus.peek_raw(0xFF44),
+            bus.peek_raw(0xFF45),
+            bus.peek_raw(0xFF41),
             bus.peek_raw(0xFF04),
             bus.peek_raw(0xFF07),
             bus.peek_raw(0xFF05),
             bus.peek_raw(0xFF40),
+            bus.peek_raw(0xFF43),
+            bus.peek_raw(0xFF42),
+            bus.peek_raw(0xFF4B),
+            bus.peek_raw(0xFF4A),
             bus.peek_raw(0xFF4D),
             bus.peek_raw(0xFF4F),
             bus.peek_raw(0xFF70),
+            bus.peek_raw(0xFF6C),
             bus.peek_raw(0xFF51),
             game_boy.cpu().instructions,
         );

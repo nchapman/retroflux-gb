@@ -17,6 +17,8 @@ pub mod ppu;
 pub mod serial;
 pub mod state;
 pub mod timer;
+#[cfg(feature = "trace")]
+pub mod trace;
 
 use crate::state::{Reader, StateError, StateValue, Writer};
 use std::fmt;
@@ -324,7 +326,7 @@ impl Emulator for GameBoy {
             geometry: Geometry {
                 width: WIDTH as u32,
                 height: HEIGHT as u32,
-                aspect_ratio: None,
+                aspect_ratio: Some(WIDTH as f32 / HEIGHT as f32),
             },
             frames_per_second: DOTS_PER_SECOND as f64 / DOTS_PER_FRAME as f64,
             sample_rate_hz: SAMPLE_RATE as f64,

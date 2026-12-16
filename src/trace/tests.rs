@@ -1,0 +1,203 @@
+use super::*;
+use Kind::{Fetch, Read, Write};
+use retroflux_trace::sm83::TraceReader;
+
+fn rom(program: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0; 32768];
+    bytes[0x100..0x100 + program.len()].copy_from_slice(program);
+    bytes[0x14d] = 0xe7; // checksum of the all-zero header
+    bytes
+}
+
+fn records(program: &[u8], model: Model, format: Format, count: u32) -> Vec<Record> {
+    let rom = rom(program);
+    let mut bytes = Vec::new();
+    capture(&mut bytes, &rom, model, format, count, None).unwrap();
+    let mut reader = TraceReader::new(&bytes[..], bytes.len() as u64).unwrap();
+    assert_eq!(
+        reader.header(),
+        sm83::TraceHeader::new(format, model, &rom, count)
+    );
+    let records = (0..count)
+        .map(|_| reader.read().unwrap().unwrap())
+        .collect();
+    assert_eq!(reader.read().unwrap(), None);
+    records
+}
+
+fn accesses(program: &[u8], model: Model, count: u32) -> Vec<(u64, Kind, u16, u8)> {
+    records(program, model, Format::Bus, count)
+        .into_iter()
+        .map(|r| {
+            let Record::Bus(e) = r else { panic!() };
+            (e.ticks, e.kind, e.address, e.data)
+        })
+        .collect()
+}
+
+#[test]
+fn cb_uses_original_registers_and_both_actual_fetches() {
+    // LD A,$10; SWAP A; JR -2
+    let program = [0x3e, 0x10, 0xcb, 0x37, 0x18, 0xfe];
+    let snapshots: Vec<_> = records(&program, Model::Dmg, Format::Instructions, 4)
+        .into_iter()
+        .map(|r| {
+            let Record::Instruction(i) = r else { panic!() };
+            (i.ticks, i.pc, i.opcode, i.a, i.f)
+        })
+        .collect();
+    assert_eq!(
+        snapshots,
+        [
+            (0, 0x100, 0x3e, 1, 0xb0),
+            (8, 0x102, 0xcb37, 0x10, 0xb0),
+            (16, 0x104, 0x18, 1, 0),
+            (28, 0x104, 0x18, 1, 0),
+        ]
+    );
+    let events = [
+        (0, Fetch, 0x100, 0x3e),
+        (4, Read, 0x101, 0x10),
+        (8, Fetch, 0x102, 0xcb),
+        (12, Fetch, 0x103, 0x37),
+    ];
+    for count in [3, 4] {
+        assert_eq!(
+            accesses(&program, Model::Dmg, count),
+            events[..count as usize]
+        );
+    }
+}
+
+#[test]
+fn halt_bug_reuses_the_same_address_for_the_cb_extension() {
+    // Post-boot IF has VBlank pending. Enable it without IME, then HALT.
+    let program = [0xea, 0xff, 0xff, 0x76, 0xcb, 0x37];
+    let records = records(&program, Model::Dmg, Format::Instructions, 3);
+    let Record::Instruction(i) = records[2] else {
+        panic!()
+    };
+    assert_eq!((i.ticks, i.pc, i.opcode), (20, 0x104, 0xcbcb));
+    assert_eq!(
+        accesses(&program, Model::Dmg, 7)[5..],
+        [(20, Fetch, 0x104, 0xcb), (24, Fetch, 0x104, 0xcb)]
+    );
+}
+
+#[test]
+fn interrupt_pushes_have_idle_gaps_and_no_synthetic_fetch() {
+    // LD ($ffff),A; EI; NOP; vector $40
+    let program = [0xea, 0xff, 0xff, 0xfb, 0];
+    assert_eq!(
+        accesses(&program, Model::Dmg, 9)[6..],
+        [
+            (32, Write, 0xfffd, 1),
+            (36, Write, 0xfffc, 5),
+            (44, Fetch, 0x40, 0)
+        ]
+    );
+    let Record::Instruction(i) = records(&program, Model::Dmg, Format::Instructions, 4)[3] else {
+        panic!()
+    };
+    assert_eq!((i.ticks, i.pc, i.sp), (44, 0x40, 0xfffc));
+}
+
+#[test]
+fn double_speed_and_dma_wait_use_cpu_ticks_not_dots() {
+    // Arm KEY1; STOP; XOR A; start a one-block GDMA; NOP.
+    let program = [0xe0, 0x4d, 0x10, 0, 0xaf, 0xe0, 0x55, 0];
+    let events = accesses(&program, Model::Cgb, 10);
+    assert_eq!(
+        events[5..],
+        [
+            (16420, Fetch, 0x104, 0xaf),
+            (16424, Fetch, 0x105, 0xe0),
+            (16428, Read, 0x106, 0x55),
+            (16432, Write, 0xff55, 0),
+            (16500, Fetch, 0x107, 0),
+        ]
+    );
+}
+
+#[test]
+fn writes_report_driven_bytes_even_when_ignored() {
+    // HL starts in ROM. The attempted write must not be replaced by a peek.
+    let events = accesses(&[0x36, 15, 0x7e], Model::Dmg, 5);
+    assert_eq!(events[2], (8, Write, 0x14d, 15));
+    assert_eq!(events[4], (16, Read, 0x14d, 0xe7));
+}
+
+#[test]
+fn movie_preserves_prefix_time_and_samples_the_next_buttons() {
+    // Select just the action row; read P1 in a loop. The port completes
+    // the instruction straddling its step boundary before taking new input.
+    let bytes = rom(&[0x3e, 0x10, 0xe0, 0, 0xf0, 0, 0x18, 0xfc]);
+    let gb = GameBoy::new(&bytes, ModelPreference::Auto).unwrap();
+    let mut events = Vec::new();
+    run(gb, Format::Bus, 5, Some(&[0, 1]), 2, |step, record| {
+        let Record::Bus(e) = record else { panic!() };
+        events.push((step, e.ticks, e.address, e.data));
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        events,
+        [
+            (2, 70232, 0x106, 0x18),
+            (2, 70236, 0x107, 0xfc),
+            (2, 70244, 0x104, 0xf0),
+            (2, 70248, 0x105, 0),
+            (2, 70252, 0xff00, 0xde)
+        ]
+    );
+}
+
+#[test]
+fn halt_wait_does_not_fill_a_short_movie_with_fake_records() {
+    let gb = GameBoy::new(&rom(&[0x76]), ModelPreference::Auto).unwrap();
+    let mut seen = Vec::new();
+    let result = run(
+        gb,
+        Format::Instructions,
+        2,
+        Some(&[0]),
+        1,
+        |step, record| {
+            seen.push((step, record.ticks()));
+            Ok(())
+        },
+    );
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    assert_eq!(seen, [(1, 0)]);
+}
+
+#[test]
+fn movie_steps_follow_the_port_even_when_gambatte_would_duplicate_a_frame() {
+    // Delay 8200 ticks, toggle LCDC off and on, then loop. The reference
+    // duplicates step 2 but the SDK port continues executing instructions.
+    let bytes = rom(&[
+        6, 0, 5, 0x20, 0xfd, 6, 0, 5, 0x20, 0xfd, 0xaf, 0xe0, 0x40, 0x3e, 0x91, 0xe0, 0x40, 0,
+        0x18, 0xfd,
+    ]);
+    let gb = GameBoy::new(&bytes, ModelPreference::Auto).unwrap();
+    let mut native = gb.clone();
+    native.run_cycles(DOTS_PER_FRAME as u32);
+    run(
+        gb,
+        Format::Instructions,
+        1,
+        Some(&[0, 1, 2]),
+        2,
+        |step, record| {
+            let Record::Instruction(i) = record else {
+                panic!()
+            };
+            assert_eq!(
+                (step, i.ticks, i.pc),
+                (2, native.bus().dots(), native.cpu().pc)
+            );
+            Ok(())
+        },
+    )
+    .unwrap();
+}

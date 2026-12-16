@@ -148,6 +148,15 @@ impl Cpu {
         byte
     }
 
+    #[inline(always)]
+    fn fetch_opcode(&mut self, bus: &mut Bus) -> u8 {
+        #[cfg(feature = "trace")]
+        if let Some(probe) = &mut bus.probe {
+            probe.fetch = true;
+        }
+        self.fetch(bus)
+    }
+
     fn fetch_word(&mut self, bus: &mut Bus) -> u16 {
         let low = self.fetch(bus);
         let high = self.fetch(bus);
@@ -219,7 +228,7 @@ impl Cpu {
     /// Execute one instruction. The caller handles HALT and interrupts.
     pub fn step(&mut self, bus: &mut Bus) {
         self.instructions += 1;
-        let opcode = self.fetch(bus);
+        let opcode = self.fetch_opcode(bus);
         if self.halt_bug {
             // The byte after HALT was read without incrementing pc; read it again.
             self.pc = self.pc.wrapping_sub(1);

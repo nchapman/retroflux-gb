@@ -365,7 +365,7 @@ impl Cpu {
     }
 
     fn cb(&mut self, bus: &mut Bus) {
-        let opcode = self.fetch(bus);
+        let opcode = self.fetch_opcode(bus);
         let register = opcode & 7;
         let bit = (opcode >> 3) & 7;
         match opcode >> 6 {

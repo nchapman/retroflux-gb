@@ -55,6 +55,7 @@ fn presents_the_lightest_shade_and_fractional_rate_silence() {
     let [av] = host.av.changes() else {
         panic!("expected one AV configuration")
     };
+    assert_eq!(av.geometry.aspect_ratio, Some(160.0 / 144.0));
     assert_eq!(av.frames_per_second, 4_194_304.0 / 70_224.0);
     assert_eq!(av.sample_rate_hz, 32_768.0);
     assert_eq!(host.video.presentations(), 8);
