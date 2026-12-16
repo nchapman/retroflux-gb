@@ -7,7 +7,7 @@ mod support;
 use std::{fs, process::Command};
 
 use retroflux_audio::AudioRecorder;
-use retroflux_core::{Button, Host, SaveRam, SaveState, Step};
+use retroflux_core::{Button, Host, Rtc, SaveRam, SaveState, Step};
 use retroflux_input::ScriptedInput;
 use retroflux_libretro::{Directories, LibretroCore};
 use retroflux_runtime::{AvHistory, run_steps};
@@ -66,10 +66,22 @@ impl Pair {
         // SAFETY: The only plugin in this process is this workspace's own
         // export, built against the libretro ABI with synchronous callbacks.
         let core = unsafe { LibretroCore::open(support::core_library()) }.unwrap();
-        let session = core
+        let mut session = core
             .start(&mut exported.host(), Some(&content), directories)
             .unwrap();
         assert_eq!(exported.av.changes(), [native.session().av_info()]);
+        let native_battery = native.save_ram().unwrap();
+        let mut exported_battery = vec![0; native_battery.len()];
+        session
+            .read_save_ram(&mut exported.host(), &mut exported_battery)
+            .unwrap();
+        assert_eq!(exported_battery, native_battery, "battery at power-on");
+        let native_rtc = native.rtc().unwrap();
+        let mut exported_rtc = vec![0; native_rtc.len()];
+        session
+            .read_rtc(&mut exported.host(), &mut exported_rtc)
+            .unwrap();
+        assert_eq!(exported_rtc, native_rtc, "clock at power-on");
         Self {
             native,
             exported,
@@ -104,11 +116,32 @@ impl Pair {
         );
         let exported = self.exported.video.last_frame().unwrap();
         let native = self.native.video.last_frame().unwrap();
-        assert!(
-            exported == native,
-            "frame {} differs between the export and the native core",
-            self.frame
-        );
+        let pixels = exported
+            .data
+            .iter()
+            .zip(native.data.iter())
+            .position(|(a, b)| a != b);
+        if let Some(pixels) = pixels {
+            let exported_state = self
+                .session
+                .capture_state(&mut self.exported.host())
+                .unwrap();
+            let native_state = self.native.capture_state().unwrap();
+            let first = exported_state
+                .iter()
+                .zip(&native_state)
+                .position(|(a, b)| a != b)
+                .unwrap_or(usize::MAX);
+            panic!(
+                "frame {} differs between the export and the native core; first state byte {} of {}, first pixel byte {:?}, lengths {}/{}",
+                self.frame,
+                first,
+                native_state.len(),
+                pixels,
+                exported_state.len(),
+                native_state.len()
+            );
+        }
         assert_eq!(self.exported.audio.samples(), self.native.audio.samples());
     }
 

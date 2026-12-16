@@ -31,22 +31,13 @@ impl Drop for TestDir {
     }
 }
 
-/// The cdylib of this crate for the profile under test, building it into the
-/// workspace target directory if the test run has not produced one yet.
+/// The cdylib of this crate for the profile under test, rebuilt
+/// incrementally so it always matches the native core under test.
 pub fn core_library() -> PathBuf {
-    let debug = cfg!(debug_assertions);
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let profile = if debug { "debug" } else { "release" };
-    let library = workspace
-        .join("target")
-        .join(profile)
-        .join(format!("{DLL_PREFIX}retroflux_gb_libretro{DLL_SUFFIX}"));
-    if library.exists() {
-        return library;
-    }
     let mut command = Command::new(env!("CARGO"));
     command.args(["build", "--locked", "--lib", "-p", "retroflux-gb-libretro"]);
-    if !debug {
+    if !cfg!(debug_assertions) {
         command.arg("--release");
     }
     let status = command
@@ -54,6 +45,15 @@ pub fn core_library() -> PathBuf {
         .status()
         .expect("build the export");
     assert!(status.success(), "could not build retroflux-gb-libretro");
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let library = workspace
+        .join("target")
+        .join(profile)
+        .join(format!("{DLL_PREFIX}retroflux_gb_libretro{DLL_SUFFIX}"));
     assert!(library.exists(), "{} is missing", library.display());
     library
 }

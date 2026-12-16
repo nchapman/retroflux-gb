@@ -33,6 +33,7 @@ cargo test --locked --release -p retroflux-gb-libretro --test parity -- \
 
 step "4/4 end-to-end: the retroflux CLI runs the sample through the cdylib"
 core=target/release/libretroflux_gb_libretro.dylib
+cargo build --locked --release --lib -p retroflux-gb-libretro
 test -f "$core"
 cli=../retroflux/target/debug/retroflux
 if [ ! -x "$cli" ]; then
