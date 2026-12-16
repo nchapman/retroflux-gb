@@ -4,6 +4,7 @@
 //! takes exactly as many M-cycles as its memory accesses. See [`GameBoy`] for
 //! the `retroflux_sdk::Emulator` implementation and the test-facing hooks.
 
+pub mod apu;
 pub mod bus;
 pub mod cartridge;
 pub mod cpu;
@@ -407,17 +408,23 @@ fn button(pad: retroflux_sdk::Joypad, button: Button, bit: u8) -> u8 {
     if pad.pressed(button) { bit } else { 0 }
 }
 
-/// Audio is silence until the APU is ported; the fractional sample count per
-/// frame still has to be paced correctly.
+/// One frame holds a whole number of samples; the frame may overshoot by up
+/// to one instruction, so the fraction carries into the next frame.
 impl GameBoy {
     fn write_audio(&mut self, frame: &mut FrameContext<'_>) -> Result<(), CoreError> {
-        static SILENCE: [StereoSample; DOTS_PER_FRAME.div_ceil(DOTS_PER_SAMPLE) + 1] =
-            [StereoSample { left: 0, right: 0 }; DOTS_PER_FRAME.div_ceil(DOTS_PER_SAMPLE) + 1];
-        // The frame may overshoot by up to one instruction; carry the fraction.
         let dots = DOTS_PER_FRAME + self.audio_remainder;
-        let samples = dots / DOTS_PER_SAMPLE;
-        frame.write_audio(&SILENCE[..samples])?;
+        let count = dots / DOTS_PER_SAMPLE;
         self.audio_remainder = dots % DOTS_PER_SAMPLE;
-        Ok(())
+        let mut samples = self.bus.apu.drain_samples(count);
+        let last = samples.last().copied().unwrap_or([0, 0]);
+        samples.resize(count, last);
+        let stereo: Vec<StereoSample> = samples
+            .iter()
+            .map(|[left, right]| StereoSample {
+                left: *left,
+                right: *right,
+            })
+            .collect();
+        frame.write_audio(&stereo)
     }
 }

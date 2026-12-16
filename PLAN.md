@@ -47,11 +47,12 @@ mise run check     # fmt, Clippy, build both crates, ordinary tests; no ROMs
 mise run verify    # the four gates below; needs the sample ROMs, see "Playability"
 ```
 
-The native core (`src/`) is a complete DMG/CGB machine except sound: SM83 CPU
-with Gambatte's instruction timings, the tick-on-access bus, LCD controller
-with STAT interrupts, window and CGB palettes/VRAM banks/HDMA, timer, serial,
-OAM DMA, joypad, KEY1 double speed, and the mappers ROM-only, MBC1, MBC2,
-MBC3 (+RTC), MBC5, HuC1 and HuC3. Battery RAM, RTC and save states go through
+The native core (`src/`) is a complete DMG/CGB machine: SM83 CPU with
+Gambatte's instruction timings, the tick-on-access bus, LCD controller with
+STAT interrupts, window and CGB palettes/VRAM banks/HDMA, the four-channel
+APU with its frame sequencer, timer, serial, OAM DMA, joypad, KEY1 double
+speed, and the mappers ROM-only, MBC1, MBC2, MBC3 (+RTC), MBC5, HuC1 and
+HuC3. Battery RAM, RTC and save states go through
 the SDK (`tests/headless.rs`). `libretro/` is only the exporter, and
 `libretro/tests/parity.rs` proves it behaves exactly like the native core.
 
@@ -62,7 +63,7 @@ the SDK (`tests/headless.rs`). `libretro/` is only the exporter, and
 | CGB | Palette RAM, VRAM banking, HDMA/GDMA, double speed; boots CGB games, no Mooneye CGB selection yet |
 | Mappers | ROM-only, MBC1, MBC2, MBC3+RTC, MBC5, HuC1, HuC3 |
 | Persistence | Battery RAM, MBC3 RTC and HuC3 clock, fixed-layout save states |
-| Sound | Registers are memory only; audio output is silence (`write_audio`) |
+| Sound | Two pulses, wave and noise channels; sweep, envelope, length, NR52 power/status; mixed to 32.768 kHz stereo for the host |
 | Not ported | Serial cable, printer, infrared link, SGB, `emulator-only/` mapper tests |
 
 ### Decisions worth knowing
@@ -79,6 +80,12 @@ the SDK (`tests/headless.rs`). `libretro/` is only the exporter, and
   the handshake Robopon waits for at boot; Gambatte's HuC3 lacks it.
 - **MBC1.** The two-bit register feeds ROM bits 5–6 in both modes; RAM and
   `$0000-$3FFF` follow the mode and re-evaluate immediately.
+- **Audio.** The APU ticks on the base clock like the LCD, so it keeps its
+  pitch at double speed. One stereo sample is the mean of 64 two-dot mixes,
+  every 128 dots; the host takes a whole number per frame and the fraction
+  carries over. A DAC's 1/15 offset at digital zero is DC, which the console's
+  coupled output removes, so it is not sampled. Post-boot, channel 1 is still
+  enabled at volume 0, as in Gambatte's `initstate.cpp`.
 - **Save states.** A fixed-size, versioned image tagged with the cartridge
   identity and model; battery RAM is excluded because the SDK owns it as a
   separate channel. A rejected image never touches the machine.
@@ -110,8 +117,9 @@ the SDK (`tests/headless.rs`). `libretro/` is only the exporter, and
   `timer/rapid_toggle`, `timer/tima_write_reloading`, `timer/tma_write_reloading`
   (and `oam_dma/sources-GS` reaches no verdict). Beat the reference deliberately,
   with a test for each fix.
-- APU: four channels, frame sequencer, NR52 status and mixing, then real audio
-  through `write_audio`. Games that poll NR52 will need it.
+- APU accuracy: register-write quirks mid-play (NRx2 volume changes, the
+  negate-mode sweep overflow) and the DAC's high-pass response are not
+  modelled, and no APU acceptance tests are pinned yet.
 - A CGB selection for Mooneye (`dmgABCcgb` cases) before claiming CGB accuracy.
 - Serial link, printer, infrared and SGB are out of the first pass.
 

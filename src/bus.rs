@@ -1,7 +1,8 @@
 //! Memory bus. Every CPU access advances one M-cycle and, with it, every
-//! timed component: the LCD controller, timer, serial port and OAM DMA. The
-//! bus is where the machine's clock lives.
+//! timed component: the LCD controller, audio, timer, serial port and OAM DMA.
+//! The bus is where the machine's clock lives.
 
+use crate::apu::Apu;
 use crate::cartridge::Cartridge;
 use crate::dma::OamDma;
 use crate::hdma::Hdma;
@@ -43,34 +44,10 @@ pub struct Bus {
     pub double_speed: bool,
     /// KEY1 bit 0: a speed switch is armed for the next STOP.
     pub speed_switch_armed: bool,
-    /// Audio registers until the APU lands; kept so reads are stable.
-    /// Indexed by address from $FF10; unmapped entries read $FF.
-    pub apu_registers: [u8; 0x30],
+    pub apu: Apu,
     /// T-cycles since power-on; each M-cycle adds four (eight at double speed).
     dots: u64,
 }
-
-/// Audio registers as the DMG boot ROM leaves them, by offset from $FF10.
-/// Mooneye's `boot_hwio` reads these back on a DMG ABC and MGB.
-const DMG_BOOT_APU: [u8; 0x30] = [
-    0x80, 0xBF, 0xF3, 0xFF, 0xBF, 0xFF, 0x3F, 0x00, //
-    0xFF, 0xBF, 0x7F, 0xFF, 0x9F, 0xFF, 0xBF, 0xFF, //
-    0xFF, 0x00, 0x00, 0xBF, 0x77, 0xF3, 0xF1, 0xFF, //
-    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, //
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
-];
-
-/// Bits of the DMG audio registers that read as 1 whatever was written,
-/// including whole addresses nothing is mapped to. Mooneye's `unused_hwio`.
-const DMG_APU_READ_ONE: [u8; 0x30] = [
-    0x80, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, //
-    0xFF, 0x00, 0x7F, 0x00, 0x9F, 0x00, 0x00, 0xFF, //
-    0xC0, 0x00, 0x00, 0x3F, 0x00, 0x00, 0x70, 0xFF, //
-    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, //
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
-];
 
 impl Bus {
     pub fn new(cartridge: Cartridge, model: Model) -> Self {
@@ -90,7 +67,7 @@ impl Bus {
             hram: [0; 0x7F],
             double_speed: false,
             speed_switch_armed: false,
-            apu_registers: [0; 0x30],
+            apu: Apu::new(model),
             dots: 0,
         };
         bus.enter_post_boot_state();
@@ -110,9 +87,7 @@ impl Bus {
         };
         self.timer = Timer::post_boot();
         self.serial = Serial::new(self.model.is_cgb());
-        if !self.model.is_cgb() {
-            self.apu_registers = DMG_BOOT_APU;
-        }
+        self.apu = Apu::post_boot(self.model);
     }
 
     /// T-cycles since power-on.
@@ -159,6 +134,7 @@ impl Bus {
             if let Some(huc3) = self.cartridge.huc3_mut() {
                 huc3.tick(step);
             }
+            self.apu.tick(step);
             if let Some((source, index)) = self.dma.step() {
                 self.ppu.oam[index] = self.peek_raw(source);
             }
@@ -295,15 +271,7 @@ impl Bus {
             0xFF07 => self.timer.read_tac(),
             0xFF0F => self.interrupts.flagged | 0xE0,
             0xFF46 => self.dma.read_register(),
-            0xFF10..=0xFF3F => {
-                let index = (address - 0xFF10) as usize;
-                self.apu_registers[index]
-                    | if self.model.is_cgb() {
-                        0
-                    } else {
-                        DMG_APU_READ_ONE[index]
-                    }
-            }
+            0xFF10..=0xFF3F => self.apu.read((address - 0xFF10) as usize),
             0xFF40..=0xFF4B => self.ppu.read(address),
             0xFF4D if self.model.is_cgb() => {
                 0x7E | ((self.double_speed as u8) << 7) | self.speed_switch_armed as u8
@@ -329,7 +297,7 @@ impl Bus {
             0xFF06 => self.timer.write_tma(value),
             0xFF07 => self.timer.write_tac(value, &mut self.interrupts),
             0xFF0F => self.interrupts.flagged = value & 0x1F,
-            0xFF10..=0xFF3F => self.apu_registers[(address - 0xFF10) as usize] = value,
+            0xFF10..=0xFF3F => self.apu.write((address - 0xFF10) as usize, value),
             0xFF46 => self.dma.start(value),
             0xFF40 => {
                 let was_enabled = self.ppu.lcd_enabled();
@@ -386,7 +354,7 @@ impl Bus {
     /// Reset to the post-boot state, keeping cartridge RAM, work RAM and
     /// video memory as a console reset does.
     pub fn reset(&mut self) {
-        self.apu_registers = [0; 0x30];
+        self.apu = Apu::new(self.model);
         self.joypad = Joypad::default();
         self.ppu.reset();
         self.cartridge.reset_mapper();
@@ -416,7 +384,7 @@ impl Bus {
         + u8::SIZE
         + 0x7F
         + 2 * bool::SIZE
-        + 0x30 * u8::SIZE
+        + Apu::STATE_BYTES
         + u64::SIZE;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
@@ -435,7 +403,7 @@ impl Bus {
         writer.put_slice(&self.hram);
         writer.put(self.double_speed);
         writer.put(self.speed_switch_armed);
-        writer.put_slice(&self.apu_registers);
+        self.apu.save(writer);
         writer.put(self.dots);
     }
 
@@ -465,10 +433,7 @@ impl Bus {
             .map_err(|_| StateError::Corrupt)?;
         self.double_speed = reader.get()?;
         self.speed_switch_armed = reader.get()?;
-        self.apu_registers = reader
-            .get_slice(0x30)?
-            .try_into()
-            .map_err(|_| StateError::Corrupt)?;
+        self.apu.load(reader)?;
         self.dots = reader.get()?;
         if wram_bank >= WRAM_BANKS {
             return Err(StateError::Corrupt);

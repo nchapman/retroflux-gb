@@ -73,6 +73,62 @@ fn presents_the_lightest_shade_and_fractional_rate_silence() {
     );
 }
 
+/**
+ * A 32 KiB ROM-only cartridge whose entry code programs the audio: NR52
+ * takes `power`, then full volume on both terminals, every channel to both,
+ * and channel 1 at volume 15 with a 50% duty square, before spinning.
+ */
+fn sound_rom(power: u8) -> Vec<u8> {
+    let mut rom = rom(0);
+    // LD A, n; LD ($FFxx), A for NR52, NR50, NR51, NR11 and NR12.
+    let mut code = Vec::new();
+    for (address, value) in [
+        (0xFF26, power),
+        (0xFF24, 0x77),
+        (0xFF25, 0xFF),
+        (0xFF11, 0x80),
+        (0xFF12, 0xF0),
+    ] {
+        code.extend_from_slice(&[0x3E, value, 0xEA, address as u8, (address >> 8) as u8]);
+    }
+    // LD A, $C0; LD ($FF14), A: trigger with length disabled; then JR loop.
+    code.extend_from_slice(&[0x3E, 0xC0, 0xEA, 0x14, 0xFF, 0x18, 0xFE]);
+    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    fix_header_checksum(&mut rom);
+    rom
+}
+
+#[test]
+fn a_programmed_channel_is_heard_and_a_powered_off_apu_is_not() {
+    let mut host = Host::load(Content::Bytes(&sound_rom(0x80))).unwrap();
+    host.run_frames(2).unwrap();
+    let samples = host.audio.samples();
+    assert_eq!(samples.len(), 548 + 549, "548.625 samples per frame");
+    assert!(samples.iter().any(|s| s.left != 0), "channel 1 is playing");
+    assert!(
+        samples.iter().all(|s| s.left == s.right),
+        "both terminals at full volume"
+    );
+    let loudest = samples.iter().map(|s| s.left.unsigned_abs()).max().unwrap();
+    // Volume 15 at master 7 is 15 * 8 of the 512 the mixer can reach.
+    assert_eq!(
+        loudest,
+        (120.0f64 * 32767.0 / 512.0).round() as u16,
+        "a square wave reaches full scale on its high half"
+    );
+
+    let mut silent = Host::load(Content::Bytes(&sound_rom(0x00))).unwrap();
+    silent.run_frames(2).unwrap();
+    assert!(
+        silent
+            .audio
+            .samples()
+            .iter()
+            .all(|s| s.left == 0 && s.right == 0),
+        "NR52 off ignores the channel writes"
+    );
+}
+
 #[test]
 fn reset_restarts_audio_phase() {
     let mut host = load();
