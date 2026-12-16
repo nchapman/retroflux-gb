@@ -19,7 +19,7 @@ echo "Sibling source: $(git -C ../retroflux describe --always --dirty)"
 shasum -a 256 "$rf" "$port"
 
 # The adapter uses Auto with no firmware. These three presentation choices
-# do not affect CPU execution. The port implements them without options.
+# do not affect CPU execution. The port uses them by default.
 color=gambatte_gb_colorization=internal
 palette='gambatte_gb_internal_palette=GB - DMG'
 raw=gambatte_gbc_color_correction=disabled

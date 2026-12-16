@@ -2,13 +2,15 @@
 
 use crate::{
     Buttons, DOTS_PER_FRAME, DOTS_PER_SECOND, GameBoy, HEIGHT, ModelPreference, SAMPLE_RATE, WIDTH,
-    cartridge, joypad,
+    cartridge, joypad, ppu::palette,
 };
 use retroflux_sdk::{
     AvInfo, Button, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
     InputDescriptor, Joypad, Pixels, Step, StereoSample,
 };
 
+/// Display palette for DMG games. The values use Gambatte's preset names.
+pub const PALETTE_OPTION: &str = "retroflux_gb_palette";
 pub const MODEL_OPTION: &str = "retroflux_gb_model";
 const MODEL_OPTION_DEFAULT: &str = ModelPreference::AUTO_KEY;
 const MODEL_INFO: &str = "Auto follows the cartridge header; DMG and CGB force a console model.";
@@ -47,20 +49,35 @@ impl Emulator for GameBoy {
         supports_no_content: false,
     };
 
-    const OPTIONS: &'static [retroflux_sdk::CoreOption] = &[retroflux_sdk::CoreOption {
-        key: MODEL_OPTION,
-        description: "Console model",
-        default: MODEL_OPTION_DEFAULT,
-        values: ModelPreference::CHOICES,
-    }];
+    const OPTIONS: &'static [retroflux_sdk::CoreOption] = &[
+        retroflux_sdk::CoreOption {
+            key: MODEL_OPTION,
+            description: "Console model",
+            default: MODEL_OPTION_DEFAULT,
+            values: ModelPreference::CHOICES,
+        },
+        retroflux_sdk::CoreOption {
+            key: PALETTE_OPTION,
+            description: "Game Boy palette",
+            default: palette::NAMES[0],
+            values: &palette::NAMES,
+        },
+    ];
 
-    const OPTION_METADATA: &'static [retroflux_sdk::OptionMetadata] =
-        &[retroflux_sdk::OptionMetadata {
+    const OPTION_METADATA: &'static [retroflux_sdk::OptionMetadata] = &[
+        retroflux_sdk::OptionMetadata {
             key: MODEL_OPTION,
             info: MODEL_INFO,
             category: "",
             labels: &[],
-        }];
+        },
+        retroflux_sdk::OptionMetadata {
+            key: PALETTE_OPTION,
+            info: "Change the colors of original Game Boy games without restarting. Does not affect CGB mode.",
+            category: "",
+            labels: &[],
+        },
+    ];
 
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[
         InputDescriptor {
@@ -180,12 +197,15 @@ impl Emulator for GameBoy {
     }
 
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
-        if key != MODEL_OPTION {
-            return Err(format!("unknown option {key}").into());
+        let invalid = || format!("{value:?} is not a {key} choice");
+        match key {
+            MODEL_OPTION => self.select_model(ModelPreference::parse(value).ok_or_else(invalid)?),
+            PALETTE_OPTION => self
+                .bus
+                .ppu
+                .set_dmg_palette(palette::find(value).ok_or_else(invalid)?),
+            _ => return Err(format!("unknown option {key}").into()),
         }
-        let preference = ModelPreference::parse(value)
-            .ok_or_else(|| format!("{value:?} is not a {key} choice"))?;
-        self.select_model(preference);
         Ok(())
     }
 }

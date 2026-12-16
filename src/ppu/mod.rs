@@ -5,6 +5,7 @@
 //! Timing constants are named so they can be checked against Mooneye's
 //! `ppu/*timing*` tests rather than buried in the loop.
 
+pub(crate) mod palette;
 mod render;
 
 use crate::interrupt::{Interrupts, STAT, VBLANK};
@@ -52,12 +53,7 @@ const STAT_OAM_INT: u8 = 0x20;
 const STAT_LYC_INT: u8 = 0x40;
 
 /// Gambatte's internal GB - DMG palette (gbcpalettes.h, gbdmg).
-pub const DMG_SHADES: [u16; 4] = [
-    cgb_to_rgb565(0x020B),
-    cgb_to_rgb565(0x01C6),
-    cgb_to_rgb565(0x1140),
-    cgb_to_rgb565(0x0500),
-];
+pub const DMG_SHADES: [u16; 4] = palette::DEFAULT[0];
 
 /// Byte addresses per CGB palette RAM: eight palettes of four 16-bit words.
 const PALETTE_ENTRIES: usize = 64;
@@ -149,7 +145,11 @@ impl Mode {
 pub struct Ppu {
     pub vram: Box<[u8; 0x4000]>,
     pub oam: [u8; 0xA0],
-    pub frame: Box<[[u16; WIDTH]; HEIGHT]>,
+    frame: Box<[[u16; WIDTH]; HEIGHT]>,
+    /// Preserve the source (BGP, OBP0 or OBP1) and mapped shade of
+    /// each DMG pixel. They cannot be recovered from RGB after a swap.
+    dmg_pixels: Option<Box<[[u8; WIDTH]; HEIGHT]>>,
+    dmg_palette: palette::Palette,
     model: Model,
     /// Background and object palette RAM of the CGB; unused on DMG.
     bg_palette: PaletteRam,
@@ -209,10 +209,17 @@ pub struct Ppu {
 
 impl Ppu {
     pub fn new(model: Model) -> Self {
+        let blank = if model.is_cgb() {
+            cgb_to_rgb565(CGB_WHITE)
+        } else {
+            DMG_SHADES[0]
+        };
         Self {
             vram: Box::new([0; 0x4000]),
             oam: [0; 0xA0],
-            frame: Box::new([[Self::blank_color(model); WIDTH]; HEIGHT]),
+            frame: Box::new([[blank; WIDTH]; HEIGHT]),
+            dmg_pixels: (!model.is_cgb()).then(|| Box::new([[0; WIDTH]; HEIGHT])),
+            dmg_palette: palette::DEFAULT,
             model,
             bg_palette: PaletteRam::filled(CGB_WHITE),
             obj_palette: PaletteRam::filled(CGB_WHITE),
@@ -259,13 +266,25 @@ impl Ppu {
         &self.frame
     }
 
-    /// The colour of a pixel nothing is drawn over: the lightest DMG shade,
-    /// white in CGB mode.
-    fn blank_color(model: Model) -> u16 {
-        if model.is_cgb() {
-            cgb_to_rgb565(CGB_WHITE)
-        } else {
-            DMG_SHADES[0]
+    pub(crate) fn dmg_palette(&self) -> palette::Palette {
+        self.dmg_palette
+    }
+
+    pub(crate) fn set_dmg_palette(&mut self, palette: palette::Palette) {
+        if self.dmg_palette == palette {
+            return;
+        }
+        self.dmg_palette = palette;
+        // Include partially drawn and duplicate frames; do not advance the guest.
+        if let Some(indices) = &self.dmg_pixels {
+            for (rgb, &index) in self
+                .frame
+                .as_flattened_mut()
+                .iter_mut()
+                .zip(indices.as_flattened())
+            {
+                *rgb = palette.as_flattened()[usize::from(index)];
+            }
         }
     }
 
@@ -316,7 +335,9 @@ impl Ppu {
     }
 
     pub fn reset(&mut self) {
+        let palette = self.dmg_palette;
         *self = Self::post_boot(self.model);
+        self.set_dmg_palette(palette);
     }
 
     fn enabled(&self) -> bool {
@@ -481,7 +502,13 @@ impl Ppu {
     }
 
     pub(crate) fn blank_frame(&mut self) {
-        self.frame.fill([Self::blank_color(self.model); WIDTH]);
+        let blank = if let Some(indices) = &mut self.dmg_pixels {
+            indices.fill([0; WIDTH]);
+            self.dmg_palette[0][0]
+        } else {
+            cgb_to_rgb565(CGB_WHITE)
+        };
+        self.frame.fill([blank; WIDTH]);
     }
 
     // ----- Scheduling ---------------------------------------------------------
@@ -873,9 +900,20 @@ impl Ppu {
             .filter(|sprite| self.sprite_wins(sprite, &bg));
         let column = self.pixel_x as usize;
         let line = self.line as usize;
-        self.frame[line][column] = match sprite {
-            Some(sprite) => self.sprite_color(sprite),
-            None => self.background_color(bg),
+        self.frame[line][column] = if let Some(indices) = &mut self.dmg_pixels {
+            let (source, shade) = match sprite {
+                Some(obj) => (
+                    1 + obj.palette,
+                    (self.obp[usize::from(obj.palette)] >> (obj.shade * 2)) & 3,
+                ),
+                None if self.lcdc & LCDC_BG_ENABLE == 0 => (0, 0),
+                None => (0, (self.bgp >> (bg.shade * 2)) & 3),
+            };
+            let index = source * 4 + shade;
+            indices[line][column] = index;
+            self.dmg_palette.as_flattened()[usize::from(index)]
+        } else {
+            self.cgb_color(bg, sprite)
         };
         self.pixel_x += 1;
         if self.pixel_x == WIDTH as u8 {
@@ -897,25 +935,13 @@ impl Ppu {
         !(sprite.behind_background || bg.priority)
     }
 
-    fn background_color(&self, pixel: render::BgPixel) -> u16 {
-        if self.model.is_cgb() {
-            // LCDC.0 disables priority on CGB, not the background itself.
-            return cgb_to_rgb565(self.bg_palette.color(pixel.palette, pixel.shade));
-        }
-        let shade = if self.lcdc & LCDC_BG_ENABLE == 0 {
-            0
-        } else {
-            (self.bgp >> (pixel.shade * 2)) & 3
+    fn cgb_color(&self, bg: render::BgPixel, sprite: Option<SpritePixel>) -> u16 {
+        // LCDC.0 disables priority on CGB, not the background itself.
+        let color = match sprite {
+            Some(obj) => self.obj_palette.color(obj.palette, obj.shade),
+            None => self.bg_palette.color(bg.palette, bg.shade),
         };
-        DMG_SHADES[shade as usize]
-    }
-
-    fn sprite_color(&self, pixel: SpritePixel) -> u16 {
-        if self.model.is_cgb() {
-            return cgb_to_rgb565(self.obj_palette.color(pixel.palette, pixel.shade));
-        }
-        let shade = (self.obp[pixel.palette as usize] >> (pixel.shade * 2)) & 3;
-        DMG_SHADES[shade as usize]
+        cgb_to_rgb565(color)
     }
 }
 
@@ -961,12 +987,18 @@ impl Ppu {
     pub fn save(&self, writer: &mut Writer<'_>) {
         writer.put_slice(&self.vram[..]);
         writer.put_slice(&self.oam);
-        for row in &self.frame[..] {
-            for pixel in row {
-                writer.put(*pixel);
+        writer.put(self.model);
+        // One word per pixel on both models. Store DMG indices instead of
+        // host colors so loading a state retains the current preference.
+        if let Some(indices) = &self.dmg_pixels {
+            for &index in indices.as_flattened() {
+                writer.put(u16::from(index));
+            }
+        } else {
+            for &pixel in self.frame.as_flattened() {
+                writer.put(pixel);
             }
         }
-        writer.put(self.model);
         self.bg_palette.save(writer);
         self.obj_palette.save(writer);
         writer.put(self.hdma_request);
@@ -1024,13 +1056,28 @@ impl Ppu {
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
         self.vram.copy_from_slice(reader.get_slice(0x4000)?);
         self.oam.copy_from_slice(reader.get_slice(0xA0)?);
-        for row in &mut self.frame[..] {
-            for pixel in row {
-                *pixel = reader.get()?;
-            }
-        }
         if reader.get::<Model>()? != self.model {
             return Err(StateError::DifferentModel);
+        }
+        if let Some(indices) = &mut self.dmg_pixels {
+            for (rgb, index) in self
+                .frame
+                .as_flattened_mut()
+                .iter_mut()
+                .zip(indices.as_flattened_mut())
+            {
+                let stored = reader.get::<u16>()?;
+                *rgb = *self
+                    .dmg_palette
+                    .as_flattened()
+                    .get(usize::from(stored))
+                    .ok_or(StateError::Corrupt)?;
+                *index = stored as u8;
+            }
+        } else {
+            for pixel in self.frame.as_flattened_mut() {
+                *pixel = reader.get()?;
+            }
         }
         self.bg_palette.load(reader)?;
         self.obj_palette.load(reader)?;
@@ -1173,6 +1220,7 @@ mod tests {
             Err(StateError::DifferentModel)
         );
         let corruptions: &[fn(&mut Ppu)] = &[
+            |p| p.dmg_pixels.as_mut().unwrap()[0][0] = 12,
             |p| p.vram_bank = 1,
             |p| p.vram_bank = 2,
             |p| p.line = LINE_COUNT,
@@ -1310,7 +1358,7 @@ mod tests {
                 priority: false,
             };
             assert_eq!(
-                ppu.background_color(pixel),
+                ppu.cgb_color(pixel, None),
                 cgb_to_rgb565(u16::from(i) * 0x101)
             );
         }

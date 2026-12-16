@@ -105,6 +105,13 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
   Use Gambatte's no-firmware CPU registers, not another CGB boot revision.
   Initialize WRAM, VRAM, OAM, HRAM, wave RAM and CGB palettes from the pinned
   `initstate.cpp` on load and soft reset. No boot firmware is required.
+- **Game Boy palette.** The live SDK/libretro option `retroflux_gb_palette`
+  defaults to `GB - DMG`. For example, pass
+  `--set-option 'retroflux_gb_palette=GBC - Blue'` to `retroflux run`.
+  Choose from Gambatte's 3 GB, 12 GBC, 32 SGB and 4 Special presets.
+  These colorize DMG games only; they don't change the model, emulate
+  Super Game Boy hardware or override native CGB colors. Background and
+  both sprite palettes are distinct. Reset and restore keep the selection.
 - **Frontend steps.** Playback and movie tracing stop at the first instruction
   boundary at or after a blit. The initial deadlines are T=65724 (DMG) and
   T=70060 (CGB). After four lines off, the next scan is blank; a quicker
@@ -151,7 +158,8 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
   bank and leaky integrator. The host drains newly available stereo samples
   at each blit: ceil(total ticks / 64) cumulatively, not per step. No
   padding or trimming. Phase, DAC history and filter tail cross steps.
-- **Save states.** Version 7 retains the resampler, pulse latches and noise
+- **Save states.** Version 8 stores the DMG palette source and shade of each
+  pixel, not the selected display colors. It retains the resampler and noise
   divider alongside the next blit, blanking flag, signed pacing carry,
   CGB memory at `$FEA0–$FEFF` and pending stereo samples. It identifies the
   cartridge by the BLAKE3 digest of the entire ROM. The fixed-size image
@@ -175,7 +183,10 @@ Set `RETROFLUX_CLI` to select an isolated executable for `compare` and
 Model Auto, no firmware,
 `gambatte_gb_colorization=internal`, `gambatte_gb_internal_palette=GB - DMG`,
 `gambatte_gbc_color_correction=disabled`, other options at pinned defaults
-(including sinc audio). The Rust core needs no menu for this configuration.
+(including sinc audio). Use the Rust core's defaults. For non-default
+palettes, pair `gambatte_gb_internal_palette` with the same value of
+`retroflux_gb_palette`. All 51 choices match on dmg-acid2 for 24 steps
+each (video, audio, system RAM and AV metadata).
 Keep core/CLI hashes, revisions, platform, ROM and movie hashes, options and
 first mismatches with each run. Reproduce on a clean build before marking a
 matching revision.
@@ -203,8 +214,8 @@ wall-clock values or opaque state blobs across cores.
 ### Measured agreement (Gambatte vs Rust)
 
 All six self-comparisons and all three strict cross-core comparisons match.
-The baseline here is the change introducing state version 7 (parent
-`4408741`); the parent diverged at step 1, sample 1 left: −1 vs 0.
+The matching baseline is `82d75c2`; its parent `4408741` diverged at
+step 1, sample 1 left: −1 vs 0.
 
 | Workload | Video, stereo audio, system RAM and AV metadata | Save RAM |
 | --- | --- | --- |

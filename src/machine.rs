@@ -236,7 +236,9 @@ impl GameBoy {
         let cartridge = self.bus.cartridge.clone();
         self.model = model;
         self.cpu = Cpu::post_boot(model);
+        let palette = self.bus.ppu.dmg_palette();
         self.bus = Bus::new(cartridge, model);
+        self.bus.ppu.set_dmg_palette(palette);
         self.frame_lead = 0;
     }
 
