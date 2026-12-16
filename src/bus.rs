@@ -94,7 +94,7 @@ impl Bus {
         self.apu = Apu::post_boot(self.model);
     }
 
-    /// T-cycles since power-on.
+    /// Base-clock dots since power-on, independent of CPU speed.
     pub fn dots(&self) -> u64 {
         self.dots
     }
@@ -314,7 +314,9 @@ impl Bus {
             0xFF55 if self.model.is_cgb() => self.hdma.read_status(),
             0xFF68..=0xFF6B if self.model.is_cgb() => self.ppu.read(address),
             0xFF70 if self.model.is_cgb() => self.wram_bank as u8 | 0xF8,
-            0xFF72..=0xFF77 if self.model.is_cgb() => self.cgb_unused[address as usize - 0x72],
+            0xFF72..=0xFF77 if self.model.is_cgb() => {
+                self.cgb_unused[usize::from(address - 0xFF72)]
+            }
             _ => 0xFF,
         }
     }
@@ -370,7 +372,7 @@ impl Bus {
             }
             0xFF70 if self.model.is_cgb() => self.wram_bank = (value & 7).max(1) as usize,
             0xFF72..=0xFF77 if self.model.is_cgb() => {
-                self.cgb_unused[address as usize - 0x72] = value;
+                self.cgb_unused[usize::from(address - 0xFF72)] = value;
             }
             _ => {}
         }
@@ -467,7 +469,11 @@ impl Bus {
         self.speed_switch_armed = reader.get()?;
         self.apu.load(reader)?;
         self.dots = reader.get()?;
-        if wram_bank >= WRAM_BANKS {
+        if !(1..WRAM_BANKS).contains(&wram_bank)
+            || (!self.model.is_cgb()
+                && (self.double_speed || self.speed_switch_armed || wram_bank != 1))
+            || self.dots > u64::MAX / 2
+        {
             return Err(StateError::Corrupt);
         }
         self.wram_bank = wram_bank;
@@ -491,6 +497,76 @@ mod tests {
     }
 
     #[test]
+    fn cgb_misc_io_uses_six_distinct_bytes_and_is_unmapped_on_dmg() {
+        for model in [Model::Cgb, Model::Dmg] {
+            let mut bus = bus(model);
+            for n in 0..6 {
+                bus.write(0xFF72 + n, 0x30 + n as u8);
+            }
+            for n in 0..6 {
+                let expected = if model.is_cgb() { 0x30 + n as u8 } else { 0xFF };
+                assert_eq!(bus.read(0xFF72 + n), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn snapshots_resume_after_generated_io_writes_on_both_models() {
+        let mut image = vec![0; Bus::STATE_BYTES];
+        let mut actual = image.clone();
+        for model in [Model::Dmg, Model::Cgb] {
+            let mut original = bus(model);
+            let mut restored = bus(model);
+            // Walk every IO register in a permuted order with reproducible
+            // values and delays. Raw accesses aren't masked during OAM DMA.
+            let mut seed = 0xD07_5EED_u32;
+            for i in 0..512 {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let address = 0xFF00 + (i * 53 % 128);
+                original.poke_raw(address, (seed >> 24) as u8);
+                original.save(&mut Writer::new(&mut image));
+                restored
+                    .load(&mut Reader::new(&image))
+                    .unwrap_or_else(|err| panic!("{model:?} step {i}, {address:#06x}: {err}"));
+                let dots = 4 * (1 + (seed >> 8) % 256);
+                for machine in [&mut original, &mut restored] {
+                    machine.pass_dots(dots);
+                }
+                assert_eq!(original.peek_raw(address), restored.peek_raw(address));
+                original.save(&mut Writer::new(&mut image));
+                restored.save(&mut Writer::new(&mut actual));
+                assert!(image == actual, "{model:?} step {i}, {address:#06x}");
+            }
+        }
+    }
+
+    #[test]
+    fn all_device_snapshots_use_exactly_their_declared_size() {
+        let bus = bus(Model::Cgb);
+        let mut bytes = vec![0; Bus::STATE_BYTES];
+        macro_rules! check {
+            ($field:ident, $device:ty) => {{
+                let mut writer = Writer::new(&mut bytes);
+                bus.$field.save(&mut writer);
+                assert_eq!(
+                    writer.position(),
+                    <$device>::STATE_BYTES,
+                    stringify!($field)
+                );
+            }};
+        }
+        check!(interrupts, Interrupts);
+        check!(timer, Timer);
+        check!(serial, Serial);
+        check!(joypad, Joypad);
+        check!(ppu, Ppu);
+        check!(cartridge, Cartridge);
+        check!(dma, OamDma);
+        check!(hdma, Hdma);
+        check!(apu, Apu);
+    }
+
+    #[test]
     fn wram_echoes_the_low_bank_and_banks_the_upper_one() {
         let mut bus = bus(Model::Cgb);
         bus.poke_raw(0xC100, 0x11);
@@ -506,6 +582,74 @@ mod tests {
         assert_eq!(bus.peek_raw(0xD100), 0x44);
         bus.poke_raw(0xFF70, 0);
         assert_eq!(bus.peek_raw(0xD100), 0x44, "bank 0 selects bank 1");
+    }
+
+    fn setup_vram_copy(bus: &mut Bus) {
+        // The source and destination are both aligned down to 16 bytes.
+        for n in 0..32 {
+            bus.poke_raw(0xC120 + n, n as u8 + 1);
+        }
+        bus.poke_raw(0xFF51, 0xC1);
+        bus.poke_raw(0xFF52, 0x2F);
+        bus.poke_raw(0xFF53, 0xE3);
+        bus.poke_raw(0xFF54, 0x4F);
+    }
+
+    #[test]
+    fn general_dma_targets_the_selected_vram_bank_and_costs_base_clock_dots() {
+        for double_speed in [false, true] {
+            let mut bus = bus(Model::Cgb);
+            bus.double_speed = double_speed;
+            bus.poke_raw(0xFF4F, 1);
+            setup_vram_copy(&mut bus);
+            let start = bus.dots();
+            bus.poke_raw(0xFF55, 1);
+            assert_eq!(bus.dots() - start, 64);
+            assert_eq!(bus.peek_raw(0xFF55), 0xFF);
+            for n in 0..32 {
+                assert_eq!(bus.peek_raw(0x8340 + n), n as u8 + 1);
+            }
+            bus.poke_raw(0xFF4F, 0);
+            assert_eq!(bus.peek_raw(0x8340), 0);
+        }
+    }
+
+    #[test]
+    fn hblank_dma_copies_one_block_per_visible_line_and_can_be_cancelled() {
+        for cancel in [false, true] {
+            let mut bus = bus(Model::Cgb);
+            setup_vram_copy(&mut bus);
+            bus.poke_raw(0xFF55, 0x81);
+            assert_eq!(bus.peek_raw(0xFF55), 1);
+            // CGB starts in VBlank at line 144, dot 160. Reach line 0 HBlank.
+            bus.pass_dots(10 * 456 - 160 + 300);
+            assert_eq!(bus.peek_raw(0xFF55), 0);
+            assert_eq!(bus.peek_raw(0x834F), 16);
+            assert_eq!(bus.peek_raw(0x8350), 0);
+            if cancel {
+                bus.poke_raw(0xFF55, 0);
+            }
+            bus.pass_dots(456);
+            assert_eq!(bus.peek_raw(0x8350), if cancel { 0 } else { 17 });
+            assert_eq!(bus.peek_raw(0xFF55), if cancel { 0x80 } else { 0xFF });
+        }
+    }
+
+    #[test]
+    fn vram_dma_does_not_wait_for_hblank_with_the_lcd_off() {
+        for disable_before in [false, true] {
+            let mut bus = bus(Model::Cgb);
+            setup_vram_copy(&mut bus);
+            if disable_before {
+                bus.poke_raw(0xFF40, 0);
+            }
+            bus.poke_raw(0xFF55, 0x80);
+            if !disable_before {
+                bus.poke_raw(0xFF40, 0);
+            }
+            assert_eq!(bus.peek_raw(0x8340), 1);
+            assert_eq!(bus.peek_raw(0xFF55), 0xFF);
+        }
     }
 
     #[test]

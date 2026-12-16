@@ -2,8 +2,6 @@
 //! the internal clock shifts out `SB` and leaves `0xFF` in its place, which is
 //! what a cable with nothing on the other end reads.
 //!
-//! Transmitted bytes are kept for the test harness, which uses them as
-//! Mooneye's reporting channel. They are observed when a transfer *starts*,
 //! The bit clock is divided from the main clock, so its edges stay aligned to
 //! reset time rather than to the moment a transfer starts: a byte takes
 //! between 7 and 8 bit periods depending on where `SC` was written.
@@ -133,7 +131,7 @@ fn edges_before(time: u64, period: u64) -> u64 {
 
 impl Serial {
     /// Transfer state; the bytes already shifted out are not machine state.
-    pub const STATE_BYTES: usize = 3 * u8::SIZE + u64::SIZE + u32::SIZE;
+    pub const STATE_BYTES: usize = 3 * u8::SIZE + bool::SIZE + u64::SIZE + u32::SIZE;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
         writer.put(self.sb);
@@ -147,10 +145,18 @@ impl Serial {
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
         self.sb = reader.get()?;
         self.sc = reader.get()?;
-        self.cgb = reader.get()?;
+        if reader.get::<bool>()? != self.cgb {
+            return Err(StateError::DifferentModel);
+        }
         self.clock = reader.get()?;
         self.remaining_edges = reader.get()?;
         self.period = reader.get()?;
+        if self.remaining_edges > 8
+            || self.clock > u64::MAX / 2
+            || !(self.period == CYCLES_PER_BIT || (self.cgb && self.period == FAST_CYCLES_PER_BIT))
+        {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }
@@ -158,6 +164,19 @@ impl Serial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_invalid_snapshot_clock_and_transfer_state() {
+        let mut port = Serial::new(false);
+        port.write_sc(0x81);
+        let mut bytes = [0; Serial::STATE_BYTES];
+        port.save(&mut Writer::new(&mut bytes));
+        for (offset, value) in [(2, 1), (11, 9), (13, 0)] {
+            let mut malformed = bytes;
+            malformed[offset] = value;
+            assert!(port.clone().load(&mut Reader::new(&malformed)).is_err());
+        }
+    }
 
     #[test]
     fn internal_clock_transfer_completes_after_eight_bits() {

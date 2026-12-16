@@ -10,7 +10,7 @@ publish = false
 
 [package]
 name = "retroflux-gb"
-description = "Native Game Boy and Game Boy Color core for Retroflux (scaffold)"
+description = "Native Game Boy and Game Boy Color core for Retroflux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -24,12 +24,12 @@ name = "rft"
 required-features = ["trace"]
 
 [dependencies]
+blake3 = "1.8"
 retroflux-trace = { path = "../retroflux/crates/retroflux-trace", optional = true }
 retroflux-sdk = { path = "../retroflux/crates/retroflux-sdk" }
 
 [dev-dependencies]
 retroflux-test-host = { path = "../retroflux/crates/retroflux-test-host" }
-blake3 = "1.8"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [lints.rust]

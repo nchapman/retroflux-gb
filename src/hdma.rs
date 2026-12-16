@@ -145,13 +145,26 @@ impl Hdma {
         self.destination = reader.get()?;
         self.remaining = reader.get()?;
         self.active = reader.get()?;
+        if (self.source | self.destination) & 0x0F != 0 || self.remaining > 0x7F {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::IDLE;
+    use super::*;
+
+    #[test]
+    fn snapshots_require_aligned_addresses_and_seven_bit_length() {
+        for bytes in [[1, 0, 0, 0, 0, 0], [0, 0, 1, 0, 0, 0], [0, 0, 0, 0, 128, 1]] {
+            assert_eq!(
+                Hdma::default().load(&mut Reader::new(&bytes)),
+                Err(StateError::Corrupt)
+            );
+        }
+    }
 
     #[test]
     fn idle_status_reads_as_a_finished_transfer() {

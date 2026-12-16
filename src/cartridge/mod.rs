@@ -11,8 +11,12 @@ mod mbc5;
 use crate::model::Model;
 use crate::state::{Reader, StateError, StateValue, Writer};
 use std::fmt;
+use std::sync::Arc;
 
 pub use mbc3::Rtc;
+
+pub(crate) const POWER_ON_RAM: u8 = 0xFF;
+const ROM_BANK_BYTES: usize = 0x4000;
 
 /// Bytes at `$100-$14F`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,6 +33,7 @@ pub struct Header {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeaderError {
     TooShort,
+    PartialRomBank(usize),
     Checksum { computed: u8, stored: u8 },
     UnsupportedMapper(u8),
     UnsupportedRomSize(u8),
@@ -39,6 +44,7 @@ impl fmt::Display for HeaderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::TooShort => write!(f, "cartridge is shorter than the 0x150-byte header"),
+            Self::PartialRomBank(len) => write!(f, "ROM length {len} is not a multiple of 16 KiB"),
             Self::Checksum { computed, stored } => write!(
                 f,
                 "header checksum mismatch (stored {stored:#04x}, computed {computed:#04x})"
@@ -95,18 +101,6 @@ fn ram_size_bytes(code: u8) -> Option<usize> {
     })
 }
 
-/// Validate a ROM size code, returning the size in bytes.
-fn rom_size_bytes(code: u8) -> Option<usize> {
-    let banks = match code {
-        0x00..=0x08 => 32 * (1usize << code),
-        0x52 => 72,
-        0x53 => 80,
-        0x54 => 96,
-        _ => return None,
-    };
-    Some(banks * 1024)
-}
-
 /// What the cartridge needs from every mapper to resolve `$4000-$BFFF`.
 trait Banking {
     /// ROM bank mapped at `$4000-$7FFF`.
@@ -116,8 +110,8 @@ trait Banking {
         0
     }
     fn ram_enabled(&self) -> bool;
-    /// Whether writes to `$A000-$BFFF` reach RAM. HuC1 maps RAM read-only
-    /// for some ramflag values; everything else is writable when readable.
+    /// Whether writes to `$A000-$BFFF` reach RAM. HuC3 can map RAM read-only;
+    /// everything else is writable when readable.
     fn ram_writable(&self) -> bool {
         self.ram_enabled()
     }
@@ -223,16 +217,23 @@ enum Mapper {
 #[derive(Clone, Debug)]
 pub struct Cartridge {
     pub header: Header,
-    rom: Box<[u8]>,
-    /// Battery-backed RAM. The host supplies power-on contents.
+    rom: Arc<[u8]>,
+    rom_digest: [u8; 32],
+    /// Battery-backed RAM. Initially erased unless replaced by the host.
     pub ram: Box<[u8]>,
     mapper: Mapper,
 }
 
 impl Cartridge {
+    /// Use the actual number of complete 16 KiB banks, not the header's
+    /// nominal capacity. A single bank mirrors in both windows; test ROMs
+    /// and overdumps can also contain more banks than the header claims.
     pub fn parse(bytes: &[u8]) -> Result<Self, HeaderError> {
         if bytes.len() < 0x150 {
             return Err(HeaderError::TooShort);
+        }
+        if !bytes.len().is_multiple_of(ROM_BANK_BYTES) {
+            return Err(HeaderError::PartialRomBank(bytes.len()));
         }
         let cgb_flag = bytes[0x143];
         let title_length = if cgb_flag == 0x80 || cgb_flag == 0xC0 {
@@ -254,7 +255,9 @@ impl Cartridge {
         let (kind, has_rtc) = MapperKind::from_cart_type(cart_type)
             .ok_or(HeaderError::UnsupportedMapper(cart_type))?;
         let rom_size_code = bytes[0x148];
-        rom_size_bytes(rom_size_code).ok_or(HeaderError::UnsupportedRomSize(rom_size_code))?;
+        if !matches!(rom_size_code, 0x00..=0x08 | 0x52..=0x54) {
+            return Err(HeaderError::UnsupportedRomSize(rom_size_code));
+        }
         let ram_size_code = bytes[0x149];
         let header_ram =
             ram_size_bytes(ram_size_code).ok_or(HeaderError::UnsupportedRamSize(ram_size_code))?;
@@ -283,8 +286,9 @@ impl Cartridge {
                 rom_size_code,
                 ram_size_code,
             },
-            rom: bytes.to_vec().into_boxed_slice(),
-            ram: vec![0u8; ram_bytes].into_boxed_slice(),
+            rom: Arc::from(bytes),
+            rom_digest: *blake3::hash(bytes).as_bytes(),
+            ram: vec![POWER_ON_RAM; ram_bytes].into_boxed_slice(),
             mapper,
         })
     }
@@ -381,11 +385,11 @@ impl Cartridge {
     }
 
     fn rom_banks(&self) -> usize {
-        (self.rom.len() / 0x4000).max(1)
+        self.rom.len() / ROM_BANK_BYTES
     }
 
     fn rom_offset(&self, bank: u16, address: u16) -> usize {
-        ((bank as usize % self.rom_banks()) * 0x4000) | (address as usize & 0x3FFF)
+        ((bank as usize % self.rom_banks()) * ROM_BANK_BYTES) | (address as usize & 0x3FFF)
     }
 
     /// Read from `$0000-$7FFF`.
@@ -455,11 +459,6 @@ impl Cartridge {
     /// Write to `$A000-$BFFF`.
     pub fn write_ram(&mut self, address: u16, value: u8) {
         let offset = (address & 0x1FFF) as usize;
-        if let Mapper::Mbc3(mbc) = &mut self.mapper
-            && mbc.write_rtc(value)
-        {
-            return;
-        }
         if let Mapper::HuC3(huc3) = &mut self.mapper
             && !matches!(huc3.mapping(), huc3::Mapping::Ram { .. })
         {
@@ -467,6 +466,11 @@ impl Cartridge {
             return;
         }
         if !self.banking().is_some_and(|banking| banking.ram_writable()) {
+            return;
+        }
+        if let Mapper::Mbc3(mbc) = &mut self.mapper
+            && mbc.write_rtc(value)
+        {
             return;
         }
         if let Mapper::Mbc2(_) = &self.mapper {
@@ -485,33 +489,22 @@ impl Cartridge {
 
     /// Restore mapper control state to power-on, keeping RAM and clock.
     pub fn reset_mapper(&mut self) {
-        if let Mapper::HuC3(huc3) = &mut self.mapper {
-            huc3.reset();
-            return;
+        match &mut self.mapper {
+            Mapper::None => {}
+            Mapper::Mbc1(mbc) => *mbc = mbc1::Mbc1::default(),
+            Mapper::Mbc2(mbc) => *mbc = mbc2::Mbc2::default(),
+            Mapper::Mbc3(mbc) => mbc.reset(),
+            Mapper::Mbc5(mbc) => *mbc = mbc5::Mbc5::default(),
+            Mapper::HuC1(mbc) => *mbc = huc1::HuC1::default(),
+            Mapper::HuC3(mbc) => mbc.reset(),
         }
-        let fresh = match &self.mapper {
-            Mapper::HuC3(_) => unreachable!("reset above"),
-            Mapper::None => Mapper::None,
-            Mapper::Mbc1(_) => Mapper::Mbc1(mbc1::Mbc1::default()),
-            Mapper::Mbc2(_) => Mapper::Mbc2(mbc2::Mbc2::default()),
-            Mapper::Mbc3(_) => Mapper::Mbc3(mbc3::Mbc3::new(self.rtc().is_some())),
-            Mapper::Mbc5(_) => Mapper::Mbc5(mbc5::Mbc5::default()),
-            Mapper::HuC1(_) => Mapper::HuC1(huc1::HuC1::default()),
-        };
-        self.mapper = fresh;
     }
 }
 
 impl Cartridge {
-    /// Four header bytes identifying the cartridge a save state belongs to:
-    /// header checksum, cartridge type, ROM size code and RAM size code.
-    pub fn identity(&self) -> [u8; 4] {
-        [
-            self.rom[0x14D],
-            self.rom[0x147],
-            self.rom[0x148],
-            self.rom[0x149],
-        ]
+    /// BLAKE3 digest of the complete ROM, computed once at load time.
+    pub fn identity(&self) -> [u8; 32] {
+        self.rom_digest
     }
 
     /// Mapper control state and chip clocks. Battery RAM is host storage and
@@ -545,18 +538,20 @@ impl Cartridge {
         if kind != self.mapper() {
             return Err(StateError::DifferentCartridge);
         }
-        let start = reader.position();
-        match &mut self.mapper {
+        // Decode into a temporary mapper so invalid input cannot leave a
+        // partially restored clock or bank selection behind.
+        let mut mapper = self.mapper.clone();
+        let mut section = Reader::new(reader.get_slice(huc3::Huc3::STATE_BYTES)?);
+        match &mut mapper {
             Mapper::None => {}
-            Mapper::Mbc1(mbc) => mbc.load(reader)?,
-            Mapper::Mbc2(mbc) => mbc.load(reader)?,
-            Mapper::Mbc3(mbc) => mbc.load(reader)?,
-            Mapper::Mbc5(mbc) => mbc.load(reader)?,
-            Mapper::HuC1(mbc) => mbc.load(reader)?,
-            Mapper::HuC3(huc3) => huc3.load(reader)?,
+            Mapper::Mbc1(mbc) => mbc.load(&mut section)?,
+            Mapper::Mbc2(mbc) => mbc.load(&mut section)?,
+            Mapper::Mbc3(mbc) => mbc.load(&mut section)?,
+            Mapper::Mbc5(mbc) => mbc.load(&mut section)?,
+            Mapper::HuC1(mbc) => mbc.load(&mut section)?,
+            Mapper::HuC3(huc3) => huc3.load(&mut section)?,
         }
-        let used = reader.position() - start;
-        reader.get_slice(huc3::Huc3::STATE_BYTES - used)?;
+        self.mapper = mapper;
         Ok(())
     }
 }
@@ -595,6 +590,277 @@ mod tests {
             .iter()
             .fold(0u8, |acc, byte| acc.wrapping_sub(*byte).wrapping_sub(1));
         rom
+    }
+
+    fn state(cart: &Cartridge) -> [u8; Cartridge::STATE_BYTES] {
+        let mut bytes = [0; Cartridge::STATE_BYTES];
+        let mut writer = Writer::new(&mut bytes);
+        cart.save(&mut writer);
+        assert_eq!(writer.position(), Cartridge::STATE_BYTES);
+        bytes
+    }
+
+    #[test]
+    fn checksum_valid_rom_must_contain_whole_banks() {
+        let mut rom = header(0, 0);
+        for len in [0x150, 0x3FFF, 0x4001, 0x7FFF] {
+            assert!(
+                matches!(Cartridge::parse(&rom[..len]), Err(HeaderError::PartialRomBank(n)) if n == len)
+            );
+        }
+        rom[0x3FFF] = 0x42;
+        let cart = Cartridge::parse(&rom[..0x4000]).unwrap();
+        assert_eq!(cart.read_rom(0x7FFF), 0x42, "one complete bank mirrors");
+    }
+
+    #[test]
+    fn fresh_ram_is_erased_even_without_a_host() {
+        for kind in [0x03, 0x06, 0x10, 0x1B, 0xFE, 0xFF] {
+            let cart = Cartridge::parse(&header(kind, 2)).unwrap();
+            assert!(!cart.ram.is_empty());
+            assert!(cart.ram.iter().all(|&byte| byte == 0xFF));
+        }
+    }
+
+    #[test]
+    fn disabled_mbc3_clock_ignores_writes() {
+        let mut cart = Cartridge::parse(&header(0x0F, 0)).unwrap();
+        cart.write_rom(0x4000, 8);
+        cart.write_ram(0xA000, 42);
+        assert_eq!(cart.rtc().unwrap().current_seconds(), 0);
+        cart.write_rom(0, 0x0A);
+        cart.write_ram(0xA000, 23);
+        cart.write_rom(0, 0);
+        cart.write_ram(0xBFFF, 11);
+        assert_eq!(cart.read_ram(0xA000), 0xFF);
+        assert_eq!(cart.rtc().unwrap().current_seconds(), 23);
+    }
+
+    #[test]
+    fn mbc3_reset_preserves_ram_and_the_entire_clock_but_resets_banking() {
+        let mut cart = Cartridge::parse(&header(0x10, 2)).unwrap();
+        cart.write_rom(0, 0x0A);
+        cart.write_ram(0xA000, 12);
+        cart.write_rom(0x4000, 8);
+        cart.write_ram(0xA000, 32);
+        cart.write_rom(0x6000, 1);
+        cart.rtc_mut().unwrap().tick(4_194_305);
+        let clock = cart.clock_bytes();
+        cart.reset_mapper();
+        assert_eq!(cart.clock_bytes(), clock);
+        assert_eq!(cart.read_ram(0xA000), 0xFF);
+        cart.write_rom(0, 0x0A);
+        assert_eq!(cart.read_ram(0xA000), 12);
+    }
+
+    #[test]
+    fn invalid_clock_state_is_rejected_without_poisoning_the_mapper() {
+        for (kind, offset) in [(0x10, 4 + 10), (0xFE, 7 + 256), (0xFE, 8 + 256), (0xFE, 7)] {
+            let mut cart = Cartridge::parse(&header(kind, 0)).unwrap();
+            let original = state(&cart);
+            let mut broken = original;
+            broken[1] = 1;
+            broken[offset..offset + 4].fill(0xFF);
+            assert_eq!(
+                cart.load(&mut Reader::new(&broken)),
+                Err(StateError::Corrupt)
+            );
+            assert_eq!(state(&cart), original);
+        }
+    }
+
+    #[test]
+    fn persisted_clock_remainders_are_bounded_before_ticking() {
+        let mut cart = Cartridge::parse(&header(0x0F, 0)).unwrap();
+        let mut bytes = cart.clock_bytes().unwrap();
+        bytes[10..14].fill(0xFF);
+        cart.restore_clock(&bytes);
+        cart.rtc_mut().unwrap().tick(1);
+        assert_eq!(cart.rtc().unwrap().current_seconds(), 1);
+    }
+
+    fn banked_cart(kind: u8, ram_size: u8, banks: usize) -> Cartridge {
+        let mut rom = header(kind, ram_size);
+        rom.resize(banks * ROM_BANK_BYTES, 0);
+        for (bank, data) in rom
+            .as_chunks_mut::<ROM_BANK_BYTES>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            data[..2].copy_from_slice(&(bank as u16).to_le_bytes());
+        }
+        Cartridge::parse(&rom).unwrap()
+    }
+
+    fn round_trip(cart: &mut Cartridge) {
+        let saved = state(cart);
+        cart.reset_mapper();
+        let mut reader = Reader::new(&saved);
+        cart.load(&mut reader).unwrap();
+        assert_eq!(reader.position(), saved.len());
+        assert_eq!(state(cart), saved);
+    }
+
+    #[test]
+    fn mbc2_address_line_selects_bank_or_half_byte_ram_enable() {
+        let mut cart = banked_cart(0x06, 0, 16);
+        assert_eq!(cart.ram.len(), 512);
+        assert_eq!(cart.read_rom(0x4000), 1);
+        cart.write_rom(0x0100, 0xFE);
+        cart.write_ram(0xA1FF, 0x22);
+        cart.write_rom(0x2000, 0xFA);
+        assert_eq!(cart.read_ram(0xA1FF), 0xFF, "ignored while disabled");
+        cart.write_ram(0xA1FF, 0xA5);
+        cart.write_rom(0x4100, 3);
+        round_trip(&mut cart);
+        assert_eq!(cart.read_rom(0x4000), 14);
+        assert_eq!(cart.read_ram(0xA1FF), 0xF5);
+        assert_eq!(cart.ram[511], 5);
+        cart.write_rom(0x3FFF, 0x10);
+        assert_eq!(cart.read_rom(0x4000), 1);
+        cart.write_rom(0, 0);
+        assert_eq!(cart.read_ram(0xA1FF), 0xFF);
+    }
+
+    #[test]
+    fn mbc5_restores_nine_bit_rom_and_independent_ram_bank() {
+        let mut cart = banked_cart(0x1B, 4, 512);
+        cart.write_rom(0x2000, 0);
+        assert_eq!(cart.read_rom(0x4000), 0);
+        cart.write_rom(0x3000, 1);
+        cart.write_rom(0x2000, 0xAB);
+        cart.write_rom(0, 0x0A);
+        cart.write_rom(0x4000, 0x0F);
+        cart.write_ram(0xBFFF, 0x42);
+        round_trip(&mut cart);
+        assert_eq!([cart.read_rom(0x4000), cart.read_rom(0x4001)], [0xAB, 1]);
+        assert_eq!(cart.read_ram(0xBFFF), 0x42);
+        cart.write_rom(0x4000, 0);
+        assert_eq!(cart.read_ram(0xBFFF), 0xFF);
+    }
+
+    #[test]
+    fn huc1_ir_overlays_banked_ram_without_writing_through() {
+        let mut cart = banked_cart(0xFF, 3, 4);
+        cart.write_rom(0x2000, 3);
+        cart.write_rom(0x4000, 2);
+        cart.write_ram(0xA012, 0x34);
+        cart.write_rom(0, 0x0E);
+        cart.write_ram(0xA012, 0);
+        round_trip(&mut cart);
+        assert_eq!(cart.read_rom(0), 0);
+        assert_eq!(cart.read_rom(0x4000), 3);
+        assert_eq!(cart.read_ram(0xA012), 0xC0);
+        cart.write_rom(0, 0);
+        assert_eq!(cart.read_ram(0xA012), 0x34);
+        cart.write_rom(0x4000, 0);
+        assert_eq!(cart.read_ram(0xA012), 0xFF);
+    }
+
+    fn huc3_command(cart: &mut Cartridge, command: u8) -> u8 {
+        cart.write_rom(0, 0x0B);
+        cart.write_ram(0xA000, command);
+        cart.write_rom(0, 0x0D);
+        cart.write_ram(0xA000, 0);
+        cart.write_rom(0, 0x0C);
+        cart.read_ram(0xA000)
+    }
+
+    #[test]
+    fn huc3_commands_and_read_only_mode_do_not_overwrite_banked_ram() {
+        let mut cart = banked_cart(0xFE, 3, 4);
+        cart.write_rom(0x2000, 2);
+        cart.write_rom(0x4000, 3);
+        cart.write_rom(0, 0x0A);
+        cart.write_ram(0xA000, 0x73);
+        // Write the latched minute, then set the clock from the latch.
+        huc3_command(&mut cart, 0x50);
+        huc3_command(&mut cart, 0x40);
+        huc3_command(&mut cart, 0x39);
+        huc3_command(&mut cart, 0x61);
+        cart.huc3_mut().unwrap().tick(60 * 4_194_304 - 1);
+        round_trip(&mut cart);
+        assert_eq!(cart.read_rom(0x4000), 2);
+        assert_eq!(cart.read_ram(0xA000), 0xE1);
+        cart.write_rom(0, 0);
+        cart.write_ram(0xA000, 0);
+        assert_eq!(cart.read_ram(0xA000), 0x73);
+        cart.reset_mapper();
+        assert_eq!(cart.read_rom(0x4000), 1);
+        assert_eq!(cart.read_ram(0xA000), 0xFF);
+        cart.huc3_mut().unwrap().tick(1);
+        huc3_command(&mut cart, 0x60);
+        assert_eq!(cart.huc3().unwrap().latched_time(), (10, 0));
+        assert_eq!(huc3_command(&mut cart, 0x10), 0x9A);
+    }
+
+    #[test]
+    fn mapper_state_rejects_truncation_wrong_kind_and_impossible_banks() {
+        for (kind, bank_index) in [(3, 2), (6, 2), (0x10, 3), (0x1B, 3), (0xFF, 3)] {
+            let mut cart = Cartridge::parse(&header(kind, 2)).unwrap();
+            let original = state(&cart);
+            let mut bytes = original;
+            bytes[1] = 1;
+            assert_eq!(
+                cart.load(&mut Reader::new(&bytes[..bytes.len() - 1])),
+                Err(StateError::Corrupt)
+            );
+            bytes[bank_index] = 0xFF;
+            assert_eq!(
+                cart.load(&mut Reader::new(&bytes)),
+                Err(StateError::Corrupt)
+            );
+            bytes[0] = 0;
+            assert_eq!(
+                cart.load(&mut Reader::new(&bytes)),
+                Err(StateError::DifferentCartridge)
+            );
+            bytes[0] = 0xFF;
+            assert_eq!(
+                cart.load(&mut Reader::new(&bytes)),
+                Err(StateError::Corrupt)
+            );
+            assert_eq!(state(&cart), original);
+        }
+    }
+
+    #[test]
+    fn clocks_accept_full_width_cycle_batches_and_round_trip_persistence() {
+        for kind in [0x10, 0xFE] {
+            let mut cart = Cartridge::parse(&header(kind, 2)).unwrap();
+            if let Some(rtc) = cart.rtc_mut() {
+                rtc.tick(1);
+                rtc.tick(u32::MAX);
+                assert_eq!(rtc.current_seconds(), 4); // 1024 seconds
+            } else {
+                let chip = cart.huc3_mut().unwrap();
+                chip.tick(1);
+                chip.tick(u32::MAX);
+                huc3_command(&mut cart, 0x60);
+                assert_eq!(cart.huc3().unwrap().latched_time(), (17, 0));
+            }
+            let bytes = cart.clock_bytes().unwrap();
+            let mut restored = Cartridge::parse(&header(kind, 2)).unwrap();
+            restored.restore_clock(&bytes);
+            restored.restore_clock(&[0; 2]);
+            assert_eq!(restored.clock_bytes().unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn identity_covers_the_entire_shared_rom_but_not_mutable_ram() {
+        let mut rom = header(3, 2);
+        let cart = Cartridge::parse(&rom).unwrap();
+        let mut cloned = cart.clone();
+        assert!(Arc::ptr_eq(&cart.rom, &cloned.rom));
+        cloned.ram[0] = 0;
+        assert_eq!(cart.ram[0], 0xFF);
+        assert_eq!(cloned.identity(), cart.identity());
+        rom[0x7FFF] ^= 1;
+        let other = Cartridge::parse(&rom).unwrap();
+        assert_ne!(cart.identity(), other.identity());
+        assert_eq!(other.identity().as_slice(), blake3::hash(&rom).as_bytes());
     }
 
     #[test]
@@ -639,9 +905,10 @@ mod tests {
         cart.write_rom(0x6000, 0x01); // advanced mode: RAM banking
         cart.write_rom(0x4000, 2);
         cart.write_ram(0xA000, 0x5A);
+        round_trip(&mut cart);
         assert_eq!(cart.read_ram(0xA000), 0x5A);
         cart.write_rom(0x4000, 0);
-        assert_eq!(cart.read_ram(0xA000), 0, "bank 2 write stayed in bank 2");
+        assert_eq!(cart.read_ram(0xA000), 0xFF, "bank 2 write stayed in bank 2");
         cart.write_rom(0x4000, 2);
         assert_eq!(cart.read_ram(0xA000), 0x5A);
     }
@@ -657,6 +924,7 @@ mod tests {
         cart.rtc_mut().unwrap().tick(4_194_304);
         cart.write_rom(0x6000, 0x00);
         cart.write_rom(0x6000, 0x01);
+        round_trip(&mut cart);
         assert_eq!(cart.read_ram(0xA000), 1, "latched after one second");
         cart.write_ram(0xA000, 0x10);
         assert_eq!(cart.rtc().unwrap().current_seconds(), 0x10);

@@ -36,6 +36,35 @@ fn accesses(program: &[u8], model: Model, count: u32) -> Vec<(u64, Kind, u16, u8
 }
 
 #[test]
+fn tracing_and_sdk_playback_start_with_the_same_unwritten_ram() {
+    use retroflux_sdk::Content;
+    use retroflux_test_host::TestHost;
+
+    // Enable MBC1 RAM, copy the first byte to the second, then loop.
+    let mut rom = rom(&[
+        0x3e, 10, 0xea, 0, 0, 0xfa, 0, 0xa0, 0xea, 1, 0xa0, 0x18, 0xfe,
+    ]);
+    rom[0x147] = 3;
+    rom[0x149] = 2;
+    rom[0x14d] -= 5;
+    let mut host = TestHost::<GameBoy>::load(Content::Bytes(&rom)).unwrap();
+    host.run_frames(1).unwrap();
+    let expected = host.save_ram().unwrap()[1];
+    assert_eq!(expected, 0xff);
+
+    let mut bytes = Vec::new();
+    capture(&mut bytes, &rom, Model::Dmg, Format::Bus, 10, None).unwrap();
+    let mut reader = TraceReader::new(&bytes[..], bytes.len() as u64).unwrap();
+    let mut reads = Vec::new();
+    while let Some(Record::Bus(e)) = reader.read().unwrap() {
+        if e.kind == Read && e.address == 0xa000 {
+            reads.push(e.data);
+        }
+    }
+    assert_eq!(reads, [expected]);
+}
+
+#[test]
 fn cb_uses_original_registers_and_both_actual_fetches() {
     // LD A,$10; SWAP A; JR -2
     let program = [0x3e, 0x10, 0xcb, 0x37, 0x18, 0xfe];

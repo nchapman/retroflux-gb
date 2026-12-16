@@ -116,7 +116,7 @@ impl GameBoy {
         if version != state::VERSION {
             return Err(StateError::UnsupportedVersion(version));
         }
-        if reader.get_slice(4)? != self.bus.cartridge.identity() {
+        if reader.get_slice(blake3::OUT_LEN)? != self.bus.cartridge.identity() {
             return Err(StateError::DifferentCartridge);
         }
         if reader.get_slice(2)? != [0; 2] {
@@ -126,8 +126,10 @@ impl GameBoy {
         let mut restored = self.clone();
         restored.cpu.load(&mut reader)?;
         restored.bus.load(&mut reader)?;
-        let dots_into_frame = reader.get::<u64>()? as usize;
-        let audio_remainder = reader.get::<u64>()? as usize;
+        let dots_into_frame =
+            usize::try_from(reader.get::<u64>()?).map_err(|_| StateError::Corrupt)?;
+        let audio_remainder =
+            usize::try_from(reader.get::<u64>()?).map_err(|_| StateError::Corrupt)?;
         if dots_into_frame >= DOTS_PER_FRAME || audio_remainder >= DOTS_PER_SAMPLE {
             return Err(StateError::Corrupt);
         }
@@ -389,7 +391,7 @@ impl Emulator for GameBoy {
     }
 
     fn init_save_ram(&self, bytes: &mut [u8]) {
-        bytes.fill(0xFF);
+        bytes.fill(cartridge::POWER_ON_RAM);
     }
 
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {

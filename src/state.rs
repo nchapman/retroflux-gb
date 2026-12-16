@@ -9,9 +9,9 @@ use std::fmt;
 /// Byte marker at the start of every image.
 pub const MAGIC: [u8; 4] = *b"RFGB";
 /// Bumped whenever the layout changes; older images are then refused.
-pub const VERSION: u16 = 3;
+pub const VERSION: u16 = 4;
 /// Magic, version, the cartridge identity and two reserved zero bytes.
-pub const HEADER_BYTES: usize = 12;
+pub const HEADER_BYTES: usize = MAGIC.len() + u16::SIZE + blake3::OUT_LEN + 2;
 
 /// Why a save state could not be restored. The machine is left untouched.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +26,7 @@ pub enum StateError {
     DifferentCartridge,
     /// Written for the other console model.
     DifferentModel,
-    /// A component read past the end of its section.
+    /// A section is truncated or contains invalid machine state.
     Corrupt,
 }
 
@@ -159,7 +159,11 @@ impl StateValue for bool {
         writer.put(u8::from(*self));
     }
     fn read(reader: &mut Reader<'_>) -> Result<Self, StateError> {
-        Ok(reader.get::<u8>()? != 0)
+        match reader.get::<u8>()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(StateError::Corrupt),
+        }
     }
 }
 
@@ -201,6 +205,11 @@ impl<T: StateValue + Copy> StateValue for Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flags_must_be_zero_or_one() {
+        assert_eq!(Reader::new(&[2]).get::<bool>(), Err(StateError::Corrupt));
+    }
 
     #[test]
     fn primitives_and_arrays_round_trip_in_fixed_space() {

@@ -226,6 +226,25 @@ fn a_restored_state_resumes_the_same_run() {
 }
 
 #[test]
+fn roms_with_identical_headers_cannot_exchange_states() {
+    let first = sound_rom(0x80);
+    let second = sound_rom(0x00);
+    assert_eq!(first[0x134..0x150], second[0x134..0x150]);
+    let mut target = native(&second, Model::Dmg);
+    target.run_cycles(300);
+    let mut before = vec![0; GameBoy::SAVE_STATE_BYTES];
+    target.save_state(&mut before).unwrap();
+    let mut state = vec![0; GameBoy::SAVE_STATE_BYTES];
+    native(&first, Model::Dmg).save_state(&mut state).unwrap();
+    assert_eq!(
+        target.restore_state(&state),
+        Err(StateError::DifferentCartridge)
+    );
+    target.save_state(&mut state).unwrap();
+    assert_eq!(state, before);
+}
+
+#[test]
 fn save_states_are_rejected_without_touching_the_machine() {
     let rom = working_rom(0x03, 2, false);
     let mut gb = native(&rom, Model::Dmg);
@@ -238,7 +257,7 @@ fn save_states_are_rejected_without_touching_the_machine() {
     let mut other_cartridge = state.clone();
     other_cartridge[6] ^= 0xFF;
     let mut reserved_set = state.clone();
-    reserved_set[10] = 1;
+    reserved_set[retroflux_gb::state::HEADER_BYTES - 1] = 1;
     let mut too_long = state.clone();
     too_long.push(0);
     let cases: Vec<(Vec<u8>, StateError)> = vec![
@@ -262,18 +281,15 @@ fn save_states_are_rejected_without_touching_the_machine() {
         (reserved_set, StateError::Corrupt),
     ];
     for (bytes, expected) in cases {
-        let before = format!("{gb:?}");
+        let mut after = vec![0; size];
         assert_eq!(
             gb.restore_state(&bytes),
             Err(expected.clone()),
             "{} bytes",
             bytes.len()
         );
-        assert_eq!(
-            format!("{gb:?}"),
-            before,
-            "a rejected state changes nothing"
-        );
+        gb.save_state(&mut after).unwrap();
+        assert!(after == state, "a rejected state changes nothing");
     }
     // A state is also refused by the same cartridge on the other model.
     let mut cgb = native(&rom, Model::Cgb);
@@ -286,6 +302,32 @@ fn save_states_are_rejected_without_touching_the_machine() {
             actual: size - 1
         })
     );
+}
+
+#[test]
+fn mid_scanline_snapshots_resume_identically_on_both_models() {
+    let rom = working_rom(0x03, 2, false);
+    let mut state = vec![0; GameBoy::SAVE_STATE_BYTES];
+    let mut after = state.clone();
+    let mut expected = state.clone();
+    for model in [Model::Dmg, Model::Cgb] {
+        let mut gb = native(&rom, model);
+        // Walk through visible lines in small, irregular instruction steps.
+        gb.run_cycles(4560);
+        for step in 1..=80 {
+            gb.run_cycles(1 + step * 17 % 41);
+            gb.save_state(&mut state).unwrap();
+            let mut resumed = gb.clone();
+            resumed.run_cycles(28);
+            resumed.restore_state(&state).unwrap();
+            let mut original = gb.clone();
+            original.run_cycles(456);
+            resumed.run_cycles(456);
+            original.save_state(&mut expected).unwrap();
+            resumed.save_state(&mut after).unwrap();
+            assert!(after == expected, "{model:?} step {step}");
+        }
+    }
 }
 
 #[test]

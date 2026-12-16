@@ -297,7 +297,7 @@ fn add_offset(base: u16, offset: i8) -> (u16, u8) {
 
 impl Cpu {
     /// Register file and interrupt state, as the save-state image stores it.
-    pub const STATE_BYTES: usize = 8 * u8::SIZE + 2 * u16::SIZE + 3 * bool::SIZE + u64::SIZE;
+    pub const STATE_BYTES: usize = 8 * u8::SIZE + 2 * u16::SIZE + 4 * bool::SIZE + u64::SIZE;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
         for register in [
@@ -334,7 +334,9 @@ impl Cpu {
         self.halted = reader.get()?;
         self.halt_bug = reader.get()?;
         self.instructions = reader.get()?;
-        self.f &= 0xF0;
+        if self.f & 0x0F != 0 || self.instructions > u64::MAX / 2 {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }
@@ -342,6 +344,14 @@ impl Cpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn register_file_fills_its_snapshot_section() {
+        let mut bytes = [0; Cpu::STATE_BYTES];
+        let mut writer = Writer::new(&mut bytes);
+        Cpu::post_boot(Model::Dmg).save(&mut writer);
+        assert_eq!(writer.position(), bytes.len());
+    }
 
     #[test]
     fn post_boot_registers_match_the_boot_rom_handoff() {

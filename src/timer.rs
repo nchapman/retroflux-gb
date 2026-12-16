@@ -133,6 +133,9 @@ impl Timer {
         self.tac = reader.get()?;
         self.edge_was_high = reader.get()?;
         self.reload_in = reader.get()?;
+        if self.tac > 7 || self.reload_in > RELOAD_DELAY {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }
@@ -140,6 +143,18 @@ impl Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_reject_impossible_reload_delays_and_tac_flags() {
+        for offset in [4, 6] {
+            let mut bytes = [0; Timer::STATE_BYTES];
+            bytes[offset] = 0xFF;
+            assert_eq!(
+                Timer::default().load(&mut Reader::new(&bytes)),
+                Err(StateError::Corrupt)
+            );
+        }
+    }
 
     fn timer_with_div(div: u16) -> Timer {
         Timer {

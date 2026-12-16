@@ -62,6 +62,9 @@ impl Mbc1 {
         self.rom_bank_low = reader.get()?;
         self.ram_bank_or_rom_high = reader.get()?;
         self.advanced_mode = reader.get()?;
+        if self.rom_bank_low > 0x1F || self.ram_bank_or_rom_high > 3 {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }

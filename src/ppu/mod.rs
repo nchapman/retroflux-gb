@@ -25,8 +25,10 @@ const OAM_SCAN_DOTS: u16 = 80;
 /// Dots from the start of mode 3 to the HBlank interrupt request, which the
 /// CPU sees at dot 252; the mode register reads 0 from dot 253.
 const DRAW_DOTS: u16 = 172;
-/// The background fetcher waits this many dots once drawing begins.
-const DRAW_START_DELAY: u16 = 2;
+/// Five startup dots plus the first eight-dot fetch put pixel zero at dot 93.
+const DRAW_START_DELAY: u16 = 5;
+/// The first window tile needs only the three two-dot VRAM reads.
+const WINDOW_FETCH_DOTS: u16 = 6;
 /// Tiles fetched per line: 20 visible plus the partial first and last.
 const LINE_TILES: u8 = 21;
 /// The dot at which LY and the LYC flag update.
@@ -701,24 +703,12 @@ impl Ppu {
         }
     }
 
-    /// Screen column of the next pixel the fetcher will produce.
-    fn fetched_x(&self) -> i16 {
-        self.tiles_pushed as i16 * 8 - (self.scx & 7) as i16
-    }
-
     fn tick_background_fetcher(&mut self) {
-        if self.tiles_pushed >= LINE_TILES || self.sprite_fetcher.busy() {
+        if self.pixel_x as usize == WIDTH {
             return;
         }
-        let window_start = self.wx as i16 - 7;
-        if self.window_triggered
-            && self.lcdc & LCDC_WIN_ENABLE != 0
-            && !self.window_active
-            && self.fetched_x() >= window_start
-        {
-            self.window_active = true;
-            self.fetch_column = 0;
-            self.fetcher.restart(0);
+        if self.tiles_pushed >= LINE_TILES || self.sprite_fetcher.busy() {
+            return;
         }
         let (layout, map_row, tile_row) = if self.window_active {
             (
@@ -733,10 +723,13 @@ impl Ppu {
         let vram = &self.vram;
         let read =
             |bank: u8, address: u16| vram[((bank as usize) * 0x2000) | (address as usize & 0x1FFF)];
-        if let Some(pixels) =
-            self.fetcher
-                .tick(&read, layout, map_row, tile_row, self.model.is_cgb())
-        {
+        let mut tile = self
+            .fetcher
+            .tick(&read, layout, map_row, tile_row, self.model.is_cgb());
+        if self.window_active && self.fetch_column == 0 && tile.is_none() {
+            tile = self.fetcher.push_ready();
+        }
+        if let Some(pixels) = tile {
             for pixel in pixels {
                 self.bg_fifo.push(pixel);
             }
@@ -807,15 +800,31 @@ impl Ppu {
         if fetched < self.sprite_count && self.sprites[fetched].x <= self.pixel_x + 8 {
             return;
         }
-        let last_tile = self.tiles_pushed == LINE_TILES;
-        if self.bg_fifo.len() <= 8 && !(last_tile && !self.bg_fifo.is_empty()) {
-            return;
-        }
         let Some(bg) = self.bg_fifo.pop() else {
             return;
         };
-        if self.discarded < self.scx & 7 {
+        if self.window_active {
+            // Discard the clipped part of the window, independent of SCX.
+            if self.discarded > 0 {
+                self.discarded -= 1;
+                return;
+            }
+        } else if self.discarded < self.scx & 7 {
             self.discarded += 1;
+            return;
+        } else if self.window_triggered
+            && self.lcdc & LCDC_WIN_ENABLE != 0
+            && self.pixel_x + 7 >= self.wx
+        {
+            // Compare WX at output, not at the next tile boundary. Discard
+            // background pixels prefetched past the left edge of the window.
+            self.window_active = true;
+            self.discarded = 7u8.saturating_sub(self.wx);
+            self.hblank_dot += WINDOW_FETCH_DOTS + u16::from(self.discarded);
+            self.bg_fifo.clear();
+            self.tiles_pushed = self.pixel_x / 8;
+            self.fetch_column = 0;
+            self.fetcher.restart(0);
             return;
         }
         let sprite = self
@@ -892,10 +901,12 @@ impl Ppu {
         + WIDTH * HEIGHT * u16::SIZE
         + Model::SIZE
         + 2 * PaletteRam::STATE_BYTES
+        + bool::SIZE
         + 13 * u8::SIZE
         + u16::SIZE
         + Mode::SIZE
-        + 7 * u8::SIZE
+        + u8::SIZE
+        + 5 * bool::SIZE
         + u16::SIZE
         + MAX_SPRITES * Sprite::SIZE
         + 2 * u8::SIZE
@@ -904,8 +915,7 @@ impl Ppu {
         + 4 * u8::SIZE
         + u16::SIZE
         + Fifo::<render::BgPixel>::STATE_BYTES
-        + Fifo::<SpritePixel, { MAX_SPRITES * 8 }>::STATE_BYTES
-        + 2 * u8::SIZE;
+        + Fifo::<SpritePixel, { MAX_SPRITES * 8 }>::STATE_BYTES;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
         writer.put_slice(&self.vram[..]);
@@ -977,7 +987,9 @@ impl Ppu {
                 *pixel = reader.get()?;
             }
         }
-        self.model = reader.get()?;
+        if reader.get::<Model>()? != self.model {
+            return Err(StateError::DifferentModel);
+        }
         self.bg_palette.load(reader)?;
         self.obj_palette.load(reader)?;
         self.hdma_request = reader.get()?;
@@ -1017,7 +1029,22 @@ impl Ppu {
         self.fetch_delay = reader.get()?;
         self.bg_fifo.load(reader)?;
         self.obj_fifo.load(reader)?;
-        if sprite_count > MAX_SPRITES || next_sprite > MAX_SPRITES {
+        if self.vram_bank > u8::from(self.model.is_cgb())
+            || self.line >= LINE_COUNT
+            || self.ly >= LINE_COUNT
+            || self.dot >= DOTS_PER_LINE
+            || self.hblank_dot >= DOTS_PER_LINE
+            || self.window_line > VISIBLE_LINES
+            || sprite_count > MAX_SPRITES
+            || next_sprite > sprite_count
+            || self.fetch_column >= 32
+            || self.tiles_pushed > LINE_TILES
+            || self.pixel_x as usize > WIDTH
+            || (self.pixel_x as usize == WIDTH && !self.bg_fifo.is_empty())
+            || self.discarded > 7
+            || self.fetch_delay > DRAW_START_DELAY
+            || (!self.model.is_cgb() && !self.sprite_fetcher.valid_for_dmg(&self.obj_fifo))
+        {
             return Err(StateError::Corrupt);
         }
         self.sprite_count = sprite_count;
@@ -1045,6 +1072,156 @@ impl crate::state::StateValue for Mode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn snapshot(ppu: &Ppu) -> Vec<u8> {
+        let mut bytes = vec![0; Ppu::STATE_BYTES];
+        let mut writer = Writer::new(&mut bytes);
+        ppu.save(&mut writer);
+        assert_eq!(writer.position(), Ppu::STATE_BYTES);
+        bytes
+    }
+
+    #[test]
+    fn mid_line_snapshot_matches_wire_size_and_resumes() {
+        for model in [Model::Dmg, Model::Cgb] {
+            let mut ppu = Ppu::new(model);
+            ppu.scx = 0xff;
+            ppu.vram[0] = 0xaa;
+            for _ in 0..106 {
+                ppu.tick(&mut Interrupts::default());
+            }
+            let bytes = snapshot(&ppu);
+            assert_eq!(bytes.len(), 63_438);
+            let mut restored = Ppu::new(model);
+            let mut reader = Reader::new(&bytes);
+            restored.load(&mut reader).unwrap();
+            assert_eq!(reader.position(), bytes.len());
+            for _ in 106..DOTS_PER_LINE {
+                ppu.tick(&mut Interrupts::default());
+                restored.tick(&mut Interrupts::default());
+            }
+            assert_eq!(snapshot(&ppu), snapshot(&restored));
+        }
+    }
+
+    #[test]
+    fn rejects_wrong_model_and_invalid_render_state() {
+        let ppu = Ppu::new(Model::Dmg);
+        let bytes = snapshot(&ppu);
+        assert_eq!(
+            Ppu::new(Model::Cgb).load(&mut Reader::new(&bytes)),
+            Err(StateError::DifferentModel)
+        );
+        let corruptions: &[fn(&mut Ppu)] = &[
+            |p| p.vram_bank = 1,
+            |p| p.vram_bank = 2,
+            |p| p.line = LINE_COUNT,
+            |p| p.ly = LINE_COUNT,
+            |p| p.dot = DOTS_PER_LINE,
+            |p| p.hblank_dot = u16::MAX,
+            |p| p.window_line = VISIBLE_LINES + 1,
+            |p| p.sprite_count = MAX_SPRITES + 1,
+            |p| p.next_sprite = 1,
+            |p| p.sprites[0].index = 40,
+            |p| p.sprites[0].row = 16,
+            |p| p.fetch_column = 32,
+            |p| p.tiles_pushed = LINE_TILES + 1,
+            |p| p.pixel_x = WIDTH as u8 + 1,
+            |p| {
+                p.pixel_x = WIDTH as u8;
+                p.bg_fifo.push(render::BgPixel::default());
+            },
+            |p| p.discarded = 8,
+            |p| p.fetch_delay = DRAW_START_DELAY + 1,
+            |p| {
+                p.bg_fifo.push(render::BgPixel {
+                    shade: 4,
+                    ..Default::default()
+                })
+            },
+            |p| {
+                p.obj_fifo.push(SpritePixel {
+                    shade: 4,
+                    ..Default::default()
+                })
+            },
+            |p| {
+                p.obj_fifo.push(SpritePixel {
+                    palette: 2,
+                    ..Default::default()
+                })
+            },
+            |p| p.sprite_fetcher.start(Sprite::default(), true),
+        ];
+        for (i, corrupt) in corruptions.iter().enumerate() {
+            let mut invalid = ppu.clone();
+            corrupt(&mut invalid);
+            assert_eq!(
+                Ppu::new(Model::Dmg).load(&mut Reader::new(&snapshot(&invalid))),
+                Err(StateError::Corrupt),
+                "case {i}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_line_is_complete_before_hblank_palette_writes() {
+        for wx in [1, 6, 7, 10, 87, 166] {
+            let mut ppu = Ppu::new(Model::Dmg);
+            ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+            ppu.wx = wx;
+            ppu.bgp = 0xe4;
+            ppu.vram[0] = 0xff;
+            let mut interrupts = Interrupts::default();
+            for _ in 0..DOTS_PER_LINE {
+                ppu.tick(&mut interrupts);
+                if ppu.mode == Mode::Hblank {
+                    ppu.write(0xff47, 0, &mut interrupts);
+                    break;
+                }
+            }
+            assert_eq!(
+                ppu.dot,
+                253 + 6 + u16::from(7u8.saturating_sub(wx)),
+                "wx={wx}"
+            );
+            while ppu.line == 0 {
+                ppu.tick(&mut interrupts);
+            }
+            assert_eq!(ppu.frame[0][WIDTH - 1], DMG_SHADES[1], "wx={wx}");
+        }
+    }
+
+    #[test]
+    fn window_starts_at_wx_minus_seven_independent_of_fine_scroll() {
+        for wx in (1..=14).chain([87, 166, 167]) {
+            for scx in 0..8 {
+                let mut ppu = Ppu::new(Model::Dmg);
+                ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+                ppu.wx = wx;
+                ppu.scx = scx;
+                ppu.bgp = 0xe4;
+                ppu.vram[0] = 0xff; // background shade 1
+                ppu.vram[0x1c00..0x1c20].fill(1);
+                ppu.vram[16] = 0x80; // window shade 3 then seven shade 2
+                ppu.vram[17] = 0xff;
+                for _ in 0..DOTS_PER_LINE {
+                    ppu.tick(&mut Interrupts::default());
+                }
+                let start = usize::from(wx);
+                for (x, &pixel) in ppu.frame[0].iter().enumerate() {
+                    let shade = if x + 7 < start {
+                        1
+                    } else if (x + 7 - start).is_multiple_of(8) {
+                        3
+                    } else {
+                        2
+                    };
+                    assert_eq!(pixel, DMG_SHADES[shade], "wx={wx} scx={scx} x={x}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn raw_rgb565_matches_gambattes_internal_dmg_and_uncorrected_cgb() {

@@ -77,7 +77,7 @@ impl OamDma {
 
     /// OAM index of the byte copied in the current M-cycle, if any.
     pub fn current_index(&self) -> Option<usize> {
-        (self.running && self.index > 0).then_some(self.index as usize - 1)
+        self.running.then(|| usize::from(self.index) - 1)
     }
 
     /// Advance one M-cycle: the source address and OAM index of the byte to
@@ -126,6 +126,12 @@ impl OamDma {
         self.index = reader.get()?;
         self.running = reader.get()?;
         self.start_delay = reader.get()?;
+        if self.index > LENGTH
+            || (self.running && self.index == 0)
+            || self.start_delay > START_DELAY
+        {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }
@@ -133,6 +139,25 @@ impl OamDma {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_impossible_dma_progress() {
+        for bytes in [
+            [0xC0, 0xC0, LENGTH + 1, 1, 0],
+            [0, 0, 0, 0, START_DELAY + 1],
+            [0, 0, 0, 1, 0],
+        ] {
+            assert_eq!(
+                OamDma::default().load(&mut Reader::new(&bytes)),
+                Err(StateError::Corrupt)
+            );
+        }
+    }
+
+    #[test]
+    fn inactive_transfer_has_no_current_byte() {
+        assert_eq!(OamDma::default().current_index(), None);
+    }
 
     #[test]
     fn copy_starts_two_cycles_after_the_write_and_locks_oam_for_160() {

@@ -37,9 +37,9 @@ impl Rtc {
         if self.halted() {
             return;
         }
-        self.sub_second_cycles += dots;
-        while self.sub_second_cycles >= CYCLES_PER_SECOND {
-            self.sub_second_cycles -= CYCLES_PER_SECOND;
+        let cycles = u64::from(self.sub_second_cycles) + u64::from(dots);
+        self.sub_second_cycles = (cycles % u64::from(CYCLES_PER_SECOND)) as u32;
+        for _ in 0..cycles / u64::from(CYCLES_PER_SECOND) {
             self.tick_second();
         }
     }
@@ -116,6 +116,11 @@ impl Rtc {
         if bytes.len() != 16 {
             return;
         }
+        self.decode(bytes);
+        self.sub_second_cycles %= CYCLES_PER_SECOND;
+    }
+
+    fn decode(&mut self, bytes: &[u8]) {
         self.live.copy_from_slice(&bytes[0..5]);
         self.latched.copy_from_slice(&bytes[5..10]);
         self.sub_second_cycles = u32::from_le_bytes(bytes[10..14].try_into().unwrap());
@@ -138,6 +143,13 @@ impl Mbc3 {
             rtc: has_rtc.then(Rtc::default),
             ..Self::default()
         }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self {
+            rtc: self.rtc.take(),
+            ..Self::default()
+        };
     }
 
     pub fn rom_bank(&self) -> u16 {
@@ -199,9 +211,15 @@ impl Mbc3 {
         self.ram_enabled = reader.get()?;
         self.rom_bank = reader.get()?;
         self.ram_bank = reader.get()?;
+        if self.rom_bank > 0x7F || self.ram_bank > 0x0F {
+            return Err(StateError::Corrupt);
+        }
         let clock = reader.get_slice(16)?;
         if let Some(rtc) = &mut self.rtc {
-            rtc.from_bytes(clock);
+            rtc.decode(clock);
+            if rtc.sub_second_cycles >= CYCLES_PER_SECOND {
+                return Err(StateError::Corrupt);
+            }
         }
         Ok(())
     }

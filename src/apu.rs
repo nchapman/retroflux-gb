@@ -264,8 +264,12 @@ impl Apu {
         + (u16::SIZE + 2 * bool::SIZE + u8::SIZE)
         + Self::WAVE_BYTES
         + Self::NOISE_BYTES
-        + 4 * u32::SIZE;
+        + 4 * u32::SIZE
+        + u16::SIZE
+        + Self::QUEUE_BYTES;
 
+    const SAMPLE_BYTES: usize = 2 * i16::SIZE;
+    const QUEUE_BYTES: usize = MAX_QUEUED_SAMPLES * Self::SAMPLE_BYTES;
     const PULSE_BYTES: usize = 2 * u16::SIZE + 5 * u8::SIZE + u32::SIZE + 3 * bool::SIZE;
     const WAVE_BYTES: usize = u16::SIZE + 4 * u8::SIZE + u32::SIZE + u64::SIZE + 2 * bool::SIZE;
     const NOISE_BYTES: usize = 2 * u16::SIZE + 3 * u8::SIZE + u32::SIZE + 2 * bool::SIZE;
@@ -306,6 +310,16 @@ impl Apu {
         writer.put(self.left_sum);
         writer.put(self.right_sum);
         writer.put(self.ticks);
+
+        // A frame can overshoot by a sample, and run_cycles can leave the
+        // entire queue pending. Store FIFO order, not the deque's layout.
+        writer.put(self.samples.len() as u16);
+        for &[left, right] in &self.samples {
+            writer.put(left);
+            writer.put(right);
+        }
+        const EMPTY: [u8; Apu::QUEUE_BYTES] = [0; Apu::QUEUE_BYTES];
+        writer.put_slice(&EMPTY[self.samples.len() * Self::SAMPLE_BYTES..]);
     }
 
     fn save_pulse(pulse: &Pulse, writer: &mut Writer<'_>) {
@@ -376,6 +390,7 @@ impl Apu {
         self.left_sum = reader.get()?;
         self.right_sum = reader.get()?;
         self.ticks = reader.get()?;
+        let pending = usize::from(reader.get::<u16>()?);
 
         // A running channel's period timer is never zero: it counts down
         // to one and reloads. The envelope timer reaches nine after a
@@ -391,7 +406,12 @@ impl Apu {
         };
         let wave = &self.wave;
         let noise = &self.noise;
-        if self.step >= 8
+        // The bus counts dots in a u64. Bound the tick clock before adding
+        // the wave trigger delay, and check the partial sample against the
+        // maximum mix (four channels, level 15, terminal volume 8).
+        const MAX_MIX: u32 = 4 * 15 * 8;
+        if self.now > u64::MAX / u64::from(TICK)
+            || self.step >= 8
             || self.ticks_to_step == 0
             || self.ticks_to_step > STEP_TICKS
             || !pulse_ok(&self.square1)
@@ -407,12 +427,19 @@ impl Apu {
             || !(1..=Self::MAX_NOISE_PERIOD + 4).contains(&noise.timer)
             || noise.volume > 15
             || noise.envelope_timer > 9
-            || self.dots_to_sample >= DOTS_PER_SAMPLE
-            || self.ticks >= 64
+            || self.ticks >= DOTS_PER_SAMPLE / TICK
+            || self.dots_to_sample != self.ticks * TICK
+            || self.left_sum > self.ticks * MAX_MIX
+            || self.right_sum > self.ticks * MAX_MIX
+            || pending > MAX_QUEUED_SAMPLES
         {
             return Err(StateError::Corrupt);
         }
         self.samples.clear();
+        for _ in 0..pending {
+            self.samples.push_back([reader.get()?, reader.get()?]);
+        }
+        reader.get_slice((MAX_QUEUED_SAMPLES - pending) * Self::SAMPLE_BYTES)?;
         Ok(())
     }
 
@@ -1660,7 +1687,6 @@ mod tests {
         apu.save(&mut Writer::new(&mut bytes));
         let mut restored = Apu::new(Model::Dmg);
         restored.load(&mut Reader::new(&bytes)).unwrap();
-        apu.samples.clear();
         assert_eq!(restored, apu);
         let mut wrong = bytes.clone();
         wrong[0x30 + 1] = 1; // the model byte
@@ -1668,6 +1694,65 @@ mod tests {
             Apu::new(Model::Dmg).load(&mut Reader::new(&wrong)),
             Err(StateError::DifferentModel)
         );
+    }
+
+    #[test]
+    fn the_full_pending_queue_round_trips_in_order() {
+        let mut apu = powered();
+        apu.write(NR51, 0x10);
+        apu.write(NR12, 0xF0);
+        apu.write(NR14, 0x80);
+        apu.tick(DOTS_PER_SAMPLE * (MAX_QUEUED_SAMPLES as u32 + 100));
+        assert_eq!(apu.samples.len(), MAX_QUEUED_SAMPLES);
+        let mut bytes = vec![0; Apu::STATE_BYTES];
+        apu.save(&mut Writer::new(&mut bytes));
+        let mut restored = powered();
+        restored.load(&mut Reader::new(&bytes)).unwrap();
+        assert_eq!(restored.samples, apu.samples);
+
+        // Reusing a host buffer must not leak older queued samples.
+        apu.drain_samples(usize::MAX);
+        apu.save(&mut Writer::new(&mut bytes));
+        let mut fresh = vec![0; Apu::STATE_BYTES];
+        apu.save(&mut Writer::new(&mut fresh));
+        assert_eq!(bytes, fresh);
+        restored.load(&mut Reader::new(&bytes)).unwrap();
+        assert!(restored.samples.is_empty());
+    }
+
+    #[test]
+    fn an_oversized_pending_queue_is_rejected() {
+        let mut bytes = vec![0; Apu::STATE_BYTES];
+        powered().save(&mut Writer::new(&mut bytes));
+        let count = Apu::STATE_BYTES - Apu::QUEUE_BYTES - u16::SIZE;
+        bytes[count..count + u16::SIZE]
+            .copy_from_slice(&(MAX_QUEUED_SAMPLES as u16 + 1).to_le_bytes());
+        assert_eq!(
+            powered().load(&mut Reader::new(&bytes)),
+            Err(StateError::Corrupt)
+        );
+    }
+
+    #[test]
+    fn corrupt_clock_and_partial_samples_are_rejected() {
+        let corruptions: [fn(&mut Apu); 5] = [
+            |apu| apu.now = u64::MAX,
+            |apu| apu.ticks = u32::MAX,
+            |apu| apu.dots_to_sample = 1,
+            |apu| apu.left_sum = u32::MAX,
+            |apu| apu.right_sum = 481,
+        ];
+        for corrupt in corruptions {
+            let mut invalid = powered();
+            ticks(&mut invalid, 1);
+            corrupt(&mut invalid);
+            let mut bytes = vec![0; Apu::STATE_BYTES];
+            invalid.save(&mut Writer::new(&mut bytes));
+            assert_eq!(
+                powered().load(&mut Reader::new(&bytes)),
+                Err(StateError::Corrupt)
+            );
+        }
     }
 
     #[test]

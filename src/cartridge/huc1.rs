@@ -62,6 +62,9 @@ impl HuC1 {
         self.ir_mode = reader.get()?;
         self.rom_bank = reader.get()?;
         self.ram_bank = reader.get()?;
+        if self.rom_bank > 0x3F || self.ram_bank > 3 {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }

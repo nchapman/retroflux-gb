@@ -40,6 +40,9 @@ impl Mbc2 {
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
         self.ram_enabled = reader.get()?;
         self.rom_bank = reader.get()?;
+        if self.rom_bank > 0x0F {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }

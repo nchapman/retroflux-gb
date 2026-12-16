@@ -60,17 +60,11 @@ impl Huc3Clock {
     /// Advance by emulated cycles; returns the number of minute boundaries
     /// crossed so the register file can be updated.
     fn tick(&mut self, dots: u32) -> u32 {
-        self.sub_second_cycles += dots;
-        let mut minutes = 0;
-        while self.sub_second_cycles >= CYCLES_PER_SECOND {
-            self.sub_second_cycles -= CYCLES_PER_SECOND;
-            self.seconds += 1;
-            if self.seconds == 60 {
-                self.seconds = 0;
-                minutes += 1;
-            }
-        }
-        minutes
+        let cycles = u64::from(self.sub_second_cycles) + u64::from(dots);
+        self.sub_second_cycles = (cycles % u64::from(CYCLES_PER_SECOND)) as u32;
+        let seconds = u32::from(self.seconds) + (cycles / u64::from(CYCLES_PER_SECOND)) as u32;
+        self.seconds = (seconds % 60) as u8;
+        seconds / 60
     }
 }
 
@@ -307,6 +301,14 @@ impl Huc3 {
         self.registers = reader.get()?;
         self.clock.seconds = reader.get()?;
         self.clock.sub_second_cycles = reader.get()?;
+        if self.command > 7
+            || self.data > 0x0F
+            || self.registers.iter().any(|&value| value > 0x0F)
+            || self.clock.seconds >= 60
+            || self.clock.sub_second_cycles >= CYCLES_PER_SECOND
+        {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }

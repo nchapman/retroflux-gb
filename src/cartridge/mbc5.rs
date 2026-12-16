@@ -58,6 +58,9 @@ impl Mbc5 {
         self.ram_enabled = reader.get()?;
         self.rom_bank = reader.get()?;
         self.ram_bank = reader.get()?;
+        if self.rom_bank > 0x1FF || self.ram_bank > 0x0F {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }

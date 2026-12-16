@@ -182,12 +182,18 @@ impl Fetcher {
                 self.step = Some(Step::Push);
                 None
             }
-            Step::Push => {
-                self.step = None;
-                self.column = self.column.wrapping_add(1);
-                Some(Self::pixels(self.low, self.high, self.attributes))
-            }
+            Step::Push => self.push_ready(),
         }
+    }
+
+    /// The first window tile can be pushed as soon as the high byte arrives.
+    pub fn push_ready(&mut self) -> Option<[BgPixel; 8]> {
+        if !matches!(self.step, Some(Step::Push)) {
+            return None;
+        }
+        self.step = None;
+        self.column = self.column.wrapping_add(1);
+        Some(Self::pixels(self.low, self.high, self.attributes))
     }
 
     fn tile_address(&self, layout: TileLayout, tile_row: u8) -> u16 {
@@ -330,11 +336,15 @@ impl StateValue for BgPixel {
         writer.put(self.priority);
     }
     fn read(reader: &mut Reader<'_>) -> Result<Self, StateError> {
-        Ok(Self {
+        let value = Self {
             shade: reader.get()?,
             palette: reader.get()?,
             priority: reader.get()?,
-        })
+        };
+        if value.shade > 3 || value.palette > 7 {
+            return Err(StateError::Corrupt);
+        }
+        Ok(value)
     }
 }
 
@@ -347,12 +357,16 @@ impl StateValue for SpritePixel {
         writer.put(self.x);
     }
     fn read(reader: &mut Reader<'_>) -> Result<Self, StateError> {
-        Ok(Self {
+        let value = Self {
             shade: reader.get()?,
             palette: reader.get()?,
             behind_background: reader.get()?,
             x: reader.get()?,
-        })
+        };
+        if value.shade > 3 || value.palette > 7 || !(-8..=254).contains(&value.x) {
+            return Err(StateError::Corrupt);
+        }
+        Ok(value)
     }
 }
 
@@ -366,13 +380,17 @@ impl StateValue for Sprite {
         writer.put(self.row);
     }
     fn read(reader: &mut Reader<'_>) -> Result<Self, StateError> {
-        Ok(Self {
+        let value = Self {
             index: reader.get()?,
             x: reader.get()?,
             attributes: reader.get()?,
             tile: reader.get()?,
             row: reader.get()?,
-        })
+        };
+        if value.index >= 40 || value.row >= 16 {
+            return Err(StateError::Corrupt);
+        }
+        Ok(value)
     }
 }
 
@@ -393,7 +411,7 @@ impl<T: StateValue + Copy + Default, const N: usize> Fifo<T, N> {
         }
         let head = reader.get::<u16>()? as usize;
         let len = reader.get::<u16>()? as usize;
-        if head >= N || len > N || head + len > N {
+        if head >= N || len > N {
             return Err(StateError::Corrupt);
         }
         self.head = head;
@@ -437,11 +455,19 @@ impl Fetcher {
         self.low = reader.get()?;
         self.high = reader.get()?;
         self.column = reader.get()?;
+        // A completed push can leave the idle fetcher one past column 31.
+        if self.step_dots > 1 || self.column > 31 + u8::from(self.step.is_none()) {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }
 
 impl SpriteFetcher {
+    pub(super) fn valid_for_dmg<const N: usize>(&self, fifo: &Fifo<SpritePixel, N>) -> bool {
+        !self.cgb && fifo.slots.iter().all(|pixel| pixel.palette < 2)
+    }
+
     pub const STATE_BYTES: usize = u8::SIZE + Sprite::SIZE + 2 * u8::SIZE + bool::SIZE;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
@@ -458,6 +484,9 @@ impl SpriteFetcher {
         self.low = reader.get()?;
         self.high = reader.get()?;
         self.cgb = reader.get()?;
+        if self.dots > SPRITE_FETCH_DOTS {
+            return Err(StateError::Corrupt);
+        }
         Ok(())
     }
 }
@@ -465,6 +494,49 @@ impl SpriteFetcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrapped_fifo_round_trips_and_rejects_invalid_bounds() {
+        let mut fifo = Fifo::<u8, 4>::default();
+        for value in 1..=4 {
+            fifo.push(value);
+        }
+        fifo.pop();
+        fifo.push(5);
+        let mut bytes = [0; Fifo::<u8, 4>::STATE_BYTES];
+        fifo.save(&mut Writer::new(&mut bytes));
+        let mut restored = Fifo::<u8, 4>::default();
+        restored.load(&mut Reader::new(&bytes)).unwrap();
+        assert_eq!(restored.iter().collect::<Vec<_>>(), [2, 3, 4, 5]);
+        for (head, len) in [(4, 0), (0, 5)] {
+            bytes[4] = head;
+            bytes[6] = len;
+            assert_eq!(
+                restored.load(&mut Reader::new(&bytes)),
+                Err(StateError::Corrupt)
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_fetcher_progress_is_rejected() {
+        for (step_dots, column) in [(2, 0), (0, 32)] {
+            let mut bytes = [0; Fetcher::STATE_BYTES];
+            bytes[0] = 1;
+            bytes[1] = step_dots;
+            bytes[6] = column;
+            assert_eq!(
+                Fetcher::default().load(&mut Reader::new(&bytes)),
+                Err(StateError::Corrupt)
+            );
+        }
+        let mut bytes = [0; SpriteFetcher::STATE_BYTES];
+        bytes[0] = SPRITE_FETCH_DOTS + 1;
+        assert_eq!(
+            SpriteFetcher::default().load(&mut Reader::new(&bytes)),
+            Err(StateError::Corrupt)
+        );
+    }
 
     #[test]
     fn fifo_wraps_and_drops_when_full() {
