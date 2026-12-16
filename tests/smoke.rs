@@ -4,7 +4,7 @@
 
 use std::{collections::HashSet, fs, io::Read, path::PathBuf};
 
-use retroflux_gb::{DOTS_PER_FRAME, GameBoy, model::ModelPreference};
+use retroflux_gb::{DOTS_PER_FRAME, GameBoy, ModelPreference};
 
 /// Frames each game gets: ten seconds, enough for a boot screen and a logo.
 const FRAMES: u32 = 600;
@@ -97,7 +97,7 @@ fn sample_boots_and_runs_for_600_frames() {
             .unwrap();
         let mut game_boy = GameBoy::new(&rom, ModelPreference::Auto).expect("load");
         let model = game_boy.model();
-        let mapper = game_boy.bus().cartridge.mapper();
+        let mapper = game_boy.mapper();
         let mut drawn = 0;
         let mut late_drawn = 0;
         let mut late_instructions = 0;
@@ -107,7 +107,7 @@ fn sample_boots_and_runs_for_600_frames() {
             if frame >= FRAMES - 100 {
                 late_instructions += game_boy.cpu().instructions - before;
             }
-            let lcd = game_boy.bus().ppu.frame();
+            let lcd = game_boy.frame();
             let first = lcd[0][0];
             let uniform = lcd.iter().all(|row| row.iter().all(|&c| c == first));
             if !uniform {

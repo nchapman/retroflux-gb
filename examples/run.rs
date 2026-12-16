@@ -7,7 +7,7 @@
 
 use std::{env, fs};
 
-use retroflux_gb::{GameBoy, model::Model, model::ModelPreference};
+use retroflux_gb::{GameBoy, Model, ModelPreference};
 
 fn main() {
     let mut args = env::args().skip(1);
@@ -24,34 +24,33 @@ fn main() {
     let mut game_boy = GameBoy::new(&rom, preference).expect("load");
     for second in 0..seconds {
         game_boy.run_cycles(4_194_304);
-        let bus = game_boy.bus();
         eprintln!(
             "t={second} pc={:04x} halted={} ie={:02x} if={:02x} ly={:02x} lyc={:02x} stat={:02x} div={:02x} tac={:02x} tima={:02x} lcdc={:02x} scx={:02x} scy={:02x} wx={:02x} wy={:02x} key1={:02x} vbk={:02x} svbk={:02x} opri={:02x} hdma1={:02x} instr={}",
             game_boy.cpu().pc,
             game_boy.cpu().halted,
-            bus.peek_raw(0xFFFF),
-            bus.peek_raw(0xFF0F),
-            bus.peek_raw(0xFF44),
-            bus.peek_raw(0xFF45),
-            bus.peek_raw(0xFF41),
-            bus.peek_raw(0xFF04),
-            bus.peek_raw(0xFF07),
-            bus.peek_raw(0xFF05),
-            bus.peek_raw(0xFF40),
-            bus.peek_raw(0xFF43),
-            bus.peek_raw(0xFF42),
-            bus.peek_raw(0xFF4B),
-            bus.peek_raw(0xFF4A),
-            bus.peek_raw(0xFF4D),
-            bus.peek_raw(0xFF4F),
-            bus.peek_raw(0xFF70),
-            bus.peek_raw(0xFF6C),
-            bus.peek_raw(0xFF51),
+            game_boy.peek_raw(0xFFFF),
+            game_boy.peek_raw(0xFF0F),
+            game_boy.peek_raw(0xFF44),
+            game_boy.peek_raw(0xFF45),
+            game_boy.peek_raw(0xFF41),
+            game_boy.peek_raw(0xFF04),
+            game_boy.peek_raw(0xFF07),
+            game_boy.peek_raw(0xFF05),
+            game_boy.peek_raw(0xFF40),
+            game_boy.peek_raw(0xFF43),
+            game_boy.peek_raw(0xFF42),
+            game_boy.peek_raw(0xFF4B),
+            game_boy.peek_raw(0xFF4A),
+            game_boy.peek_raw(0xFF4D),
+            game_boy.peek_raw(0xFF4F),
+            game_boy.peek_raw(0xFF70),
+            game_boy.peek_raw(0xFF6C),
+            game_boy.peek_raw(0xFF51),
             game_boy.cpu().instructions,
         );
     }
     if let Some(path) = ppm {
-        let frame = game_boy.bus().ppu.frame();
+        let frame = game_boy.frame();
         let mut image = format!("P6\n{} {}\n255\n", frame[0].len(), frame.len()).into_bytes();
         for row in frame {
             for &pixel in row {
@@ -72,7 +71,7 @@ fn main() {
     );
     for address in (0xFF80..0xFFFF).step_by(16) {
         let row: Vec<String> = (address..address + 16)
-            .map(|a| format!("{:02X}", game_boy.bus().peek_raw(a)))
+            .map(|a| format!("{:02X}", game_boy.peek_raw(a)))
             .collect();
         if row.iter().any(|b| b != "00") {
             println!("{address:04X}: {}", row.join(" "));

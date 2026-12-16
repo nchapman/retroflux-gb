@@ -1,7 +1,4 @@
-use retroflux_gb::model::{Model, ModelPreference};
-use retroflux_gb::ppu::DMG_SHADES;
-use retroflux_gb::state::StateError;
-use retroflux_gb::{DOTS_PER_FRAME, GameBoy};
+use retroflux_gb::{DMG_SHADES, DOTS_PER_FRAME, GameBoy, Model, ModelPreference, StateError};
 use retroflux_sdk::{Content, Step};
 use retroflux_test_host::TestHost;
 
@@ -184,9 +181,7 @@ fn native_frames(gb: &mut GameBoy, count: usize) -> Vec<Vec<u8>> {
     (0..count)
         .map(|_| {
             gb.run_cycles(DOTS_PER_FRAME as u32);
-            gb.bus()
-                .ppu
-                .frame()
+            gb.frame()
                 .iter()
                 .flatten()
                 .flat_map(|p| p.to_le_bytes())
@@ -257,7 +252,7 @@ fn save_states_are_rejected_without_touching_the_machine() {
     let mut other_cartridge = state.clone();
     other_cartridge[6] ^= 0xFF;
     let mut reserved_set = state.clone();
-    reserved_set[retroflux_gb::state::HEADER_BYTES - 1] = 1;
+    reserved_set[39] = 1; // Final reserved byte of the v4 header.
     let mut too_long = state.clone();
     too_long.push(0);
     let cases: Vec<(Vec<u8>, StateError)> = vec![
@@ -443,11 +438,7 @@ fn double_speed_runs_the_cpu_twice_per_base_clock_dot() {
         let mut gb = native(&speed_rom(switch), Model::Cgb);
         // The first frame absorbs the 8200-dot stall of the switch itself.
         gb.run_cycles(DOTS_PER_FRAME as u32);
-        assert_eq!(
-            gb.bus().peek_raw(0xFF4D) & 0x80 != 0,
-            switch,
-            "KEY1 speed bit"
-        );
+        assert_eq!(gb.peek_raw(0xFF4D) & 0x80 != 0, switch, "KEY1 speed bit");
         let before = gb.cpu().instructions;
         gb.run_cycles(DOTS_PER_FRAME as u32);
         gb.cpu().instructions - before

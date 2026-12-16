@@ -9,7 +9,8 @@ use retroflux_trace::sm83::{
     movie::{self, Movie},
 };
 
-use crate::{Buttons, Cpu, DOTS_PER_FRAME, GameBoy, ModelPreference};
+use crate::cpu::Cpu;
+use crate::{Buttons, DOTS_PER_FRAME, GameBoy, ModelPreference};
 
 const FRAME: u64 = DOTS_PER_FRAME as u64;
 const MAX_DOTS: u64 = 1200 * FRAME;

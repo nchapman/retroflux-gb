@@ -11,7 +11,7 @@
 
 use std::{collections::VecDeque, env, fs};
 
-use retroflux_gb::{GameBoy, model::Model, model::ModelPreference};
+use retroflux_gb::{GameBoy, Model, ModelPreference};
 
 const COLUMNS: usize = 13;
 
@@ -59,7 +59,7 @@ fn main() {
     let mut game_boy = GameBoy::new(&rom, model).expect("load cartridge");
 
     let mut recent = VecDeque::new();
-    while game_boy.bus().dots() < budget {
+    while game_boy.dots() < budget {
         game_boy.run_cycles(1);
         if let Some(target) = until {
             let line = describe(&game_boy);
@@ -73,7 +73,7 @@ fn main() {
                     break;
                 }
             }
-        } else if (game_boy.bus().dots() / 4).is_multiple_of(every) {
+        } else if (game_boy.dots() / 4).is_multiple_of(every) {
             println!("{}", describe(&game_boy));
         }
     }
@@ -82,7 +82,7 @@ fn main() {
     }
     for (address, count) in peeks {
         let bytes: Vec<String> = (0..count)
-            .map(|offset| format!("{:02x}", game_boy.bus().peek_raw(address + offset as u16)))
+            .map(|offset| format!("{:02x}", game_boy.peek_raw(address + offset as u16)))
             .collect();
         println!("{address:04x}: {}", bytes.join(" "));
     }
@@ -91,23 +91,22 @@ fn main() {
 
 fn describe(game_boy: &GameBoy) -> String {
     let cpu = game_boy.cpu();
-    let bus = game_boy.bus();
-    let opcode = bus.peek_raw(cpu.pc);
+    let opcode = game_boy.peek_raw(cpu.pc);
     format!(
         "{:>9} {:02x} pc={:04x} a={:02x} f={:02x} bc={:04x} de={:04x} hl={:04x} sp={:04x} ly={:3} mode={} if={:02x} ie={:02x}",
-        bus.dots(),
+        game_boy.dots(),
         opcode,
         cpu.pc,
         cpu.a,
         cpu.f,
-        cpu.bc(),
-        cpu.de(),
-        cpu.hl(),
+        cpu.bc,
+        cpu.de,
+        cpu.hl,
         cpu.sp,
-        bus.ppu.read(0xFF44),
-        bus.ppu.read(0xFF41) & 3,
-        bus.interrupts().flagged,
-        bus.interrupts().enabled,
+        game_boy.peek_raw(0xFF44),
+        game_boy.peek_raw(0xFF41) & 3,
+        game_boy.peek_raw(0xFF0F) & 0x1F,
+        game_boy.peek_raw(0xFFFF),
     )
     .chars()
     .take(200)

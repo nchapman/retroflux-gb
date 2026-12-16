@@ -221,10 +221,7 @@ fn movie_steps_follow_the_port_even_when_gambatte_would_duplicate_a_frame() {
             let Record::Instruction(i) = record else {
                 panic!()
             };
-            assert_eq!(
-                (step, i.ticks, i.pc),
-                (2, native.bus().dots(), native.cpu().pc)
-            );
+            assert_eq!((step, i.ticks, i.pc), (2, native.dots(), native.cpu().pc));
             Ok(())
         },
     )

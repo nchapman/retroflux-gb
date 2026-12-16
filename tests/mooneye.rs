@@ -6,7 +6,7 @@
 
 use std::{fs, process::Command};
 
-use retroflux_gb::{GameBoy, model::Model, model::ModelPreference};
+use retroflux_gb::{GameBoy, Model, ModelPreference};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
 

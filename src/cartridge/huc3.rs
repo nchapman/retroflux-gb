@@ -165,7 +165,8 @@ impl Huc3 {
     }
 
     /// The latched clock: minutes of the day and day number.
-    pub fn latched_time(&self) -> (u16, u16) {
+    #[cfg(test)]
+    pub(super) fn latched_time(&self) -> (u16, u16) {
         (self.read_12bit(LATCHED), self.read_12bit(LATCHED + 3))
     }
 

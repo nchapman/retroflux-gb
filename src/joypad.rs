@@ -16,6 +16,8 @@ pub const LEFT: u8 = 1 << 1;
 pub const UP: u8 = 1 << 2;
 pub const DOWN: u8 = 1 << 3;
 
+/// Two active-high masks. Bits 0 through 3 in each row follow the order
+/// listed on that field. Use [`Buttons::EMPTY`] to release every button.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Buttons {
     /// Action row: A, B, Select, Start.

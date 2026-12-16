@@ -15,6 +15,7 @@ run = "cargo llvm-cov --locked -p retroflux-gb --all-features --lib --tests"
 run = [
     "cargo fmt --all --check",
     "cargo clippy --locked --workspace --all-features --all-targets -- -D warnings",
+    "RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --all-features --no-deps",
     { task = "build" },
     { task = "test" },
     "cargo test --locked --features trace --lib trace::tests",

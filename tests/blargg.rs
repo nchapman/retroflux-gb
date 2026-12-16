@@ -10,7 +10,7 @@
 
 use std::{fs, process::Command};
 
-use retroflux_gb::{GameBoy, model::Model, model::ModelPreference};
+use retroflux_gb::{GameBoy, Model, ModelPreference};
 
 mod support;
 
@@ -188,7 +188,7 @@ fn reference_verdict(channel: Channel, stdout: &[u8], stderr: &str) -> Option<Ve
 /// Both screen-only ROMs print the verdict at y=128. Pin the exact text
 /// band, not diagnostic numbers above it. Unknown output is not a verdict.
 fn screen_verdict(frame: &[u16]) -> Option<Verdict> {
-    const WIDTH: usize = retroflux_gb::ppu::WIDTH;
+    const WIDTH: usize = retroflux_gb::WIDTH;
     let digest = support::digest(&frame[128 * WIDTH..136 * WIDTH]);
     match digest.as_str() {
         // "Passed" in halt_bug's DMG palette and interrupt_time's CGB palette.
@@ -223,7 +223,7 @@ fn run_native(rom: &[u8], model: Model, channel: Channel) -> Option<Verdict> {
     for _ in 0..frames(channel) {
         game_boy.run_cycles(FRAME_DOTS);
         let verdict = match channel {
-            Channel::CartridgeRam => cartridge_verdict(|address| game_boy.bus().peek(address)),
+            Channel::CartridgeRam => cartridge_verdict(|address| game_boy.peek(address)),
             Channel::SerialText => serial_verdict(&game_boy.serial_output()),
             Channel::Screen => continue,
         };
@@ -234,7 +234,7 @@ fn run_native(rom: &[u8], model: Model, channel: Channel) -> Option<Verdict> {
     if channel != Channel::Screen {
         return None;
     }
-    screen_verdict(game_boy.bus().ppu.frame().as_flattened())
+    screen_verdict(game_boy.frame().as_flattened())
 }
 
 fn gate(reference: bool) {

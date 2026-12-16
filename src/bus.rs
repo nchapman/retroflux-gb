@@ -25,26 +25,26 @@ const CLOCK_STEP: u32 = CYCLES_PER_M_CYCLE;
 
 #[derive(Clone, Debug)]
 pub struct Bus {
-    pub interrupts: Interrupts,
-    pub timer: Timer,
-    pub serial: Serial,
-    pub joypad: Joypad,
-    pub ppu: Ppu,
-    pub cartridge: Cartridge,
-    pub dma: OamDma,
-    pub hdma: Hdma,
-    pub model: Model,
+    interrupts: Interrupts,
+    timer: Timer,
+    pub(crate) serial: Serial,
+    joypad: Joypad,
+    pub(crate) ppu: Ppu,
+    pub(crate) cartridge: Cartridge,
+    dma: OamDma,
+    hdma: Hdma,
+    model: Model,
     /// CGB registers nothing is mapped to ($FF72-$FF77); plain RAM.
     cgb_unused: [u8; 6],
     /// Work RAM: bank 0 at $C000, a switchable bank at $D000 (always 1 on DMG).
-    pub wram: Box<[u8; WRAM_BANK_SIZE * WRAM_BANKS]>,
+    wram: Box<[u8; WRAM_BANK_SIZE * WRAM_BANKS]>,
     wram_bank: usize,
-    pub hram: [u8; 0x7F],
+    hram: [u8; 0x7F],
     /// CGB double speed.
-    pub double_speed: bool,
+    double_speed: bool,
     /// KEY1 bit 0: a speed switch is armed for the next STOP.
-    pub speed_switch_armed: bool,
-    pub apu: Apu,
+    speed_switch_armed: bool,
+    pub(crate) apu: Apu,
     #[cfg(feature = "trace")]
     pub(crate) probe: Option<crate::trace::Probe>,
     /// Base-clock dots since power-on; four per M-cycle, two at double speed.
@@ -101,12 +101,12 @@ impl Bus {
 
     /// Base-clock dots in one M-cycle right now: four at normal speed, two
     /// at double speed, where the CPU runs twice per dot.
-    pub fn cycles_per_m_cycle(&self) -> u32 {
+    fn cycles_per_m_cycle(&self) -> u32 {
         CYCLES_PER_M_CYCLE / self.speed()
     }
 
     /// CPU cycles per base-clock dot: 1, or 2 in double speed.
-    pub fn speed(&self) -> u32 {
+    fn speed(&self) -> u32 {
         if self.double_speed { 2 } else { 1 }
     }
 
@@ -117,7 +117,7 @@ impl Bus {
         self.pass_dots(self.cycles_per_m_cycle());
     }
 
-    /// Advance the machine clock by a multiple of four base-clock dots. The
+    /// Advance the machine clock by a whole number of M-cycles in dots. The
     /// LCD, HDMA, audio and the cartridge clocks run on the base clock; the
     /// CPU-side units — timer, serial, OAM DMA — see every dot as CPU time,
     /// which is what makes them twice as fast at double speed. The step is
@@ -139,12 +139,11 @@ impl Bus {
                 probe.ticks += CLOCK_STEP as u64;
             }
             self.dots += step as u64;
-            let mut interrupts = core::mem::take(&mut self.interrupts);
             for _ in 0..step {
-                self.ppu.tick(&mut interrupts);
+                self.ppu.tick(&mut self.interrupts);
             }
-            self.timer.tick(CLOCK_STEP, &mut interrupts);
-            self.serial.tick(CLOCK_STEP, &mut interrupts);
+            self.timer.tick(CLOCK_STEP, &mut self.interrupts);
+            self.serial.tick(CLOCK_STEP, &mut self.interrupts);
             if let Some(rtc) = self.cartridge.rtc_mut() {
                 rtc.tick(step);
             }
@@ -154,7 +153,6 @@ impl Bus {
             if let Some((source, index)) = self.dma.step() {
                 self.ppu.oam[index] = self.peek_raw(source);
             }
-            self.interrupts = interrupts;
             if self.ppu.take_hdma_request() {
                 let mut hdma = core::mem::take(&mut self.hdma);
                 hdma.hblank(self);
@@ -335,9 +333,7 @@ impl Bus {
             0xFF46 => self.dma.start(value),
             0xFF40 => {
                 let was_enabled = self.ppu.lcd_enabled();
-                let mut interrupts = core::mem::take(&mut self.interrupts);
-                self.ppu.write(address, value, &mut interrupts);
-                self.interrupts = interrupts;
+                self.ppu.write(address, value, &mut self.interrupts);
                 if was_enabled && !self.ppu.lcd_enabled() {
                     let mut hdma = core::mem::take(&mut self.hdma);
                     hdma.lcd_disabled(self);
@@ -345,15 +341,11 @@ impl Bus {
                 }
             }
             0xFF41..=0xFF4B => {
-                let mut interrupts = core::mem::take(&mut self.interrupts);
-                self.ppu.write(address, value, &mut interrupts);
-                self.interrupts = interrupts;
+                self.ppu.write(address, value, &mut self.interrupts);
             }
             0xFF4D if self.model.is_cgb() => self.speed_switch_armed = value & 1 != 0,
             0xFF4F if self.model.is_cgb() => {
-                let mut interrupts = core::mem::take(&mut self.interrupts);
-                self.ppu.write(address, value, &mut interrupts);
-                self.interrupts = interrupts;
+                self.ppu.write(address, value, &mut self.interrupts);
             }
             0xFF50 => {}
             0xFF51 if self.model.is_cgb() => self.hdma.write_source_high(value),
@@ -366,9 +358,7 @@ impl Bus {
                 self.hdma = hdma;
             }
             0xFF68..=0xFF6B if self.model.is_cgb() => {
-                let mut interrupts = core::mem::take(&mut self.interrupts);
-                self.ppu.write(address, value, &mut interrupts);
-                self.interrupts = interrupts;
+                self.ppu.write(address, value, &mut self.interrupts);
             }
             0xFF70 if self.model.is_cgb() => self.wram_bank = (value & 7).max(1) as usize,
             0xFF72..=0xFF77 if self.model.is_cgb() => {
@@ -380,9 +370,7 @@ impl Bus {
 
     /// Set the joypad state, requesting the interrupt on a press.
     pub fn set_buttons(&mut self, buttons: crate::joypad::Buttons) {
-        let mut interrupts = core::mem::take(&mut self.interrupts);
-        self.joypad.set_buttons(buttons, &mut interrupts);
-        self.interrupts = interrupts;
+        self.joypad.set_buttons(buttons, &mut self.interrupts);
     }
 
     /// Reset to the post-boot state, keeping cartridge RAM, work RAM and

@@ -1,0 +1,206 @@
+//! Retroflux adapter: metadata, input, host persistence and presentation.
+
+use crate::{
+    Buttons, DOTS_PER_FRAME, DOTS_PER_SECOND, GameBoy, HEIGHT, ModelPreference, SAMPLE_RATE, WIDTH,
+    cartridge, joypad,
+};
+use retroflux_sdk::{
+    AvInfo, Button, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
+    InputDescriptor, Pixels, Step, StereoSample,
+};
+
+pub const MODEL_OPTION: &str = "retroflux_gb_model";
+const MODEL_OPTION_DEFAULT: &str = ModelPreference::AUTO_KEY;
+const MODEL_INFO: &str = "Auto follows the cartridge header; DMG and CGB force a console model.";
+
+impl GameBoy {
+    /// Copy battery RAM and clock between the cartridge and the host's cells.
+    fn pull_persistence(&mut self, frame: &FrameContext<'_>) {
+        for (cell, byte) in frame
+            .save_ram()
+            .iter()
+            .zip(self.bus.cartridge.ram.iter_mut())
+        {
+            *byte = cell.get();
+        }
+        let clock: Vec<u8> = frame.rtc().iter().map(|cell| cell.get()).collect();
+        self.bus.cartridge.restore_clock(&clock);
+    }
+
+    fn push_persistence(&self, frame: &FrameContext<'_>) {
+        for (cell, byte) in frame.save_ram().iter().zip(self.bus.cartridge.ram.iter()) {
+            cell.set(*byte);
+        }
+        if let Some(clock) = self.bus.cartridge.clock_bytes() {
+            for (cell, byte) in frame.rtc().iter().zip(clock) {
+                cell.set(byte);
+            }
+        }
+    }
+}
+
+impl Emulator for GameBoy {
+    const INFO: CoreInfo = CoreInfo {
+        name: "Retroflux GB",
+        version: env!("CARGO_PKG_VERSION"),
+        extensions: &["gb", "gbc"],
+        supports_no_content: false,
+    };
+
+    const OPTIONS: &'static [retroflux_sdk::CoreOption] = &[retroflux_sdk::CoreOption {
+        key: MODEL_OPTION,
+        description: "Console model",
+        default: MODEL_OPTION_DEFAULT,
+        values: ModelPreference::CHOICES,
+    }];
+
+    const OPTION_METADATA: &'static [retroflux_sdk::OptionMetadata] =
+        &[retroflux_sdk::OptionMetadata {
+            key: MODEL_OPTION,
+            info: MODEL_INFO,
+            category: "",
+            labels: &[],
+        }];
+
+    const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[
+        InputDescriptor {
+            port: 0,
+            control: Button::B.control(),
+            description: "B",
+        },
+        InputDescriptor {
+            port: 0,
+            control: Button::A.control(),
+            description: "A",
+        },
+        InputDescriptor {
+            port: 0,
+            control: Button::Select.control(),
+            description: "Select",
+        },
+        InputDescriptor {
+            port: 0,
+            control: Button::Start.control(),
+            description: "Start",
+        },
+        InputDescriptor {
+            port: 0,
+            control: Button::Up.control(),
+            description: "Up",
+        },
+        InputDescriptor {
+            port: 0,
+            control: Button::Down.control(),
+            description: "Down",
+        },
+        InputDescriptor {
+            port: 0,
+            control: Button::Left.control(),
+            description: "Left",
+        },
+        InputDescriptor {
+            port: 0,
+            control: Button::Right.control(),
+            description: "Right",
+        },
+    ];
+
+    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+        let Content::Bytes(bytes) = content else {
+            return Err("expected a Game Boy cartridge image".into());
+        };
+        Self::new(bytes, ModelPreference::Auto).map_err(|error| error.into())
+    }
+
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            geometry: Geometry {
+                width: WIDTH as u32,
+                height: HEIGHT as u32,
+                aspect_ratio: Some(WIDTH as f32 / HEIGHT as f32),
+            },
+            frames_per_second: DOTS_PER_SECOND as f64 / DOTS_PER_FRAME as f64,
+            sample_rate_hz: SAMPLE_RATE as f64,
+        }
+    }
+
+    fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
+        self.pull_persistence(frame);
+        let pad = frame.joypad(0);
+        self.set_buttons(Buttons {
+            actions: button(pad, Button::A, joypad::A)
+                | button(pad, Button::B, joypad::B)
+                | button(pad, Button::Select, joypad::SELECT)
+                | button(pad, Button::Start, joypad::START),
+            directions: button(pad, Button::Right, joypad::RIGHT)
+                | button(pad, Button::Left, joypad::LEFT)
+                | button(pad, Button::Up, joypad::UP)
+                | button(pad, Button::Down, joypad::DOWN),
+        });
+
+        self.advance_frame();
+        frame.present(Pixels::Rgb565(self.frame()));
+        self.write_audio(frame)?;
+        self.push_persistence(frame);
+        Ok(Step::Continue)
+    }
+
+    fn state_bytes(&self) -> usize {
+        Self::SAVE_STATE_BYTES
+    }
+
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        self.save_state(bytes).map_err(Into::into)
+    }
+
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        self.restore_state(bytes).map_err(Into::into)
+    }
+
+    fn reset(&mut self) {
+        self.reset_machine();
+    }
+
+    fn save_ram_bytes(&self) -> usize {
+        self.bus.cartridge.ram.len()
+    }
+
+    fn rtc_bytes(&self) -> usize {
+        self.bus
+            .cartridge
+            .clock_bytes()
+            .map_or(0, |clock| clock.len())
+    }
+
+    fn init_save_ram(&self, bytes: &mut [u8]) {
+        bytes.fill(cartridge::POWER_ON_RAM);
+    }
+
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
+        if key != MODEL_OPTION {
+            return Err(format!("unknown option {key}").into());
+        }
+        let preference = ModelPreference::parse(value)
+            .ok_or_else(|| format!("{value:?} is not a {key} choice"))?;
+        self.select_model(preference);
+        Ok(())
+    }
+}
+
+fn button(pad: retroflux_sdk::Joypad, button: Button, bit: u8) -> u8 {
+    if pad.pressed(button) { bit } else { 0 }
+}
+
+impl GameBoy {
+    fn write_audio(&mut self, frame: &mut FrameContext<'_>) -> Result<(), CoreError> {
+        let samples = self.frame_audio();
+        let stereo: Vec<StereoSample> = samples
+            .iter()
+            .map(|[left, right]| StereoSample {
+                left: *left,
+                right: *right,
+            })
+            .collect();
+        frame.write_audio(&stereo)
+    }
+}

@@ -17,7 +17,6 @@ pub const HEIGHT: usize = 144;
 pub const DOTS_PER_LINE: u16 = 456;
 pub const VISIBLE_LINES: u8 = 144;
 pub const LINE_COUNT: u8 = 154;
-const DOTS_PER_FRAME: u32 = DOTS_PER_LINE as u32 * LINE_COUNT as u32;
 
 /// Dots of OAM scan at the start of every visible line: the CPU reads mode 2
 /// through dot 80 and mode 3 from dot 81. OAM is inaccessible meanwhile.
@@ -257,11 +256,6 @@ impl Ppu {
         }
     }
 
-    /// Dots in one LCD frame; the machine runs exactly this many per video frame.
-    pub fn dots_per_frame() -> u32 {
-        DOTS_PER_FRAME
-    }
-
     pub fn frame(&self) -> &[[u16; WIDTH]; HEIGHT] {
         &self.frame
     }
@@ -285,11 +279,6 @@ impl Ppu {
     pub fn dma_write_vram(&mut self, address: u16, value: u8) {
         let index = (self.vram_bank as usize * 0x2000) | (address as usize & 0x1FFF);
         self.vram[index] = value;
-    }
-
-    /// Current VRAM bank, so a DMA destination can be resolved the same way.
-    pub fn vram_bank(&self) -> u8 {
-        self.vram_bank
     }
 
     /// True if the LCD is enabled; HDMA only runs HBlank transfers under it.

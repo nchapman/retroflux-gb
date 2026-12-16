@@ -8,7 +8,6 @@ mod mbc2;
 mod mbc3;
 mod mbc5;
 
-use crate::model::Model;
 use crate::state::{Reader, StateError, StateValue, Writer};
 use std::fmt;
 use std::sync::Arc;
@@ -307,13 +306,7 @@ impl Cartridge {
         }
     }
 
-    pub fn model(&self) -> Model {
-        match self.header.cgb_flag {
-            0x80 | 0xC0 => Model::Cgb,
-            _ => Model::Dmg,
-        }
-    }
-
+    #[cfg(test)]
     pub fn rtc(&self) -> Option<&Rtc> {
         match &self.mapper {
             Mapper::Mbc3(mbc) => mbc.rtc.as_ref(),
@@ -321,8 +314,7 @@ impl Cartridge {
         }
     }
 
-    /// True for MBC3 cartridge types that carry a clock.
-    /// The HuC3 chip, with its clock, if the cartridge has one.
+    #[cfg(test)]
     pub fn huc3(&self) -> Option<&huc3::Huc3> {
         match &self.mapper {
             Mapper::HuC3(huc3) => Some(huc3),
@@ -335,10 +327,6 @@ impl Cartridge {
             Mapper::HuC3(huc3) => Some(huc3),
             _ => None,
         }
-    }
-
-    pub fn has_rtc(&self) -> bool {
-        self.rtc().is_some()
     }
 
     pub fn rtc_mut(&mut self) -> Option<&mut Rtc> {
@@ -364,7 +352,7 @@ impl Cartridge {
         match &mut self.mapper {
             Mapper::Mbc3(mbc) => {
                 if let Some(rtc) = &mut mbc.rtc {
-                    rtc.from_bytes(bytes);
+                    rtc.restore(bytes);
                 }
             }
             Mapper::HuC3(huc3) => huc3.restore(bytes),

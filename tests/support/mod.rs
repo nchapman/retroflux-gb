@@ -1,6 +1,6 @@
 //! Pixel observations from the separate pinned RGB565 build of libgambatte.
 
-use retroflux_gb::ppu::{HEIGHT, WIDTH};
+use retroflux_gb::{HEIGHT, WIDTH};
 
 pub fn reference_frame(stderr: &str) -> Vec<u16> {
     let line = stderr

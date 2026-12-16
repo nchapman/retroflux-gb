@@ -66,8 +66,11 @@ A passing `verify` is not a passing `compare`.
 
 ### Regression gates
 
-1. `mise run check`: format, Clippy including optional tracing, build, ordinary
-   tests and synthetic trace tests. No external cartridges or C++ build.
+1. `mise run check`: format, Clippy and Rustdoc including optional tracing,
+   build, ordinary tests and synthetic trace tests. No external cartridges or
+   C++ build. For native coverage, install `cargo-llvm-cov` and the toolchain's
+   `llvm-tools-preview` component, then run `mise run coverage`. This includes
+   inline tests and the trace feature, not the export or ignored ROM workloads.
 2. Run Mooneye and Blargg against the pinned C++ test build and native core.
    Require all recorded reference passes, guard the additional native Mooneye
    passes and reject missing verdicts.
@@ -76,7 +79,8 @@ A passing `verify` is not a passing `compare`.
    steps each, checking drawn content and continued execution. Supply local
    ZIPs under `$RETROFLUX_GB_ROMS` (default `~/Desktop`).
 5. Check SDK persistence and native/export agreement, including frames, audio,
-   state and cross-restore (`tests/headless.rs`, `libretro/tests/parity.rs`).
+   all eight buttons as read by the guest, state and cross-restore
+   (`tests/headless.rs`, `libretro/tests/parity.rs`).
    Run the sample through the release cdylib and Retroflux CLI on macOS.
 
 ### ROM measurements
@@ -124,9 +128,11 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
   DAC's 1/15 offset at digital zero is DC, which the console's coupled output
   removes, so it is not sampled; the high-pass itself is not modelled.
   Post-boot, channel 1 is still enabled at volume 0, as in `initstate.cpp`.
-- **Save states.** A fixed-size, versioned image tagged with the cartridge
-  identity and model; battery RAM is excluded because the SDK owns it as a
-  separate channel. A rejected image never touches the machine.
+- **Save states.** Version 4 includes pending stereo samples and identifies
+  the cartridge by the BLAKE3 digest of the entire ROM. The fixed-size image
+  must match the console model; older snapshots are incompatible. Battery RAM
+  is excluded because the SDK owns it as a separate channel. A rejected
+  image never touches the machine.
   This is deliberate: unlike Gambatte, loading a snapshot must not roll back
   newer battery saves. Test with fresh, isolated storage.
 

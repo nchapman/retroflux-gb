@@ -28,7 +28,8 @@ impl Rtc {
     }
 
     /// Live seconds register, for tests.
-    pub fn current_seconds(&self) -> u8 {
+    #[cfg(test)]
+    pub(super) fn current_seconds(&self) -> u8 {
         self.live[SECONDS]
     }
 
@@ -112,7 +113,7 @@ impl Rtc {
         bytes
     }
 
-    pub fn from_bytes(&mut self, bytes: &[u8]) {
+    pub fn restore(&mut self, bytes: &[u8]) {
         if bytes.len() != 16 {
             return;
         }

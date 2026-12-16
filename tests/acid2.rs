@@ -8,7 +8,7 @@
 
 use std::{fs, process::Command};
 
-use retroflux_gb::{GameBoy, model::Model, model::ModelPreference};
+use retroflux_gb::{GameBoy, Model, ModelPreference};
 
 mod support;
 
@@ -49,14 +49,7 @@ fn native_frame(rom: &[u8], model: Model) -> Vec<u16> {
     for _ in 0..FRAMES {
         game_boy.run_cycles(FRAME_DOTS);
     }
-    game_boy
-        .bus()
-        .ppu
-        .frame()
-        .iter()
-        .flatten()
-        .copied()
-        .collect()
+    game_boy.frame().iter().flatten().copied().collect()
 }
 
 fn reference_frame(rom: &str, model: Model) -> Vec<u16> {

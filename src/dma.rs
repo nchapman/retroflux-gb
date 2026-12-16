@@ -71,10 +71,6 @@ impl OamDma {
         }
     }
 
-    pub fn is_running(&self) -> bool {
-        self.running
-    }
-
     /// OAM index of the byte copied in the current M-cycle, if any.
     pub fn current_index(&self) -> Option<usize> {
         self.running.then(|| usize::from(self.index) - 1)
@@ -103,7 +99,8 @@ impl OamDma {
         Some((source, index))
     }
 
-    pub fn cancel(&mut self) {
+    #[cfg(test)]
+    fn cancel(&mut self) {
         self.running = false;
         self.start_delay = 0;
     }
@@ -218,7 +215,7 @@ mod tests {
         dma.start(0xC0);
         dma.step();
         dma.step();
-        assert!(dma.is_running());
+        assert!(dma.is_blocking());
         assert!(
             dma.conflicts_with(0xFDFF),
             "WRAM-sourced copy contends WRAM"

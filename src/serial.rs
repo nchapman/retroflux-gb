@@ -83,7 +83,8 @@ impl Serial {
     }
 
     /// Whether a transfer is in progress (SC bit 7).
-    pub fn is_transferring(&self) -> bool {
+    #[cfg(test)]
+    fn is_transferring(&self) -> bool {
         self.remaining_edges != 0
     }
 
@@ -116,10 +117,6 @@ impl Serial {
     /// Bytes transmitted so far, oldest first.
     pub fn transmitted(&self) -> impl Iterator<Item = u8> + '_ {
         self.transmitted.iter().copied()
-    }
-
-    pub fn reset_for_state_load(&mut self) {
-        self.remaining_edges = 0;
     }
 }
 
