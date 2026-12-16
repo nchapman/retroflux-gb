@@ -35,6 +35,8 @@ pub struct Cpu {
     /// Set by EI: the interrupt check after the next instruction is skipped.
     pub ei_defer: bool,
     pub halted: bool,
+    /// Instructions retired since reset; a liveness signal for hosts.
+    pub instructions: u64,
     /// HALT executed with IME clear and an interrupt pending: the next
     /// opcode byte is fetched twice.
     pub halt_bug: bool,
@@ -56,6 +58,7 @@ impl Default for Cpu {
             ime: false,
             ei_defer: false,
             halted: false,
+            instructions: 0,
             halt_bug: false,
         }
     }
@@ -214,6 +217,7 @@ impl Cpu {
 
     /// Execute one instruction. The caller handles HALT and interrupts.
     pub fn step(&mut self, bus: &mut Bus) {
+        self.instructions += 1;
         let opcode = self.fetch(bus);
         if self.halt_bug {
             // The byte after HALT was read without incrementing pc; read it again.
@@ -297,6 +301,16 @@ mod tests {
             (cpu.a, cpu.f, cpu.bc(), cpu.de(), cpu.hl(), cpu.sp, cpu.pc),
             (0x11, 0x80, 0x0000, 0xFF56, 0x000D, 0xFFFE, 0x0100)
         );
+    }
+
+    #[test]
+    fn bit_tests_the_named_bit_and_sets_only_zero_and_half_carry() {
+        let (cpu, _) = run(&[0x3E, 0xC0, 0xCB, 0x7F, 0x00], 3);
+        assert_eq!(cpu.f, 0x20, "BIT 7,A with bit set: Z clear, N clear, H set");
+        let (cpu, _) = run(&[0x3E, 0x7F, 0xCB, 0x7F, 0x00], 3);
+        assert_eq!(cpu.f, 0xA0, "BIT 7,A with bit clear: Z set");
+        let (cpu, _) = run(&[0x3E, 0xC0, 0xCB, 0x47, 0x00], 3);
+        assert_eq!(cpu.f, 0xA0, "BIT 0,A with bit clear: Z set");
     }
 
     #[test]

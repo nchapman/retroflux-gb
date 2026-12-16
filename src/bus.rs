@@ -4,6 +4,7 @@
 
 use crate::cartridge::Cartridge;
 use crate::dma::OamDma;
+use crate::hdma::Hdma;
 use crate::interrupt::{Interrupts, VBLANK};
 use crate::joypad::Joypad;
 use crate::model::Model;
@@ -15,6 +16,10 @@ use crate::timer::Timer;
 pub const CYCLES_PER_M_CYCLE: u32 = 4;
 const WRAM_BANK_SIZE: usize = 0x1000;
 const WRAM_BANKS: usize = 8;
+/// Base-clock T-cycles the CPU is held after a CGB speed switch.
+const SPEED_SWITCH_DOTS: u32 = 8200;
+/// T-cycles the machine clock advances in one step, at any CPU speed.
+const CLOCK_STEP: u32 = CYCLES_PER_M_CYCLE;
 
 #[derive(Clone, Debug)]
 pub struct Bus {
@@ -25,7 +30,10 @@ pub struct Bus {
     pub ppu: Ppu,
     pub cartridge: Cartridge,
     pub dma: OamDma,
+    pub hdma: Hdma,
     pub model: Model,
+    /// CGB registers nothing is mapped to ($FF72-$FF77); plain RAM.
+    cgb_unused: [u8; 6],
     /// Work RAM: bank 0 at $C000, a switchable bank at $D000 (always 1 on DMG).
     pub wram: Box<[u8; WRAM_BANK_SIZE * WRAM_BANKS]>,
     wram_bank: usize,
@@ -73,7 +81,9 @@ impl Bus {
             ppu: Ppu::new(model),
             cartridge,
             dma: OamDma::default(),
+            hdma: Hdma::default(),
             model,
+            cgb_unused: [0; 6],
             wram: Box::new([0; WRAM_BANK_SIZE * WRAM_BANKS]),
             wram_bank: 1,
             hram: [0; 0x7F],
@@ -87,7 +97,9 @@ impl Bus {
     }
 
     /// The IO state a console has when its boot ROM hands over to the
-    /// cartridge. The CGB boot ROM's values are not modelled yet.
+    /// cartridge. The CGB boot ROM's palette RAM and VRAM contents are not
+    /// modelled; its registers match the DMG's except for the audio ones,
+    /// which games program before use.
     fn enter_post_boot_state(&mut self) {
         let enabled = self.interrupts.enabled;
         self.interrupts = Interrupts {
@@ -118,23 +130,49 @@ impl Bus {
 
     // ----- Clock --------------------------------------------------------------
 
-    /// Pass one M-cycle: every component sees the same four dots.
+    /// Pass one M-cycle: four dots, eight at double speed.
     pub fn idle(&mut self) {
-        let cycles = self.cycles_per_m_cycle();
-        self.dots += cycles as u64;
-        let mut interrupts = core::mem::take(&mut self.interrupts);
-        for _ in 0..CYCLES_PER_M_CYCLE {
-            self.ppu.tick(&mut interrupts);
+        self.pass_dots(self.cycles_per_m_cycle());
+    }
+
+    /// Advance the machine clock by a multiple of four dots. The LCD, HDMA
+    /// and (eventually) audio run on the base clock; the CPU-side units —
+    /// timer, serial, OAM DMA — see every dot as CPU time, which is what
+    /// makes them twice as fast at double speed.
+    pub fn pass_dots(&mut self, dots: u32) {
+        for _ in 0..dots / CLOCK_STEP {
+            self.dots += CLOCK_STEP as u64;
+            let mut interrupts = core::mem::take(&mut self.interrupts);
+            for _ in 0..CLOCK_STEP {
+                self.ppu.tick(&mut interrupts);
+            }
+            self.timer.tick(CLOCK_STEP, &mut interrupts);
+            self.serial.tick(CLOCK_STEP, &mut interrupts);
+            if let Some(rtc) = self.cartridge.rtc_mut() {
+                rtc.tick(CLOCK_STEP);
+            }
+            if let Some(huc3) = self.cartridge.huc3_mut() {
+                huc3.tick(CLOCK_STEP);
+            }
+            if let Some((source, index)) = self.dma.step() {
+                self.ppu.oam[index] = self.peek_raw(source);
+            }
+            self.interrupts = interrupts;
+            if self.ppu.take_hdma_request() {
+                let mut hdma = core::mem::take(&mut self.hdma);
+                hdma.hblank(self);
+                self.hdma = hdma;
+            }
         }
-        self.timer.tick(cycles, &mut interrupts);
-        self.serial.tick(cycles, &mut interrupts);
-        if let Some(rtc) = self.cartridge.rtc_mut() {
-            rtc.tick(cycles);
+    }
+
+    /// Read for a DMA engine: VRAM and anything above work RAM read as $FF.
+    pub fn dma_read(&self, address: u16) -> u8 {
+        if address & 0xE000 == 0x8000 || address > 0xFDFF {
+            0xFF
+        } else {
+            self.peek_raw(address)
         }
-        if let Some((source, index)) = self.dma.step() {
-            self.ppu.oam[index] = self.peek_raw(source);
-        }
-        self.interrupts = interrupts;
     }
 
     pub fn interrupts(&self) -> &Interrupts {
@@ -150,11 +188,8 @@ impl Bus {
         if self.model.is_cgb() && self.speed_switch_armed {
             self.double_speed = !self.double_speed;
             self.speed_switch_armed = false;
-            // The switch stalls the CPU for about 20 µs; model it as idle.
-            let stall = 0x20000u32 / CYCLES_PER_M_CYCLE;
-            for _ in 0..stall {
-                self.idle();
-            }
+            // The CPU is held for 2050 M-cycles while the clock settles.
+            self.pass_dots(SPEED_SWITCH_DOTS);
         }
     }
 
@@ -269,7 +304,12 @@ impl Bus {
                 0x7E | ((self.double_speed as u8) << 7) | self.speed_switch_armed as u8
             }
             0xFF4F if self.model.is_cgb() => self.ppu.read(address),
+            // HDMA1-4 are write-only.
+            0xFF51..=0xFF54 => 0xFF,
+            0xFF55 if self.model.is_cgb() => self.hdma.read_status(),
+            0xFF68..=0xFF6B if self.model.is_cgb() => self.ppu.read(address),
             0xFF70 if self.model.is_cgb() => self.wram_bank as u8 | 0xF8,
+            0xFF72..=0xFF77 if self.model.is_cgb() => self.cgb_unused[address as usize - 0x72],
             _ => 0xFF,
         }
     }
@@ -286,7 +326,18 @@ impl Bus {
             0xFF0F => self.interrupts.flagged = value & 0x1F,
             0xFF10..=0xFF3F => self.apu_registers[(address - 0xFF10) as usize] = value,
             0xFF46 => self.dma.start(value),
-            0xFF40..=0xFF4B => {
+            0xFF40 => {
+                let was_enabled = self.ppu.lcd_enabled();
+                let mut interrupts = core::mem::take(&mut self.interrupts);
+                self.ppu.write(address, value, &mut interrupts);
+                self.interrupts = interrupts;
+                if was_enabled && !self.ppu.lcd_enabled() {
+                    let mut hdma = core::mem::take(&mut self.hdma);
+                    hdma.lcd_disabled(self);
+                    self.hdma = hdma;
+                }
+            }
+            0xFF41..=0xFF4B => {
                 let mut interrupts = core::mem::take(&mut self.interrupts);
                 self.ppu.write(address, value, &mut interrupts);
                 self.interrupts = interrupts;
@@ -298,7 +349,24 @@ impl Bus {
                 self.interrupts = interrupts;
             }
             0xFF50 => {}
+            0xFF51 if self.model.is_cgb() => self.hdma.write_source_high(value),
+            0xFF52 if self.model.is_cgb() => self.hdma.write_source_low(value),
+            0xFF53 if self.model.is_cgb() => self.hdma.write_destination_high(value),
+            0xFF54 if self.model.is_cgb() => self.hdma.write_destination_low(value),
+            0xFF55 if self.model.is_cgb() => {
+                let mut hdma = core::mem::take(&mut self.hdma);
+                hdma.write_control(self, value);
+                self.hdma = hdma;
+            }
+            0xFF68..=0xFF6B if self.model.is_cgb() => {
+                let mut interrupts = core::mem::take(&mut self.interrupts);
+                self.ppu.write(address, value, &mut interrupts);
+                self.interrupts = interrupts;
+            }
             0xFF70 if self.model.is_cgb() => self.wram_bank = (value & 7).max(1) as usize,
+            0xFF72..=0xFF77 if self.model.is_cgb() => {
+                self.cgb_unused[address as usize - 0x72] = value;
+            }
             _ => {}
         }
     }
@@ -318,6 +386,7 @@ impl Bus {
         self.ppu.reset();
         self.cartridge.reset_mapper();
         self.dma = OamDma::default();
+        self.hdma = Hdma::default();
         self.wram_bank = 1;
         self.hram = [0; 0x7F];
         self.double_speed = false;

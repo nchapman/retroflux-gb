@@ -61,6 +61,71 @@ const fn rgb565(red: u8, green: u8, blue: u8) -> u16 {
     ((red as u16) >> 3 << 11) | ((green as u16) >> 2 << 5) | ((blue as u16) >> 3)
 }
 
+/// Entries in each of the two CGB palette RAMs: eight palettes of four.
+const PALETTE_ENTRIES: usize = 64;
+/// CGB white, as palette RAM stores it (five bits per channel).
+const CGB_WHITE: u16 = 0x7FFF;
+
+/// One of the CGB palette RAMs, addressed through an index register with an
+/// optional auto-increment. Each entry is a 15-bit colour written a byte at
+/// a time: low byte at even indices, high byte at odd ones.
+#[derive(Clone, Debug)]
+struct PaletteRam {
+    colors: [u16; PALETTE_ENTRIES],
+    /// Index register ($FF68 / $FF6A): bit 7 auto-increments, bits 5-0 select.
+    index: u8,
+}
+
+impl PaletteRam {
+    fn filled(color: u16) -> Self {
+        Self {
+            colors: [color; PALETTE_ENTRIES],
+            index: 0,
+        }
+    }
+
+    fn read_index(&self) -> u8 {
+        self.index | 0x40
+    }
+
+    fn write_index(&mut self, value: u8) {
+        self.index = value | 0x40;
+    }
+
+    fn read_data(&self) -> u8 {
+        let index = self.index as usize & 0x3F;
+        if index & 1 == 0 {
+            self.colors[index] as u8
+        } else {
+            (self.colors[index - 1] >> 8) as u8 & 0x7F
+        }
+    }
+
+    fn write_data(&mut self, value: u8) {
+        let index = self.index as usize & 0x3F;
+        if index & 1 == 0 {
+            self.colors[index] = (self.colors[index] & 0x7F00) | value as u16;
+        } else {
+            self.colors[index - 1] = (self.colors[index - 1] & 0x00FF) | (value as u16 & 0x7F) << 8;
+        }
+        if self.index & 0x80 != 0 {
+            self.index = (self.index & 0xC0) | ((self.index + 1) & 0x3F);
+        }
+    }
+
+    fn color(&self, palette: u8, shade: u8) -> u16 {
+        self.colors[(palette as usize & 7) * 4 + (shade as usize & 3)]
+    }
+}
+
+/// Expand a palette RAM colour to RGB565: the green channel gains a bit.
+pub const fn cgb_to_rgb565(color: u16) -> u16 {
+    let red = color & 0x1F;
+    let green = color >> 5 & 0x1F;
+    let blue = color >> 10 & 0x1F;
+    red << 11 | (green << 1 | green >> 4) << 5 | blue
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Hblank,
@@ -86,6 +151,11 @@ pub struct Ppu {
     pub oam: [u8; 0xA0],
     pub frame: Box<[[u16; WIDTH]; HEIGHT]>,
     model: Model,
+    /// Background and object palette RAM of the CGB; unused on DMG.
+    bg_palette: PaletteRam,
+    obj_palette: PaletteRam,
+    /// Set when a visible line enters HBlank, for the bus to run HDMA.
+    hdma_request: bool,
     lcdc: u8,
     stat: u8,
     scy: u8,
@@ -136,11 +206,20 @@ pub struct Ppu {
 
 impl Ppu {
     pub fn new(model: Model) -> Self {
+        let mut bg_palette = PaletteRam::filled(CGB_WHITE);
+        // The CGB boot ROM programs background palette 0 to a grey ramp so
+        // the logo it drew stays visible; games that care set their own.
+        for (shade, color) in [0x7FFF, 0x56B5, 0x2D6B, 0x0000].into_iter().enumerate() {
+            bg_palette.colors[shade] = color;
+        }
         Self {
             vram: Box::new([0; 0x4000]),
             oam: [0; 0xA0],
-            frame: Box::new([[DMG_SHADES[0]; WIDTH]; HEIGHT]),
+            frame: Box::new([[Self::blank_color(model); WIDTH]; HEIGHT]),
             model,
+            bg_palette,
+            obj_palette: PaletteRam::filled(CGB_WHITE),
+            hdma_request: false,
             // Post-boot register values; STAT keeps only its writable bits.
             lcdc: 0x91,
             stat: 0x85 & 0x78,
@@ -187,6 +266,37 @@ impl Ppu {
         &self.frame
     }
 
+    /// The colour of a pixel nothing is drawn over: the lightest DMG shade,
+    /// white in CGB mode.
+    fn blank_color(model: Model) -> u16 {
+        if model.is_cgb() {
+            cgb_to_rgb565(CGB_WHITE)
+        } else {
+            DMG_SHADES[0]
+        }
+    }
+
+    /// Take the HBlank signal if a visible line has just entered mode 0.
+    pub fn take_hdma_request(&mut self) -> bool {
+        core::mem::take(&mut self.hdma_request)
+    }
+
+    /// Write VRAM for a DMA engine, which is not blocked by drawing.
+    pub fn dma_write_vram(&mut self, address: u16, value: u8) {
+        let index = (self.vram_bank as usize * 0x2000) | (address as usize & 0x1FFF);
+        self.vram[index] = value;
+    }
+
+    /// Current VRAM bank, so a DMA destination can be resolved the same way.
+    pub fn vram_bank(&self) -> u8 {
+        self.vram_bank
+    }
+
+    /// True if the LCD is enabled; HDMA only runs HBlank transfers under it.
+    pub fn lcd_enabled(&self) -> bool {
+        self.enabled()
+    }
+
     /// Reset to the post-boot state, keeping VRAM and OAM as a console reset does.
     pub fn reset(&mut self) {
         self.ly = 0;
@@ -219,6 +329,10 @@ impl Ppu {
             0xFF4A => self.wy,
             0xFF4B => self.wx,
             0xFF4F => self.vram_bank | 0xFE,
+            0xFF68 => self.bg_palette.read_index(),
+            0xFF69 => self.bg_palette.read_data(),
+            0xFF6A => self.obj_palette.read_index(),
+            0xFF6B => self.obj_palette.read_data(),
             _ => 0xFF,
         }
     }
@@ -258,6 +372,10 @@ impl Ppu {
             }
             0xFF4B => self.wx = value,
             0xFF4F if self.model.is_cgb() => self.vram_bank = value & 1,
+            0xFF68 if self.model.is_cgb() => self.bg_palette.write_index(value),
+            0xFF69 if self.model.is_cgb() => self.bg_palette.write_data(value),
+            0xFF6A if self.model.is_cgb() => self.obj_palette.write_index(value),
+            0xFF6B if self.model.is_cgb() => self.obj_palette.write_data(value),
             _ => {}
         }
     }
@@ -334,7 +452,7 @@ impl Ppu {
         self.brief_hblank = false;
         self.bg_fifo.clear();
         self.obj_fifo.clear();
-        self.frame.fill([DMG_SHADES[0]; WIDTH]);
+        self.frame.fill([Self::blank_color(self.model); WIDTH]);
     }
 
     // ----- Scheduling ---------------------------------------------------------
@@ -467,6 +585,7 @@ impl Ppu {
         if self.dot == self.hblank_dot + 1 {
             self.mode = Mode::Hblank;
             self.evaluate_stat(interrupts);
+            self.hdma_request = true;
         }
         if self.fetch_delay > 0 {
             self.fetch_delay -= 1;
@@ -660,6 +779,14 @@ impl Ppu {
     }
 
     fn background_color(&self, pixel: render::BgPixel) -> u16 {
+        if self.model.is_cgb() {
+            let shade = if self.lcdc & LCDC_BG_ENABLE == 0 {
+                0
+            } else {
+                pixel.shade
+            };
+            return cgb_to_rgb565(self.bg_palette.color(pixel.palette, shade));
+        }
         let shade = if self.lcdc & LCDC_BG_ENABLE == 0 {
             0
         } else {
@@ -669,6 +796,9 @@ impl Ppu {
     }
 
     fn sprite_color(&self, pixel: SpritePixel) -> u16 {
+        if self.model.is_cgb() {
+            return cgb_to_rgb565(self.obj_palette.color(pixel.palette, pixel.shade));
+        }
         let shade = (self.obp[pixel.palette as usize] >> (pixel.shade * 2)) & 3;
         DMG_SHADES[shade as usize]
     }

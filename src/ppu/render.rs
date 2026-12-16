@@ -20,7 +20,7 @@ pub struct BgPixel {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SpritePixel {
     pub shade: u8,
-    /// DMG: OBP0/OBP1 (0/1). CGB: palette RAM index.
+    /// DMG: OBP0/OBP1 (0/1). CGB: palette RAM index, attribute bits 0-2.
     pub palette: u8,
     /// Show behind non-transparent background (OAM attribute bit 7).
     pub behind_background: bool,
@@ -280,6 +280,16 @@ impl SpriteFetcher {
         0x8000 + tile as u16 * 16 + row as u16 * 2
     }
 
+    /// Palette the sprite's colours index: OBP0/OBP1 on DMG, one of the eight
+    /// object palettes in CGB mode.
+    fn palette_number(&self) -> u8 {
+        if self.cgb {
+            self.sprite.attributes & 0x07
+        } else {
+            self.sprite.attributes >> 4 & 1
+        }
+    }
+
     fn pixels(&self) -> [SpritePixel; 8] {
         let flip_horizontal = self.sprite.attributes & 0x20 != 0;
         let left = self.sprite.x as i16 - 8;
@@ -288,7 +298,7 @@ impl SpriteFetcher {
             let bit = if flip_horizontal { i } else { 7 - i };
             *pixel = SpritePixel {
                 shade: ((self.high >> bit) & 1) << 1 | ((self.low >> bit) & 1),
-                palette: self.sprite.attributes >> 4 & 1,
+                palette: self.palette_number(),
                 behind_background: self.sprite.attributes & 0x80 != 0,
                 x: left + i as i16,
             };

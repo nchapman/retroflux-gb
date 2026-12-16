@@ -8,6 +8,7 @@ pub mod bus;
 pub mod cartridge;
 pub mod cpu;
 pub mod dma;
+pub mod hdma;
 pub mod interrupt;
 pub mod joypad;
 pub mod model;

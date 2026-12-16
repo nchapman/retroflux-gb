@@ -1,0 +1,363 @@
+//! HuC3: Hudson's controller with ROM banking, RAM banking and a chip that
+//! holds a real-time clock, a melody generator and an infrared port.
+//!
+//! The low nibble of the last write to `$0000-$1FFF` selects what
+//! `$A000-$BFFF` maps: `$0` RAM read-only, `$A` RAM read/write, `$B` the
+//! chip's command register (command in bits 6-4, operand in bits 3-0), `$C`
+//! the same register with the chip's response in bits 3-0, `$D` a status
+//! register whose bit 0 reads ready and whose write with bit 0 clear makes
+//! the chip execute the command, `$E` the infrared port. The chip's
+//! registers are a file of nibbles: `$10-$15` hold the live clock (minutes
+//! of the day, then day number, 12 bits each), `$00-$05` a latched copy.
+
+/// Emulated T-cycles per second, the resolution the clock counts in.
+const CYCLES_PER_SECOND: u32 = 4_194_304;
+/// Register file: live minutes and days, latched minutes and days.
+const LIVE: usize = 0x10;
+const LATCHED: usize = 0x00;
+/// Registers holding the event time, which a clock write shifts along.
+const EVENT: usize = 0x58;
+
+/// What `$A000-$BFFF` maps, chosen by the low nibble of the mode register.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mapping {
+    /// Nothing is mapped; the bus reads open bus.
+    Nothing,
+    Ram {
+        writable: bool,
+    },
+    Command,
+    Response,
+    Status,
+    Infrared,
+}
+
+impl Mapping {
+    fn from_mode(mode: u8) -> Self {
+        match mode & 0x0F {
+            0x0 => Self::Ram { writable: false },
+            0xA => Self::Ram { writable: true },
+            0xB => Self::Command,
+            0xC => Self::Response,
+            0xD => Self::Status,
+            0xE => Self::Infrared,
+            _ => Self::Nothing,
+        }
+    }
+}
+
+/// The clock's live counters live in the register file; this tracks the
+/// time below one minute.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Huc3Clock {
+    seconds: u8,
+    sub_second_cycles: u32,
+}
+
+impl Huc3Clock {
+    /// Advance by emulated cycles; returns the number of minute boundaries
+    /// crossed so the register file can be updated.
+    fn tick(&mut self, dots: u32) -> u32 {
+        self.sub_second_cycles += dots;
+        let mut minutes = 0;
+        while self.sub_second_cycles >= CYCLES_PER_SECOND {
+            self.sub_second_cycles -= CYCLES_PER_SECOND;
+            self.seconds += 1;
+            if self.seconds == 60 {
+                self.seconds = 0;
+                minutes += 1;
+            }
+        }
+        minutes
+    }
+}
+
+/// Infrared register as read with no light on the receiver.
+const IR_DARK: u8 = 0xC0;
+
+#[derive(Clone, Debug)]
+pub struct Huc3 {
+    /// Last write to `$0000-$1FFF`; its low nibble selects the mapping.
+    pub mode: u8,
+    rom_bank: u8,
+    ram_bank: u8,
+    /// Command (bits 6-4 of the last command write) and operand (bits 3-0).
+    command: u8,
+    data: u8,
+    /// Register address the read/write commands act on.
+    address: u8,
+    /// The chip's register file, one nibble per entry.
+    registers: [u8; 0x100],
+    clock: Huc3Clock,
+}
+
+impl Default for Huc3 {
+    fn default() -> Self {
+        Self {
+            mode: 0,
+            rom_bank: 0,
+            ram_bank: 0,
+            command: 0,
+            data: 0,
+            address: 0,
+            registers: [0; 0x100],
+            clock: Huc3Clock::default(),
+        }
+    }
+}
+
+impl Huc3 {
+    /// Back to power-on control state, keeping the clock and register file
+    /// as a console reset does.
+    pub fn reset(&mut self) {
+        self.mode = 0;
+        self.rom_bank = 0;
+        self.ram_bank = 0;
+        self.command = 0;
+        self.data = 0;
+        self.address = 0;
+    }
+
+    pub fn mapping(&self) -> Mapping {
+        Mapping::from_mode(self.mode)
+    }
+
+    /// The bank register is seven bits wide; bank 0 reads bank 1.
+    pub fn rom_bank(&self) -> u16 {
+        (self.rom_bank & 0x7F).max(1) as u16
+    }
+
+    pub fn ram_bank(&self) -> u8 {
+        self.ram_bank
+    }
+
+    /// Read the chip's registers while it is mapped over `$A000-$BFFF`.
+    pub fn read_register(&self) -> u8 {
+        match self.mapping() {
+            Mapping::Command | Mapping::Response => 0x80 | self.command << 4 | self.data,
+            Mapping::Status => 0xFF,
+            Mapping::Infrared => IR_DARK,
+            Mapping::Nothing | Mapping::Ram { .. } => 0xFF,
+        }
+    }
+
+    /// Write the chip's registers while it is mapped over `$A000-$BFFF`.
+    pub fn write_register(&mut self, value: u8) {
+        match self.mapping() {
+            Mapping::Command => {
+                self.command = value >> 4 & 0x07;
+                self.data = value & 0x0F;
+            }
+            Mapping::Status if value & 1 == 0 => self.execute(),
+            _ => {}
+        }
+    }
+
+    /// Advance the clock, bumping the live counters at each minute.
+    pub fn tick(&mut self, dots: u32) {
+        for _ in 0..self.clock.tick(dots) {
+            let mut minutes = self.read_12bit(LIVE);
+            let mut days = self.read_12bit(LIVE + 3);
+            minutes += 1;
+            if minutes >= 1440 {
+                minutes = 0;
+                days = (days + 1) & 0xFFF;
+            }
+            self.write_12bit(LIVE, minutes);
+            self.write_12bit(LIVE + 3, days);
+        }
+    }
+
+    /// The latched clock: minutes of the day and day number.
+    pub fn latched_time(&self) -> (u16, u16) {
+        (self.read_12bit(LATCHED), self.read_12bit(LATCHED + 3))
+    }
+
+    fn execute(&mut self) {
+        match self.command {
+            0x1 => {
+                self.data = self.registers[self.address as usize] & 0x0F;
+                self.address = self.address.wrapping_add(1);
+            }
+            0x3 => {
+                self.registers[self.address as usize] = self.data;
+                self.address = self.address.wrapping_add(1);
+            }
+            0x4 => self.address = self.address & 0xF0 | self.data,
+            0x5 => self.address = self.address & 0x0F | self.data << 4,
+            0x6 => self.extended_command(),
+            _ => {}
+        }
+    }
+
+    /// Command 6: the operand selects the operation.
+    fn extended_command(&mut self) {
+        match self.data {
+            // Latch: copy the live clock into the readable registers.
+            0x0 => self.latch_live_clock(),
+            // Set the clock from the writable registers, keeping the event
+            // time the same distance ahead.
+            0x1 => {
+                let (minutes, days) = (self.read_12bit(LATCHED), self.read_12bit(LATCHED + 3));
+                let (old_minutes, old_days) = (self.read_12bit(LIVE), self.read_12bit(LIVE + 3));
+                self.write_12bit(LIVE, minutes);
+                self.write_12bit(LIVE + 3, days);
+                let event_minutes = self
+                    .read_12bit(EVENT)
+                    .wrapping_add(minutes.wrapping_sub(old_minutes));
+                let event_days = self
+                    .read_12bit(EVENT + 3)
+                    .wrapping_add(days.wrapping_sub(old_days));
+                self.write_12bit(EVENT, event_minutes & 0xFFF);
+                self.write_12bit(EVENT + 3, event_days & 0xFFF);
+                self.latch_live_clock();
+            }
+            // Handshake: the chip answers that it is present.
+            0x2 => self.data = 0x1,
+            // 0xE drives the melody generator; nothing to play here.
+            _ => {}
+        }
+    }
+
+    fn latch_live_clock(&mut self) {
+        let live: [u8; 6] = self.registers[LIVE..LIVE + 6].try_into().unwrap();
+        self.registers[LATCHED..LATCHED + 6].copy_from_slice(&live);
+    }
+
+    fn read_12bit(&self, offset: usize) -> u16 {
+        u16::from(self.registers[offset])
+            | u16::from(self.registers[offset + 1]) << 4
+            | u16::from(self.registers[offset + 2]) << 8
+    }
+
+    fn write_12bit(&mut self, offset: usize, value: u16) {
+        for (i, register) in self.registers[offset..offset + 3].iter_mut().enumerate() {
+            *register = (value >> (i * 4)) as u8 & 0x0F;
+        }
+    }
+
+    pub fn write(&mut self, address: u16, value: u8) {
+        match address {
+            0x0000..=0x1FFF => self.mode = value,
+            0x2000..=0x3FFF => self.rom_bank = value,
+            0x4000..=0x5FFF => self.ram_bank = value,
+            _ => {}
+        }
+    }
+
+    /// Persistent form for the host: register file, clock and command state.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(0x100 + 8);
+        bytes.extend_from_slice(&self.registers);
+        bytes.push(self.clock.seconds);
+        bytes.extend_from_slice(&self.clock.sub_second_cycles.to_le_bytes());
+        bytes.extend_from_slice(&[self.command, self.data, self.address]);
+        bytes
+    }
+
+    /// Restore from [`Self::to_bytes`], ignoring a buffer of the wrong size.
+    pub fn restore(&mut self, bytes: &[u8]) {
+        if bytes.len() != 0x100 + 8 {
+            return;
+        }
+        self.registers.copy_from_slice(&bytes[0..0x100]);
+        for register in &mut self.registers {
+            *register &= 0x0F;
+        }
+        self.clock.seconds = bytes[0x100] % 60;
+        self.clock.sub_second_cycles =
+            u32::from_le_bytes(bytes[0x101..0x105].try_into().unwrap()) % CYCLES_PER_SECOND;
+        self.command = bytes[0x105] & 7;
+        self.data = bytes[0x106] & 0x0F;
+        self.address = bytes[0x107];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chip(mode: u8) -> Huc3 {
+        Huc3 {
+            mode,
+            ..Huc3::default()
+        }
+    }
+
+    #[test]
+    fn the_mode_selects_ram_or_a_chip_register() {
+        for (mode, mapping) in [
+            (0x00, Mapping::Ram { writable: false }),
+            (0x07, Mapping::Nothing),
+            (0x0A, Mapping::Ram { writable: true }),
+            (0x1B, Mapping::Command),
+            (0x2C, Mapping::Response),
+            (0x0D, Mapping::Status),
+            (0x0E, Mapping::Infrared),
+            (0x0F, Mapping::Nothing),
+        ] {
+            assert_eq!(Mapping::from_mode(mode), mapping, "mode {mode:02x}");
+        }
+    }
+
+    #[test]
+    fn status_reads_ready_and_ir_reads_dark() {
+        assert_eq!(chip(0x0D).read_register(), 0xFF);
+        assert_eq!(chip(0x0E).read_register(), 0xC0);
+    }
+
+    #[test]
+    fn handshake_command_answers_one() {
+        let mut huc3 = chip(0x0B);
+        huc3.write_register(0x62);
+        huc3.mode = 0x0D;
+        huc3.write_register(0xFE);
+        huc3.mode = 0x0C;
+        assert_eq!(huc3.read_register() & 0x0F, 0x1, "the response nibble");
+        assert_eq!(huc3.read_register() & 0x70, 0x60, "the command echoes back");
+    }
+
+    #[test]
+    fn clock_counts_minutes_and_days_and_latches_on_command() {
+        let mut huc3 = Huc3::default();
+        // 10:01 on day 3.
+        for _ in 0..3 * 86_400 + 601 * 60 {
+            huc3.tick(4_194_304);
+        }
+        assert_eq!((huc3.read_12bit(LIVE), huc3.read_12bit(LIVE + 3)), (601, 3));
+        assert_eq!(huc3.latched_time(), (0, 0), "nothing latched yet");
+
+        // Address $00, latch, then read six nibbles.
+        huc3.mode = 0x0B;
+        huc3.write_register(0x40);
+        huc3.mode = 0x0D;
+        huc3.write_register(0xFE);
+        huc3.mode = 0x0B;
+        huc3.write_register(0x60);
+        huc3.mode = 0x0D;
+        huc3.write_register(0xFE);
+        assert_eq!(huc3.latched_time(), (601, 3));
+        let read = |huc3: &mut Huc3| {
+            huc3.mode = 0x0B;
+            huc3.write_register(0x10);
+            huc3.mode = 0x0D;
+            huc3.write_register(0xFE);
+            huc3.mode = 0x0C;
+            huc3.read_register() & 0x0F
+        };
+        for nibble in 0..6 {
+            let expected = [0x9, 0x5, 0x2, 0x3, 0x0, 0x0][nibble];
+            assert_eq!(read(&mut huc3), expected, "nibble {nibble}");
+        }
+    }
+
+    #[test]
+    fn chip_round_trips_through_bytes() {
+        let mut huc3 = chip(0x0B);
+        huc3.write_register(0x43);
+        huc3.tick(4_194_304 * 61);
+        let mut restored = Huc3::default();
+        restored.restore(&huc3.to_bytes());
+        assert_eq!(restored.to_bytes(), huc3.to_bytes());
+    }
+}

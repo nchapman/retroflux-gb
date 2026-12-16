@@ -2,6 +2,7 @@
 //! owned here and exposed to the host through the SDK's save-RAM storage.
 
 mod huc1;
+mod huc3;
 mod mbc1;
 mod mbc2;
 mod mbc3;
@@ -54,13 +55,14 @@ impl std::error::Error for HeaderError {}
 
 /// Cartridge types the core implements. Anything else is rejected at load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum MapperKind {
+pub enum MapperKind {
     None,
     Mbc1,
     Mbc2,
     Mbc3,
     Mbc5,
     HuC1,
+    HuC3,
 }
 
 impl MapperKind {
@@ -72,7 +74,8 @@ impl MapperKind {
             0x0F | 0x10 => (Self::Mbc3, true),
             0x11..=0x13 => (Self::Mbc3, false),
             0x19..=0x1E => (Self::Mbc5, false),
-            0xFE => (Self::HuC1, false),
+            0xFE => (Self::HuC3, false),
+            0xFF => (Self::HuC1, false),
             _ => return None,
         })
     }
@@ -112,6 +115,11 @@ trait Banking {
         0
     }
     fn ram_enabled(&self) -> bool;
+    /// Whether writes to `$A000-$BFFF` reach RAM. HuC1 maps RAM read-only
+    /// for some ramflag values; everything else is writable when readable.
+    fn ram_writable(&self) -> bool {
+        self.ram_enabled()
+    }
     /// RAM bank mapped at `$A000-$BFFF`, ignoring RTC register banks.
     fn ram_bank(&self) -> u8;
 }
@@ -167,6 +175,24 @@ impl Banking for mbc5::Mbc5 {
     }
 }
 
+impl Banking for huc3::Huc3 {
+    fn rom_bank_high(&self) -> u16 {
+        huc3::Huc3::rom_bank(self)
+    }
+    fn rom_bank_low(&self) -> u16 {
+        0
+    }
+    fn ram_enabled(&self) -> bool {
+        matches!(self.mapping(), huc3::Mapping::Ram { .. })
+    }
+    fn ram_writable(&self) -> bool {
+        self.mapping() == huc3::Mapping::Ram { writable: true }
+    }
+    fn ram_bank(&self) -> u8 {
+        huc3::Huc3::ram_bank(self)
+    }
+}
+
 impl Banking for huc1::HuC1 {
     fn rom_bank_high(&self) -> u16 {
         huc1::HuC1::rom_bank_high(self)
@@ -175,7 +201,7 @@ impl Banking for huc1::HuC1 {
         huc1::HuC1::rom_bank_low(self)
     }
     fn ram_enabled(&self) -> bool {
-        self.ram_enabled
+        !self.ir_mode
     }
     fn ram_bank(&self) -> u8 {
         huc1::HuC1::ram_bank(self)
@@ -190,6 +216,7 @@ enum Mapper {
     Mbc3(mbc3::Mbc3),
     Mbc5(mbc5::Mbc5),
     HuC1(huc1::HuC1),
+    HuC3(Box<huc3::Huc3>),
 }
 
 #[derive(Clone, Debug)]
@@ -245,6 +272,7 @@ impl Cartridge {
             MapperKind::Mbc3 => Mapper::Mbc3(mbc3::Mbc3::new(has_rtc)),
             MapperKind::Mbc5 => Mapper::Mbc5(mbc5::Mbc5::default()),
             MapperKind::HuC1 => Mapper::HuC1(huc1::HuC1::default()),
+            MapperKind::HuC3 => Mapper::HuC3(Box::default()),
         };
         Ok(Self {
             header: Header {
@@ -261,6 +289,19 @@ impl Cartridge {
     }
 
     /// The model the cartridge asks for.
+    /// Which mapper family the cartridge uses.
+    pub fn mapper(&self) -> MapperKind {
+        match &self.mapper {
+            Mapper::None => MapperKind::None,
+            Mapper::Mbc1(_) => MapperKind::Mbc1,
+            Mapper::Mbc2(_) => MapperKind::Mbc2,
+            Mapper::Mbc3(_) => MapperKind::Mbc3,
+            Mapper::Mbc5(_) => MapperKind::Mbc5,
+            Mapper::HuC1(_) => MapperKind::HuC1,
+            Mapper::HuC3(_) => MapperKind::HuC3,
+        }
+    }
+
     pub fn model(&self) -> Model {
         match self.header.cgb_flag {
             0x80 | 0xC0 => Model::Cgb,
@@ -276,6 +317,21 @@ impl Cartridge {
     }
 
     /// True for MBC3 cartridge types that carry a clock.
+    /// The HuC3 chip, with its clock, if the cartridge has one.
+    pub fn huc3(&self) -> Option<&huc3::Huc3> {
+        match &self.mapper {
+            Mapper::HuC3(huc3) => Some(huc3),
+            _ => None,
+        }
+    }
+
+    pub fn huc3_mut(&mut self) -> Option<&mut huc3::Huc3> {
+        match &mut self.mapper {
+            Mapper::HuC3(huc3) => Some(huc3),
+            _ => None,
+        }
+    }
+
     pub fn has_rtc(&self) -> bool {
         self.rtc().is_some()
     }
@@ -294,6 +350,7 @@ impl Cartridge {
             Mapper::Mbc3(mbc) => Some(mbc),
             Mapper::Mbc5(mbc) => Some(mbc),
             Mapper::HuC1(mbc) => Some(mbc),
+            Mapper::HuC3(mbc) => Some(mbc.as_ref()),
             Mapper::None => None,
         }
     }
@@ -327,6 +384,7 @@ impl Cartridge {
             Mapper::Mbc3(mbc) => mbc.write(address, value),
             Mapper::Mbc5(mbc) => mbc.write(address, value),
             Mapper::HuC1(mbc) => mbc.write(address, value),
+            Mapper::HuC3(mbc) => mbc.write(address, value),
         }
     }
 
@@ -336,10 +394,16 @@ impl Cartridge {
         let Some(banking) = self.banking() else {
             return 0xFF;
         };
+        // The HuC3 chip replaces RAM unless the mode selects RAM.
+        if let Mapper::HuC3(huc3) = &self.mapper
+            && !matches!(huc3.mapping(), huc3::Mapping::Ram { .. })
+        {
+            return huc3.read_register();
+        }
         // The clock registers sit behind the same gate as the RAM.
         if !banking.ram_enabled() {
             return match &self.mapper {
-                Mapper::HuC1(_) => 0xC0,
+                Mapper::HuC1(huc1) => huc1.read_ir(),
                 _ => 0xFF,
             };
         }
@@ -366,13 +430,18 @@ impl Cartridge {
     /// Write to `$A000-$BFFF`.
     pub fn write_ram(&mut self, address: u16, value: u8) {
         let offset = (address & 0x1FFF) as usize;
-        let enabled = self.banking().is_some_and(|banking| banking.ram_enabled());
         if let Mapper::Mbc3(mbc) = &mut self.mapper
             && mbc.write_rtc(value)
         {
             return;
         }
-        if !enabled {
+        if let Mapper::HuC3(huc3) = &mut self.mapper
+            && !matches!(huc3.mapping(), huc3::Mapping::Ram { .. })
+        {
+            huc3.write_register(value);
+            return;
+        }
+        if !self.banking().is_some_and(|banking| banking.ram_writable()) {
             return;
         }
         if let Mapper::Mbc2(_) = &self.mapper {
@@ -391,7 +460,12 @@ impl Cartridge {
 
     /// Restore mapper control state to power-on, keeping RAM and clock.
     pub fn reset_mapper(&mut self) {
-        let fresh = match self.mapper {
+        if let Mapper::HuC3(huc3) = &mut self.mapper {
+            huc3.reset();
+            return;
+        }
+        let fresh = match &self.mapper {
+            Mapper::HuC3(_) => unreachable!("reset above"),
             Mapper::None => Mapper::None,
             Mapper::Mbc1(_) => Mapper::Mbc1(mbc1::Mbc1::default()),
             Mapper::Mbc2(_) => Mapper::Mbc2(mbc2::Mbc2::default()),
