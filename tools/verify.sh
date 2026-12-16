@@ -1,11 +1,6 @@
 #!/bin/sh
-# The whole goal in one command, in gate order:
-#   1. code quality        mise run check
-#   2. capability          every Mooneye DMG case the pinned Gambatte passes
-#   3. audio accuracy      every Blargg dmg_sound ROM the reference passes
-#   4. playability         the tracked sample boots and runs 600 frames
-#   5. end-to-end          export parity, battery/clock/save-state round-trips,
-#                          and the retroflux CLI running the sample cdylib
+# Regression gates. The strict upstream libretro differential is separate:
+# run mise run compare to investigate known differences.
 # Sample ROMs come from the host's No-Intro set under $RETROFLUX_GB_ROMS
 # (default ~/Desktop); nothing is committed.
 set -eu
@@ -18,17 +13,15 @@ step() {
 step "1/5 code quality: mise run check"
 mise run check
 
-step "2/5 capability: Mooneye DMG against the pinned Gambatte"
+step "2/5 hardware tests: Mooneye and Blargg on both machines"
+mise run reference:build
 mise run mooneye:fetch
-mise run mooneye:reference
-cargo test --locked --release --test mooneye -- \
-    --ignored --exact native_dmg --nocapture
+mise run blargg:fetch
+cargo test --locked --release --test mooneye --test blargg -- --ignored --nocapture
 
-step "3/5 audio accuracy: Blargg dmg_sound against the pinned Gambatte"
-mise run sound:fetch
-mise run sound:reference
-cargo test --locked --release --test sound -- \
-    --ignored --exact native_dmg_sound --nocapture
+step "3/5 settled images: DMG and CGB acid2 on both machines"
+mise run acid2:fetch
+cargo test --locked --release --test acid2 -- --ignored --nocapture
 
 step "4/5 playability: the sample runs 600 frames through the native core"
 cargo test --locked --release --test smoke -- --ignored --nocapture

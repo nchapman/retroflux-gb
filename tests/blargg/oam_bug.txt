@@ -1,0 +1,8 @@
+pass 1-lcd_sync.gb
+fail 2-causes.gb
+pass 3-non_causes.gb
+fail 4-scanline_timing.gb
+fail 5-timing_bug.gb
+pass 6-timing_no_bug.gb
+fail 7-timing_effect.gb
+fail 8-instr_effect.gb

@@ -1,0 +1,52 @@
+#!/bin/sh
+# Pinned macOS ARM64 libretro diagnostic, not the C++ hardware-test runner.
+# Keep the movies for trace replay. Exit 1 for differences, 2 for setup errors.
+set -eu
+cd "$(dirname "$0")/.."
+rf=../retroflux/target/debug/retroflux
+ref=../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
+port=target/release/libretroflux_gb_libretro.dylib
+pin=89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7
+if ! test -x "$rf" || ! printf '%s  %s\n' "$pin" "$ref" | shasum -a 256 -c -; then
+    echo 'Build Retroflux and run mise run gambatte:fetch in ../retroflux first' >&2
+    exit 2
+fi
+cargo build --locked --release -p retroflux-gb-libretro || exit 2
+dir=$(mktemp -d target/comparison.XXXXXXXX) || exit 2
+echo "Local movies: $dir"
+git describe --always --dirty
+git -C ../retroflux describe --always --dirty
+shasum -a 256 "$rf" "$port"
+
+# The adapter uses Auto with no firmware. These three presentation choices
+# do not affect CPU execution. The port implements them without options.
+color=gambatte_gb_colorization=internal
+palette='gambatte_gb_internal_palette=GB - DMG'
+raw=gambatte_gbc_color_correction=disabled
+upstream() {
+    "$rf" diff --reference "$ref" --reference-option "$color" \
+        --reference-option "$palette" --reference-option "$raw" \
+        --replay-input "$movie" "$rom" "$@"
+}
+
+result=0
+for rom in target/acid2/dmg-acid2.gb target/acid2/cgb-acid2.gbc target/blargg/dmg_sound/01-registers.gb; do
+    channels=video,audio,av
+    case $rom in target/blargg/*) channels=$channels,save ;; esac
+    movie=$dir/${rom##*/}.rfm
+    "$rf" run --core "$ref" --headless --frames 300 --record-input "$movie" \
+        --set-option "$color" --set-option "$palette" --set-option "$raw" "$rom" || exit 2
+    shasum -a 256 "$rom" "$movie"
+    upstream --candidate "$ref" --compare "$channels" --candidate-option "$color" \
+        --candidate-option "$palette" --candidate-option "$raw" || exit 2
+    "$rf" diff --reference "$port" --candidate "$port" --compare "$channels" --replay-input "$movie" "$rom" || exit 2
+    # Always run the strict comparison. Split channels only to find what
+    # the first difference masked; a partial match does not clear a failure.
+    if upstream --candidate "$port" --compare "$channels"; then continue; else code=$?; fi
+    [ "$code" = 1 ] || exit 2
+    result=1
+    for channel in $(printf '%s' "$channels" | tr ',' ' '); do
+        upstream --candidate "$port" --compare "$channel" || [ "$?" = 1 ] || exit 2
+    done
+done
+exit "$result"

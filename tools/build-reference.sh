@@ -15,6 +15,18 @@ trap 'rm -rf "$tmp"' EXIT
 git -C "$upstream" archive -o "$PWD/$tmp/src.tar" "$revision" common libgambatte
 tar -xf "$tmp/src.tar" -C "$tmp"
 gb=$tmp/libgambatte
+# Expose the non-battery MBC1 RAM used for cgb_sound verdicts through
+# savedata_ptr/size. Instrument only the observer, not the cartridge bytes.
+patch -s "$gb/src/mem/cartridge_libretro.cpp" <<'PATCH'
+@@ -11,6 +11,7 @@
+    {
+       switch (headerByte0x147)
+       {
++         case 0x02:
+          case 0x03:
+          case 0x06:
+          case 0x09:
+PATCH
 "${CXX:-c++}" -std=c++17 -O2 -D__LIBRETRO__ -DHAVE_NETWORK -DVIDEO_RGB565 \
     -DHAVE_STDINT_H -DHAVE_INTTYPES_H -I"$tmp/common" -I"$gb/include" \
     -I"$gb/src" -I"$gb/libretro" -I"$gb/libretro-common/include" \

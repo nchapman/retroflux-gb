@@ -1,0 +1,3 @@
+# BLAKE3 of the normalised final frame the pinned Gambatte draws.
+f06fa2fa619d4def2a427d706cee3882b60c63373d6b6b7a070c5ba34e2eeba0  dmg-acid2.gb
+e651aab534149fecb371564af86e8a94df5c8b7b0abe31d76feb45bd09715574  cgb-acid2.gbc

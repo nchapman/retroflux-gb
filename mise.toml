@@ -10,9 +10,10 @@ run = "cargo test --locked --workspace"
 [tasks.check]
 run = [
     "cargo fmt --all --check",
-    "cargo clippy --locked --workspace --all-targets -- -D warnings",
+    "cargo clippy --locked --workspace --all-features --all-targets -- -D warnings",
     { task = "build" },
     { task = "test" },
+    "cargo test --locked --features trace --lib trace::tests",
 ]
 
 [tasks."mooneye:fetch"]
@@ -24,31 +25,46 @@ description = "Check real cartridge loading through the Rust SDK, not CPU result
 depends = ["mooneye:fetch"]
 run = "cargo test --locked --test mooneye -- --ignored --exact native_load --nocapture"
 
-[tasks."mooneye:reference"]
-description = "Run the DMG test selection against the separate Gambatte checkout"
-depends = ["mooneye:fetch"]
-run = [
-    "sh tools/build-reference.sh",
-    "cargo test --locked --test mooneye -- --ignored --exact reference_dmg --nocapture",
-]
+[tasks."reference:build"]
+description = "Build the separate test runner from pinned Gambatte source"
+run = "sh tools/build-reference.sh"
 
-[tasks."sound:fetch"]
-description = "Verify and fetch the pinned public-domain Blargg dmg_sound ROMs under target/"
+[tasks."mooneye:reference"]
+description = "Check recorded DMG, CGB and mapper verdicts against Gambatte"
+depends = ["mooneye:fetch", "reference:build"]
+run = "cargo test --locked --release --test mooneye -- --ignored reference_ --nocapture"
+
+[tasks."mooneye:native"]
+depends = ["mooneye:fetch"]
+run = "cargo test --locked --release --test mooneye -- --ignored native_ --nocapture"
+
+[tasks."blargg:fetch"]
 run = "sh tools/fetch-blargg.sh"
 
-[tasks."sound:reference"]
-description = "Run the dmg_sound ROMs against the separate Gambatte checkout"
-depends = ["sound:fetch"]
-run = [
-    "sh tools/build-reference.sh",
-    "cargo test --locked --test sound -- --ignored --exact reference_dmg_sound --nocapture",
-]
+[tasks."blargg:reference"]
+depends = ["blargg:fetch", "reference:build"]
+run = "cargo test --locked --release --test blargg -- --ignored reference_blargg --nocapture"
 
-[tasks."sound:native"]
-description = "Run the dmg_sound ROMs on the native DMG"
-depends = ["sound:fetch"]
-run = "cargo test --locked --release --test sound -- --ignored --exact native_dmg_sound --nocapture"
+[tasks."blargg:native"]
+depends = ["blargg:fetch"]
+run = "cargo test --locked --release --test blargg -- --ignored native_blargg --nocapture"
+
+[tasks."acid2:fetch"]
+run = "sh tools/fetch-acid2.sh"
+
+[tasks."acid2:reference"]
+depends = ["acid2:fetch", "reference:build"]
+run = "cargo test --locked --release --test acid2 -- --ignored reference_acid2 --nocapture"
+
+[tasks."acid2:native"]
+depends = ["acid2:fetch"]
+run = "cargo test --locked --release --test acid2 -- --ignored native_acid2 --nocapture"
+
+[tasks.compare]
+description = "Strict upstream comparison on acid2 and a battery ROM (diagnostic; differences expected)"
+depends = ["acid2:fetch", "blargg:fetch"]
+run = "sh tools/compare.sh"
 
 [tasks.verify]
-description = "All five gates: check, Mooneye and dmg_sound against the reference, the sample, export parity and persistence, and the retroflux CLI"
+description = "Check code, pinned ROM results, playability, persistence and native/export parity"
 run = "sh tools/verify.sh"

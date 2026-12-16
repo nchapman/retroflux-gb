@@ -1,11 +1,14 @@
 // Test adapter for the pinned libgambatte C++ API, not part of the Rust core.
-// Run one DMG cartridge per process. Only serial bytes go to stdout; a
-// Blargg-style result block in cartridge RAM ($A000 status, $A001-$A003
-// signature DE B0 61, text from $A004) is reported on stderr.
+// Usage: gambatte-reference <rom> [max_frames] [dmg|cgb]
+// Run one cartridge per process. Only serial bytes go to stdout. Stderr
+// reports a Blargg-style result block in cartridge RAM ($A000 status,
+// $A001-$A003 signature DE B0 61, text from $A004) and the last rendered
+// frame as one line of RGB565 hex, `frame-rgb565:`, for pixel comparison.
 #include <array>
 #include <cstdlib>
 #include <cstdio>
 #include <fstream>
+#include <string>
 #include <vector>
 #include <unistd.h>
 
@@ -47,8 +50,9 @@ static void report_blargg(gambatte::GB &gb) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 2 && argc != 3) return 2;
-    const unsigned max_frames = argc == 3 ? std::atoi(argv[2]) : 240;
+    if (argc < 2 || argc > 4) return 2;
+    const unsigned max_frames = argc >= 3 ? std::atoi(argv[2]) : 240;
+    const int flags = argc == 4 && std::string(argv[3]) == "cgb" ? gambatte::GB::FORCE_CGB : gambatte::GB::FORCE_DMG;
     alarm(15); // Fail the subprocess if the reference itself ever wedges.
     std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
     const auto size = file.tellg();
@@ -58,7 +62,16 @@ int main(int argc, char **argv) {
 
     Cable cable;
     gambatte::GB gb;
-    if (gb.load(rom.data(), rom.size(), gambatte::GB::FORCE_DMG)) return 3;
+    if (gb.load(rom.data(), rom.size(), flags)) return 3;
+    // Same presentation as the libretro differential: raw CGB colour and
+    // the internal GB - DMG palette (gbcpalettes.h, gbdmg).
+    gb.setColorCorrection(false);
+    if (!gb.isCgb()) {
+        const unsigned shades[] = {0x020B, 0x01C6, 0x1140, 0x0500};
+        for (unsigned pal = 0; pal < 3; ++pal)
+            for (unsigned i = 0; i < 4; ++i)
+                gb.setDmgPaletteColor(pal, i, gb.gbcToRgb32(shades[i]));
+    }
     gb.setSerialIO(&cable);
 
     // runFor can finish at a video boundary or overshoot the audio budget.
@@ -80,5 +93,9 @@ int main(int argc, char **argv) {
         if (ram && ram[1] == 0xDE && ram[2] == 0xB0 && ram[3] == 0x61)
             std::fprintf(stderr, "blargg-status: running\n");
     }
+    std::fprintf(stderr, "frame-rgb565: ");
+    for (unsigned y = 0; y < 144; ++y)
+        for (unsigned x = 0; x < 160; ++x) std::fprintf(stderr, "%04x", pixels[y * 160 + x]);
+    std::fputc('\n', stderr);
     return std::fflush(stdout) == 0 && std::fflush(stderr) == 0 ? 0 : 4;
 }

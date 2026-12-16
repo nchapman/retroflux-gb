@@ -22,7 +22,8 @@ else
     verify "$archive"
 fi
 
-# Always regenerate test inputs from the verified archive, including its notice.
-tar -xzf "$archive" -C "$tmp" "$release/LICENSE" "$release/acceptance"
+# Always regenerate test inputs from the verified archive, including its
+# notice: the acceptance suite and the emulator-only mapper tests.
+tar -xzf "$archive" -C "$tmp" "$release/LICENSE" "$release/acceptance" "$release/emulator-only"
 rm -rf mooneye
 mv "$tmp/$release" mooneye
