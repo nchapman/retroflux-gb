@@ -1,5 +1,8 @@
 //! Execution, frame pacing, inspection and transactional snapshots.
 
+#[cfg(test)]
+mod tests;
+
 use std::sync::OnceLock;
 
 use crate::bus::Bus;
@@ -7,9 +10,15 @@ use crate::cartridge::Cartridge;
 use crate::cpu::Cpu;
 use crate::state::{self, Reader, StateValue, Writer};
 use crate::{
-    Buttons, DOTS_PER_FRAME, DOTS_PER_SAMPLE, HEIGHT, HeaderError, MapperKind, Model,
-    ModelPreference, StateError, WIDTH,
+    Buttons, DOTS_PER_FRAME, HEIGHT, HeaderError, MapperKind, Model, ModelPreference, StateError,
+    WIDTH,
 };
+
+// A guest can keep rescheduling the LCD forever. Bound a frontend call
+// even when no blit is reachable. Normal off/on sequences can exceed two frames.
+const MAX_STEP_DOTS: u64 = 4 * DOTS_PER_FRAME as u64;
+/// Allow the last instruction to finish, including a speed switch or DMA stall.
+pub(crate) const MAX_STEP_WITH_OVERRUN: u64 = MAX_STEP_DOTS + 16_384;
 
 /// CPU registers and execution status at an instruction boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,14 +44,14 @@ pub struct GameBoy {
     // Host observation metadata, not emulated state. Keep both view sizes
     // fixed across reset, restore and live model changes.
     ram_layout: OnceLock<Model>,
-    dots_into_frame: usize,
-    audio_remainder: usize,
+    /// Emulated base dots minus nominal time for all frontend steps.
+    frame_lead: i64,
 }
 
 impl GameBoy {
     /// Bytes of a save state; the layout is fixed so hosts allocate once.
     pub const SAVE_STATE_BYTES: usize =
-        state::HEADER_BYTES + Cpu::STATE_BYTES + Bus::STATE_BYTES + 2 * u64::SIZE;
+        state::HEADER_BYTES + Cpu::STATE_BYTES + Bus::STATE_BYTES + i64::SIZE;
 
     /// Write the machine snapshot: header, CPU, bus, then the frame pacing.
     pub fn save_state(&self, bytes: &mut [u8]) -> Result<(), StateError> {
@@ -59,8 +68,7 @@ impl GameBoy {
         writer.put_slice(&[0; 2]);
         self.cpu.save(&mut writer);
         self.bus.save(&mut writer);
-        writer.put(self.dots_into_frame as u64);
-        writer.put(self.audio_remainder as u64);
+        writer.put(self.frame_lead);
         debug_assert_eq!(writer.position(), Self::SAVE_STATE_BYTES);
         Ok(())
     }
@@ -93,18 +101,13 @@ impl GameBoy {
         let mut restored = self.clone();
         restored.cpu.load(&mut reader)?;
         restored.bus.load(&mut reader)?;
-        let dots_into_frame =
-            usize::try_from(reader.get::<u64>()?).map_err(|_| StateError::Corrupt)?;
-        let audio_remainder =
-            usize::try_from(reader.get::<u64>()?).map_err(|_| StateError::Corrupt)?;
-        if dots_into_frame >= DOTS_PER_FRAME || audio_remainder >= DOTS_PER_SAMPLE {
+        restored.frame_lead = reader.get()?;
+        if !(-i64::MAX / 2..=MAX_STEP_WITH_OVERRUN as i64).contains(&restored.frame_lead) {
             return Err(StateError::Corrupt);
         }
         if reader.position() != bytes.len() {
             return Err(StateError::Corrupt);
         }
-        restored.dots_into_frame = dots_into_frame;
-        restored.audio_remainder = audio_remainder;
         *self = restored;
         Ok(())
     }
@@ -118,8 +121,7 @@ impl GameBoy {
             bus: Bus::new(cartridge, model),
             model,
             ram_layout: OnceLock::new(),
-            dots_into_frame: 0,
-            audio_remainder: 0,
+            frame_lead: 0,
         })
     }
 
@@ -192,11 +194,20 @@ impl GameBoy {
     }
 
     /// One instruction, one halted M-cycle, or one interrupt dispatch.
-    pub(crate) fn run_one(&mut self) {
+    pub(crate) fn run_one(&mut self) -> bool {
+        self.execute();
+        self.bus.take_blit()
+    }
+
+    fn execute(&mut self) {
         if self.cpu.halted {
             // HALT wakes on any pending interrupt, even with IME clear.
             self.bus.idle();
             if self.bus.interrupts().pending() != 0 {
+                // Gambatte charges one more CPU M-cycle to wake the CGB.
+                if self.model.is_cgb() {
+                    self.bus.idle();
+                }
                 self.cpu.halted = false;
             }
         } else {
@@ -226,8 +237,7 @@ impl GameBoy {
         self.model = model;
         self.cpu = Cpu::post_boot(model);
         self.bus = Bus::new(cartridge, model);
-        self.dots_into_frame = 0;
-        self.audio_remainder = 0;
+        self.frame_lead = 0;
     }
 
     pub(crate) fn select_model(&mut self, preference: ModelPreference) {
@@ -240,26 +250,39 @@ impl GameBoy {
     pub(crate) fn reset_machine(&mut self) {
         self.cpu = Cpu::post_boot(self.model);
         self.bus.reset();
-        self.dots_into_frame = 0;
-        self.audio_remainder = 0;
+        self.frame_lead = 0;
     }
 
-    /// Carry instruction overshoot into the next frame.
-    pub(crate) fn advance_frame(&mut self) {
-        let start = self.bus.dots();
-        self.run_cycles(DOTS_PER_FRAME as u32 - self.dots_into_frame as u32);
-        self.dots_into_frame =
-            (self.bus.dots() - start) as usize + self.dots_into_frame - DOTS_PER_FRAME;
+    /// Like retro_run, consume a controller snapshot on every step. A
+    /// duplicate has no guest cycles, not even a joypad interrupt edge.
+    pub(crate) fn begin_frame(&mut self, buttons: Buttons) -> Option<u64> {
+        if self.frame_lead >= DOTS_PER_FRAME as i64 {
+            self.frame_lead -= DOTS_PER_FRAME as i64;
+            return None;
+        }
+        self.set_buttons(buttons);
+        Some(self.dots())
     }
 
-    /// Carry fractional sample time across frame boundaries.
+    /// Run a single unit for either SDK playback or movie tracing.
+    pub(crate) fn run_frame_unit(&mut self, start: u64) -> bool {
+        let presented = self.run_one();
+        let elapsed = self.dots() - start;
+        if !presented && elapsed < MAX_STEP_DOTS {
+            return false;
+        }
+        self.frame_lead += elapsed as i64 - DOTS_PER_FRAME as i64;
+        true
+    }
+
+    pub(crate) fn advance_frame(&mut self, buttons: Buttons) {
+        if let Some(start) = self.begin_frame(buttons) {
+            while !self.run_frame_unit(start) {}
+        }
+    }
+
+    /// The APU carries fractional samples. A duplicate produces none.
     pub(crate) fn frame_audio(&mut self) -> Vec<[i16; 2]> {
-        let dots = DOTS_PER_FRAME + self.audio_remainder;
-        let count = dots / DOTS_PER_SAMPLE;
-        self.audio_remainder = dots % DOTS_PER_SAMPLE;
-        let mut samples = self.bus.apu.drain_samples(count);
-        let last = samples.last().copied().unwrap_or([0, 0]);
-        samples.resize(count, last);
-        samples
+        self.bus.apu.drain_samples(usize::MAX)
     }
 }

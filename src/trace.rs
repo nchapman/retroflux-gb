@@ -183,22 +183,19 @@ fn run(
     gb.bus.probe = Some(Probe::default());
     let mut next_check = 0;
     for step in 1..=buttons.map_or(1, |b| b.len() as u32) {
-        if let Some(buttons) = buttons {
+        let start = if let Some(buttons) = buttons {
             let mask = buttons[step as usize - 1];
-            gb.set_buttons(Buttons {
+            let Some(start) = gb.begin_frame(Buttons {
                 actions: mask & 15,
                 directions: mask >> 4,
-            });
-        }
-        // Follow GameBoy::run_frame, not the reference's blits. Input is
-        // sampled at the start of each SDK step, carrying instruction overrun
-        // into the next step. Pacing differences must show up in diff-trace.
-        let limit = if buttons.is_some() {
-            u64::from(step) * FRAME
+            }) else {
+                continue;
+            };
+            Some(start)
         } else {
-            MAX_DOTS
+            None
         };
-        while gb.bus.dots() < limit {
+        while start.is_some() || gb.bus.dots() < MAX_DOTS {
             if gb.bus.dots() >= next_check {
                 if Instant::now() >= deadline {
                     return Err(io::Error::new(
@@ -209,7 +206,13 @@ fn run(
                 next_check += FRAME;
             }
             let before = gb.cpu.clone();
-            gb.run_one();
+            let finished = match start {
+                Some(start) => gb.run_frame_unit(start),
+                None => {
+                    gb.run_one();
+                    false
+                }
+            };
             let probe = gb.bus.probe.as_mut().unwrap();
             if step >= first {
                 probe.emit(&before, format, &mut remaining, |record| push(step, record))?;
@@ -218,6 +221,9 @@ fn run(
                 }
             }
             probe.events.clear();
+            if finished {
+                break;
+            }
         }
     }
     if buttons.is_none() {

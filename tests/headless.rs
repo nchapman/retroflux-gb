@@ -150,7 +150,10 @@ fn presents_the_post_boot_tile_map_and_silence() {
     let (pixels, _) = lcd.data.as_chunks::<2>();
     assert_eq!(pixels[64 * 160 + 31], DMG_SHADES[0].to_le_bytes());
     assert_eq!(pixels[64 * 160 + 32], DMG_SHADES[3].to_le_bytes());
-    assert_eq!(host.audio.samples().len(), 4389);
+    assert_eq!(
+        host.audio.samples().len(),
+        (65724 + 7 * DOTS_PER_FRAME) / 128
+    );
     assert!(
         host.audio
             .samples()
@@ -189,7 +192,7 @@ fn a_programmed_channel_is_heard_and_a_powered_off_apu_is_not() {
     let mut host = Host::load(Content::Bytes(&sound_rom(0x80))).unwrap();
     host.run_frames(2).unwrap();
     let samples = host.audio.samples();
-    assert_eq!(samples.len(), 548 + 549, "548.625 samples per frame");
+    assert_eq!(samples.len(), (65724 + DOTS_PER_FRAME) / 128);
     assert!(samples.iter().any(|s| s.left != 0), "channel 1 is playing");
     assert!(
         samples.iter().all(|s| s.left == s.right),
@@ -219,10 +222,10 @@ fn a_programmed_channel_is_heard_and_a_powered_off_apu_is_not() {
 fn reset_restarts_audio_phase() {
     let mut host = load();
     host.run_frames(1).unwrap();
-    assert_eq!(host.audio.samples().len(), 548);
+    assert_eq!(host.audio.samples().len(), 65724 / 128);
     host.reset().unwrap();
     host.run_frames(1).unwrap();
-    assert_eq!(host.audio.samples().len(), 2 * 548);
+    assert_eq!(host.audio.samples().len(), 2 * (65724 / 128));
 }
 
 /// A 32 KiB MBC cartridge whose entry code keeps the machine busy: it

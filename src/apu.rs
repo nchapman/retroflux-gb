@@ -19,8 +19,10 @@ pub const DOTS_PER_SAMPLE: u32 = 128;
 const TICK: u32 = 2;
 /// Ticks in one frame sequencer step: 8192 dots.
 const STEP_TICKS: u16 = 4096;
-/// Samples kept for a host that has not drained yet: about two frames.
-const MAX_QUEUED_SAMPLES: usize = 1100;
+/// Bound undrained headless output, but fit a whole frontend step plus
+/// instruction overrun (including a speed switch or DMA stall).
+const MAX_QUEUED_SAMPLES: usize =
+    crate::machine::MAX_STEP_WITH_OVERRUN as usize / DOTS_PER_SAMPLE as usize;
 
 // Register offsets from $FF10.
 const NR10: usize = 0x00;
@@ -934,8 +936,7 @@ impl Apu {
             let right = scale(self.right_sum)
                 .round()
                 .clamp(i16::MIN as f64, i16::MAX as f64);
-            // A host that never drains must not grow the queue without end;
-            // two frames' worth covers every legitimate consumer.
+            // Headless cycle stepping may run indefinitely without draining.
             if self.samples.len() == MAX_QUEUED_SAMPLES {
                 self.samples.pop_front();
             }

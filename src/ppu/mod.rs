@@ -172,6 +172,9 @@ pub struct Ppu {
     line: u8,
     /// Dots since the line began, 0-455.
     dot: u16,
+    /// The bus applies LCDC at the end of its M-cycle. Line interrupts
+    /// see the start of that cycle, even after a later speed switch.
+    irq_lead: u16,
     mode: Mode,
     /// Rows of the window drawn so far, for the window's own coordinates.
     window_line: u8,
@@ -228,6 +231,7 @@ impl Ppu {
             vram_bank: 0,
             line: 0,
             dot: 0,
+            irq_lead: 4,
             mode: Mode::OamScan,
             window_line: 0,
             window_triggered: false,
@@ -303,10 +307,9 @@ impl Ppu {
         }
         // Gambatte reads at the start of the M-cycle (cpu.cpp READ),
         // our bus advances four dots before the first access instead.
-        (ppu.line, ppu.dot, ppu.ly) = match model {
-            Model::Dmg => (153, 396 - 4, 0),
-            Model::Cgb => (144, 164 - 4, 144),
-        };
+        (ppu.line, ppu.dot) = crate::post_boot::lcd_position(model);
+        ppu.dot -= ppu.irq_lead;
+        ppu.ly = if ppu.line == 153 { 0 } else { ppu.line };
         ppu.mode = Mode::Vblank;
         ppu.lyc_match = ppu.ly == ppu.lyc;
         ppu
@@ -360,7 +363,7 @@ impl Ppu {
 
     pub fn write(&mut self, address: u16, value: u8, interrupts: &mut Interrupts) {
         match address {
-            0xFF40 => self.write_lcdc(value, interrupts),
+            0xFF40 => self.write_lcdc(value, interrupts, 4),
             0xFF41 => {
                 // Bit 7 reads as 1; the low three bits are read-only.
                 // DMG quirk: the write acts as $FF for one M-cycle first, so
@@ -439,12 +442,13 @@ impl Ppu {
         }
     }
 
-    fn write_lcdc(&mut self, value: u8, interrupts: &mut Interrupts) {
+    pub(crate) fn write_lcdc(&mut self, value: u8, interrupts: &mut Interrupts, cycle_dots: u16) {
         let was_enabled = self.enabled();
         self.lcdc = value;
         match (was_enabled, self.enabled()) {
             (true, false) => self.turn_off(),
             (false, true) => {
+                self.irq_lead = cycle_dots;
                 self.line = 0;
                 self.dot = 0;
                 self.ly = 0;
@@ -473,6 +477,10 @@ impl Ppu {
         self.brief_hblank = false;
         self.bg_fifo.clear();
         self.obj_fifo.clear();
+        self.blank_frame();
+    }
+
+    pub(crate) fn blank_frame(&mut self) {
         self.frame.fill([Self::blank_color(self.model); WIDTH]);
     }
 
@@ -530,12 +538,7 @@ impl Ppu {
             self.mode = Mode::OamScan;
             self.evaluate_stat(interrupts);
         } else if self.line == VISIBLE_LINES {
-            // The scan for line 144 begins before the PPU notices it is in
-            // VBlank, so the OAM interrupt source is asserted for a moment.
-            self.mode = Mode::OamScan;
-            self.evaluate_stat(interrupts);
             self.mode = Mode::Vblank;
-            interrupts.request(VBLANK);
             self.evaluate_stat(interrupts);
         } else {
             self.mode = Mode::Vblank;
@@ -554,6 +557,24 @@ impl Ppu {
                 self.window_triggered = true;
             }
             self.compare_lyc(interrupts);
+        }
+        // Both ends of VBlank lead the readable mode by the LCDC
+        // write cycle. Keep the line-144 OAM pulse with mode 1 and
+        // VBlank (Mooneye vblank_stat_intr-GS and intr_1_2_timing-GS).
+        if self.dot == DOTS_PER_LINE - self.irq_lead {
+            if self.line == VISIBLE_LINES - 1 {
+                if self.stat & STAT_OAM_INT != 0 {
+                    self.evaluate_line_as(Mode::OamScan, interrupts);
+                }
+                interrupts.request(VBLANK);
+                self.evaluate_line_as(Mode::Vblank, interrupts);
+            } else if self.line == LINE_COUNT - 1
+                || (self.model.is_cgb() && self.line < VISIBLE_LINES)
+            {
+                // CGB also leads on regular OAM scans and spends one
+                // more M-cycle waking the CPU from HALT.
+                self.evaluate_line_as(Mode::OamScan, interrupts);
+            }
         }
         if self.line < VISIBLE_LINES {
             self.tick_visible(interrupts);
@@ -899,7 +920,7 @@ impl Ppu {
         + 2 * PaletteRam::STATE_BYTES
         + bool::SIZE
         + 13 * u8::SIZE
-        + u16::SIZE
+        + 2 * u16::SIZE
         + Mode::SIZE
         + u8::SIZE
         + 5 * bool::SIZE
@@ -943,6 +964,7 @@ impl Ppu {
             writer.put(register);
         }
         writer.put(self.dot);
+        writer.put(self.irq_lead);
         writer.put(self.mode);
         writer.put(self.window_line);
         for flag in [
@@ -1003,6 +1025,7 @@ impl Ppu {
         self.vram_bank = reader.get()?;
         self.line = reader.get()?;
         self.dot = reader.get()?;
+        self.irq_lead = reader.get()?;
         self.mode = reader.get()?;
         self.window_line = reader.get()?;
         self.window_triggered = reader.get()?;
@@ -1029,6 +1052,7 @@ impl Ppu {
             || self.line >= LINE_COUNT
             || self.ly >= LINE_COUNT
             || self.dot >= DOTS_PER_LINE
+            || !(self.irq_lead == 4 || (self.model.is_cgb() && self.irq_lead == 2))
             || self.hblank_dot >= DOTS_PER_LINE
             || self.window_line > VISIBLE_LINES
             || sprite_count > MAX_SPRITES
@@ -1078,6 +1102,22 @@ mod tests {
     }
 
     #[test]
+    fn double_speed_lcd_enable_retains_its_interrupt_phase_on_restore() {
+        let mut ppu = Ppu::new(Model::Cgb);
+        let mut interrupts = Interrupts::default();
+        ppu.write_lcdc(0, &mut interrupts, 2);
+        ppu.write_lcdc(0x91, &mut interrupts, 2);
+        let mut restored = Ppu::new(Model::Cgb);
+        restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+        for _ in 0..u32::from(VISIBLE_LINES) * u32::from(DOTS_PER_LINE) - 3 {
+            restored.tick(&mut interrupts);
+        }
+        assert_eq!(interrupts.flagged & VBLANK, 0);
+        restored.tick(&mut interrupts);
+        assert_eq!(interrupts.flagged & VBLANK, VBLANK);
+    }
+
+    #[test]
     fn mid_line_snapshot_matches_wire_size_and_resumes() {
         for model in [Model::Dmg, Model::Cgb] {
             let mut ppu = Ppu::new(model);
@@ -1087,7 +1127,7 @@ mod tests {
                 ppu.tick(&mut Interrupts::default());
             }
             let bytes = snapshot(&ppu);
-            assert_eq!(bytes.len(), 63_438);
+            assert_eq!(bytes.len(), 63_440);
             let mut restored = Ppu::new(model);
             let mut reader = Reader::new(&bytes);
             restored.load(&mut reader).unwrap();
@@ -1114,6 +1154,8 @@ mod tests {
             |p| p.line = LINE_COUNT,
             |p| p.ly = LINE_COUNT,
             |p| p.dot = DOTS_PER_LINE,
+            |p| p.irq_lead = 0,
+            |p| p.irq_lead = 2,
             |p| p.hblank_dot = u16::MAX,
             |p| p.window_line = VISIBLE_LINES + 1,
             |p| p.sprite_count = MAX_SPRITES + 1,
@@ -1294,17 +1336,24 @@ mod tests {
     }
 
     #[test]
-    fn vblank_interrupt_is_requested_as_line_144_begins() {
+    fn vblank_request_leads_the_mode_register_by_the_lcdc_write_cycle() {
         let mut ppu = Ppu::new(Model::Dmg);
         let mut interrupts = Interrupts::default();
-        // Walk to the end of line 143 in one-dot steps.
-        for _ in 0..144 * DOTS_PER_LINE as u32 - 1 {
+        // Walk to one dot before the line-144 request.
+        for _ in 0..144 * DOTS_PER_LINE as u32 - 4 - 1 {
             ppu.tick(&mut interrupts);
         }
         assert_eq!(interrupts.flagged & VBLANK, 0);
         ppu.tick(&mut interrupts);
         assert_eq!(interrupts.flagged & VBLANK, VBLANK, "at the line boundary");
         assert_eq!(ppu.read(0xFF44), 144);
+        assert_eq!(ppu.read(0xff41) & 3, 0);
+        interrupts.flagged = 0;
+        for _ in 0..4 {
+            ppu.tick(&mut interrupts);
+        }
+        assert_eq!(ppu.read(0xff41) & 3, 1);
+        assert_eq!(interrupts.flagged & VBLANK, 0);
         for _ in 0..LY_UPDATE_DOT {
             ppu.tick(&mut interrupts);
         }
@@ -1489,7 +1538,7 @@ mod tests {
         let mut ppu = Ppu::new(Model::Dmg);
         ppu.stat = STAT_VBLANK_INT | STAT_OAM_INT;
         let mut interrupts = Interrupts::default();
-        for _ in 0..DOTS_PER_LINE as u32 * VISIBLE_LINES as u32 - 1 {
+        for _ in 0..DOTS_PER_LINE as u32 * VISIBLE_LINES as u32 - 4 - 1 {
             ppu.tick(&mut interrupts);
         }
         interrupts.flagged = 0;
@@ -1500,7 +1549,7 @@ mod tests {
             "one request as line 144 begins"
         );
         interrupts.flagged = 0;
-        for _ in 0..DOTS_PER_LINE as u32 * 10 {
+        for _ in 0..DOTS_PER_LINE as u32 * 10 + 4 {
             ppu.tick(&mut interrupts);
         }
         assert_eq!(ppu.line, 0);

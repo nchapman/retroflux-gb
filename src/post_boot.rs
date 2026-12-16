@@ -20,6 +20,14 @@
 
 use crate::Model;
 
+/// LCD phase at the first opcode fetch (initstate.cpp, videoCycles).
+pub(crate) fn lcd_position(model: Model) -> (u8, u16) {
+    match model {
+        Model::Dmg => (153, 396),
+        Model::Cgb => (144, 164),
+    }
+}
+
 /// The pinned no-firmware startup state, not the contents of a boot ROM.
 pub(crate) fn video_ram(vram: &mut [u8; 0x4000], model: Model) {
     // Only the low plane of each tile row contains data.

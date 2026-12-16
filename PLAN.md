@@ -105,6 +105,25 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
   Use Gambatte's no-firmware CPU registers, not another CGB boot revision.
   Initialize WRAM, VRAM, OAM, HRAM, wave RAM and CGB palettes from the pinned
   `initstate.cpp` on load and soft reset. No boot firmware is required.
+- **Frontend steps.** Playback and movie tracing stop at the first instruction
+  boundary at or after a blit. The initial deadlines are T=65724 (DMG) and
+  T=70060 (CGB). After four lines off, the next scan is blank; a quicker
+  off/on skips a scan instead. Advance from the scheduled dot, not the
+  instruction's end. A CGB speed switch replaces the deadline with the
+  next mode-1 edge, or a frame of old-speed CPU ticks if the LCD is off.
+  Carry elapsed base dots against 70,224 per step.
+  A full frame ahead means consume the next controller snapshot but repeat
+  the picture without guest execution or audio. Raw `run_cycles` still
+  advances an explicit budget. A guest that prevents all blits by constantly
+  toggling LCDC gets a bounded return after four frame budgets rather than
+  hanging the host; this is a safety limit, not an observed Gambatte match.
+- **Interrupt entry at presentation.** The LCDC write cycle separates
+  VBlank entry and exit interrupts from the readable mode changes. Keep
+  the line-144 OAM pulse with the VBlank and mode-1 STAT requests (Mooneye
+  `vblank_stat_intr-GS` and `intr_1_2_timing-GS`). On CGB, account for
+  the OAM interrupt lead and one M-cycle
+  of HALT wake time together. A VBlank dispatch due at presentation must
+  push the return address in this step, before the next handler fetch.
 - **Double speed.** The PPU and HDMA stay on the base clock (the bus steps in
   4-dot units normally, 2 at double speed) while the CPU, timer, serial and
   OAM DMA run at the CPU rate.
@@ -126,17 +145,17 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
   so its hardware-measured delays carry over unchanged. Reads return each
   register with its mask, and `$FF` where hardware has nothing. The APU
   ticks on the base clock like the LCD, so it keeps its pitch at double
-  speed. One stereo sample is the mean of 64 two-dot mixes, every 128 dots;
-  the host takes a whole number per frame and the fraction carries over. A
+  speed. One stereo sample is the mean of 64 two-dot mixes, every 128 dots.
+  The host drains completed samples per blit; the APU carries the fraction. A
   DAC's 1/15 offset at digital zero is DC, which the console's coupled output
   removes, so it is not sampled; the high-pass itself is not modelled.
   Post-boot, channel 1 is still enabled at volume 0, as in `initstate.cpp`.
-- **Save states.** Version 5 includes the CGB memory at `$FEA0–$FEFF`,
-  pending stereo samples and identifies
-  the cartridge by the BLAKE3 digest of the entire ROM. The fixed-size image
-  must match the console model; older snapshots are incompatible. Battery RAM
-  is excluded because the SDK owns it as a separate channel. A rejected
-  image never touches the machine.
+- **Save states.** Version 6 stores the next blit, blanking flag and signed
+  pacing carry alongside the CGB memory at `$FEA0–$FEFF` and pending stereo
+  samples. It identifies the cartridge by the BLAKE3 digest of the entire
+  ROM. The fixed-size image must match the console model; older snapshots
+  are incompatible. Battery RAM is excluded because the SDK owns it as a
+  separate channel. A rejected image never touches the machine.
   This is deliberate: unlike Gambatte, loading a snapshot must not roll back
   newer battery saves. Test with fresh, isolated storage.
 
@@ -147,8 +166,8 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
 For [frame comparison](../retroflux/docs/diff.md) use the macOS ARM64
 **libretro** oracle at the revision below, SHA-256
 `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
-The measurements below use the RAM views and trace mapping from `03c8bf1`,
-the WRAM initialization below, and a CLI built from Retroflux `eb5095b`.
+The frame measurements use the handoff from `8cbc8a3` plus the event-based
+scheduler described above, and a CLI built from Retroflux `eb5095b`.
 Set `RETROFLUX_CLI` to select an isolated executable for `compare` and
 `verify`; both default to `../retroflux/target/debug/retroflux`.
 Model Auto, no firmware,
@@ -181,47 +200,38 @@ wall-clock values or opaque state blobs across cores.
 
 ### First differences (Gambatte vs Rust)
 
-All six self-comparisons matched. AV metadata matched for all 300 steps on
-all three ROMs. Save bytes also matched for all 300 steps on the battery
-cartridge, Blargg `dmg_sound/01-registers.gb`. Neither of those results implies
-video or audio equivalence.
+All six self-comparisons matched. The combined comparison still exits 1.
+Independent channel replays against the pinned build:
 
-**WRAM now matches at load on all three workloads.** At `03c8bf1` physical
-offset `$0000` (CPU `$C000`) was already different: `08` vs `00` on DMG,
-`FF` vs `00` on CGB. `src/bus/wram.rs` now applies the patterns and sparse
-corrections from `initstate.cpp` at load and on soft reset, as Gambatte's
-`full_init` does. Guard the entire 8/32 KiB with
-`post_boot_work_ram_matches_gambatte_in_every_bank`, not just the first byte.
-The subsequent startup work also initializes video RAM. Cartridge battery
-storage remains independent.
-
-The first remaining WRAM differences occur **after execution**. For each
-address, both movie bus traces show the **same write at the same CPU tick**
-but on opposite sides of a step boundary:
-
-| Workload | First WRAM difference (Gambatte vs Rust) | Write | Step (Gambatte vs Rust) |
+| Workload | Video, system RAM and AV metadata | Save RAM | First audio difference |
 | --- | --- | --- | --- |
-| dmg-acid2 | Step 1, `$CFFB`: `4F` vs `6A` | `6A` at T=65956 | 2 vs 1 |
-| 01-registers | Step 1, `$C800`: `FF` vs `30` | `30` at T=65752 | 2 vs 1 |
-| cgb-acid2 | Step 12, `$CFFD`: `DB` vs `CF` | `DB` at T=844240 | 12 vs 13 |
+| dmg-acid2 | 300/300 | Not requested | Step 1, sample 1 left: −1 vs 0 |
+| cgb-acid2 | 300/300 | Not requested | Step 1, sample 1 left: −1 vs 0 |
+| dmg_sound/01-registers | 300/300 | 300/300 | Step 1, sample 1 left: −1 vs 0 |
 
-Reproduce from step 1 with 45,000 DMG or 205,000 CGB bus events as below.
-Inspect writes to the listed CPU addresses, not just the first trace error.
-This explains these bytes, not the entire access stream. The independent
-video and audio runs still show:
+System RAM also matches at load. At `03c8bf1` the very first WRAM byte
+already differed. Keep `post_boot_work_ram_matches_gambatte_in_every_bank`
+and the video/OAM/HRAM digest tests. At `8cbc8a3` both cores wrote the
+same bytes at the same CPU ticks but the old fixed step budget put those
+writes on different sides of the boundary. Examples: `$CFFB` at T=65956
+on dmg-acid2 (step 2 vs 1) and `$CFFD` at T=844240 on cgb-acid2 (step
+12 vs 13). Compare guest writes before blaming the memory map.
 
-| Workload | First different video pixel | First different audio sample |
-| --- | --- | --- |
-| dmg-acid2 | Step 1, (32,64): `#004108` vs `#5a8200` | Step 1, sample 1 left: −1 vs 0 |
-| 01-registers | Step 4, (32,64): `#004108` vs `#5a8200` | Step 1, sample 1 left: −1 vs 0 |
-| cgb-acid2 | Step 13, (122,0): `#fffbff` vs `#6bbaff` | Step 1, sample 1 left: −1 vs 0 |
+**Scripted input probes, not gameplay acceptance:** on the pinned Tetris
+and Tetris DX cartridges from `tests/smoke-games.txt`, both video and
+WRAM matched for 600 steps on each. Before aligning interrupt entry,
+Tetris first differed at step 13 (WRAM offset `$0FFD`, `ED` vs `CD`) and
+Tetris DX at step 33 (`$1FFD`, `83` vs `7E`). The differing byte was the
+low byte of the return address pushed at VBlank in both cases.
+Reference self-replays matched. To reproduce,
+use the same per-side options and uncompressed content, comparing `system`
+and `video` separately with these `diff` arguments instead of a movie:
 
-- **DMG startup:** the map and tile at (32,64) are now present. On
-  dmg-acid2, LCDC is disabled at T=65796, after Gambatte's first blit
-  but before the end of the port's fixed budget. This clears the Rust frame.
-- **CGB startup:** the first fetch now agrees at `$0100`: AF/BC/DE/HL
-  `11B0/0013/00D8/014D`. The first differing movie instruction on cgb-acid2
-  is #10498 (T=70228), the same fetch attributed to steps 1 vs 2.
+```text
+--frames 600 --press 160-164:start --press 230-234:start --press 310-314:start \
+  --press 390-394:start --press 470-480:right --press 495-498:a --press 515-545:down
+```
+
 - **Audio:** the export averages 64 internal samples, unlike Gambatte's sinc
   resampler. Compare the pre-filter mix, DC convention and startup history
   before attributing the first sample to the filter or to a channel. Sound
@@ -238,7 +248,7 @@ cargo build --locked --release --features trace --example rft
 rf=../retroflux/target/debug/retroflux
 dir=target/comparison.XXXXXXXX  # replace with this run's directory
 rom=target/acid2/dmg-acid2.gb
-set -- --model dmg --instructions 20000 --replay-input "$dir/dmg-acid2.gb.rfm" "$rom"
+set -- --model dmg --instructions 50000 --replay-input "$dir/dmg-acid2.gb.rfm" "$rom"
 "$rf" trace --adapter ../retroflux/target/gambatte-trace --output "$dir/ref.rft" "$@"
 target/release/examples/rft --output "$dir/port.rft" "$@"
 "$rf" diff-trace --reference "$dir/ref.rft" --candidate "$dir/port.rft" --history 3
@@ -256,12 +266,12 @@ difference, not for isolating unrelated CPU or rendering errors.
 - The DMG bus trace exposed incorrect LY reads at T=468 and 1876. Starting
   in late VBlank and accounting for the access phase fixed both. Keep
   `acid2_first_ly_reads_match_the_post_boot_bus_traces` and double-speed LY
-  coverage. The first movie mismatch is now **step attribution**: at T=65728,
-  instruction 6160 / bus event 14379, the same fetch at `$4804` belongs to
-  step 2 vs 1. Gambatte runs to a blit and may duplicate a frame; Rust steps
-  to cumulative 70,224-dot deadlines. This affects when new input is visible.
-- Without a movie the first **50,000 DMG instruction records match**, including
-  timing. The first different bus event is 14387 (CGB: 37). On untaken
+  coverage. The first **50,000 instruction records** of both acid2
+  movies now match including timing and step attribution (formerly the
+  first CGB fetch, then #10498, and DMG #6160). A synthetic LCD toggle
+  repeats step 2; the first subsequent action-row read is on step 3 at
+  T=144144. See `duplicate_consumes_a_movie_step_but_only_the_next_input_reaches_the_guest`.
+- The first different movie bus event is DMG #14387 (CGB: #37). On untaken
   `JR NZ`, Rust reads the displacement at `$4805`; Gambatte's `cpu.cpp` case
   `0x20` advances PC and time without a read. The next opcode can agree even
   though the access streams differ. Don't suppress events in the writer.
@@ -313,9 +323,11 @@ oracle are patched. Its bounded `runFor` calls are not frontend steps.
   difference or matching revision and duration **per channel**. The 15-game
   smoke gate and three neutral movies do not establish gameplay parity.
 - [x] Match initial physical WRAM and localize its next differences to step boundaries.
-- [ ] Close remaining startup gaps, then step boundaries and input sampling,
-  CPU bus events, LCD timing, audio, and cartridge/RTC behaviour. Re-run
-  strict comparisons and regression gates after each isolated change.
+- [x] Match cartridge entry, step boundaries and input sampling on the
+  measured probes. Preserve the two 50,000-instruction matches.
+- [ ] Investigate CPU bus events, LCD timing, audio and cartridge/RTC
+  behaviour. Re-run strict comparisons and regression gates after each
+  isolated change.
 - [ ] Require a reproducible clean matching revision for each exercised
   scenario before new accuracy work. Report exceptions separately: keep
   the additional Mooneye passes, HuC3 handshake and SDK battery policy
@@ -323,7 +335,7 @@ oracle are patched. Its bounded `runFor` calls are not frontend steps.
 
 ### Deferred investigations
 
-1. Close the startup, step timing and audio gaps above. Check post-boot APU
+1. Check the remaining audio differences, including post-boot APU
    phase, noise trigger and high shifts, and envelope timing independently.
    Add gameplay movies and preserve per-channel matching revisions.
 2. Check cartridge types `08/09/EA`, header checksums and model selection,

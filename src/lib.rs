@@ -38,4 +38,3 @@ pub use state::StateError;
 pub const DOTS_PER_SECOND: usize = 4_194_304;
 pub const DOTS_PER_FRAME: usize = ppu::DOTS_PER_LINE as usize * ppu::LINE_COUNT as usize;
 pub const SAMPLE_RATE: usize = 32_768;
-const DOTS_PER_SAMPLE: usize = DOTS_PER_SECOND / SAMPLE_RATE;

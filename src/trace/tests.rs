@@ -65,6 +65,22 @@ fn tracing_and_sdk_playback_start_with_the_same_unwritten_ram() {
 }
 
 #[test]
+fn cgb_line_zero_oam_wake_includes_one_idle_m_cycle() {
+    // Set SP=$d000, enable the STAT OAM source, clear IF, enable STAT and HALT.
+    let events = accesses(
+        &[
+            0x31, 0, 0xd0, 0x3e, 32, 0xe0, 0x41, 0xaf, 0xe0, 0x0f, 0x3e, 2, 0xea, 0xff, 0xff, 0xfb,
+            0, 0x76, 0x18, 0xfe,
+        ],
+        Model::Cgb,
+        24,
+    );
+    assert!(events.contains(&(4408, Write, 0xcfff, 1)), "{events:?}");
+    assert!(events.contains(&(4412, Write, 0xcffe, 0x12)));
+    assert!(events.contains(&(4420, Fetch, 0x48, 0)));
+}
+
+#[test]
 fn cb_uses_original_registers_and_both_actual_fetches() {
     // LD A,$10; SWAP A; JR -2
     let program = [0x3e, 0x10, 0xcb, 0x37, 0x18, 0xfe];
@@ -207,11 +223,11 @@ fn movie_preserves_prefix_time_and_samples_the_next_buttons() {
     assert_eq!(
         events,
         [
-            (2, 70232, 0x106, 0x18),
-            (2, 70236, 0x107, 0xfc),
-            (2, 70244, 0x104, 0xf0),
-            (2, 70248, 0x105, 0),
-            (2, 70252, 0xff00, 0xde)
+            (2, 65732, 0x104, 0xf0),
+            (2, 65736, 0x105, 0),
+            (2, 65740, 0xff00, 0xde),
+            (2, 65744, 0x106, 0x18),
+            (2, 65748, 0x107, 0xfc)
         ]
     );
 }
@@ -236,29 +252,44 @@ fn halt_wait_does_not_fill_a_short_movie_with_fake_records() {
 }
 
 #[test]
-fn movie_steps_follow_the_port_even_when_gambatte_would_duplicate_a_frame() {
-    // Delay 8200 ticks, toggle LCDC off and on, then loop. The reference
-    // duplicates step 2 but the SDK port continues executing instructions.
+fn duplicate_consumes_a_movie_step_but_only_the_next_input_reaches_the_guest() {
+    use retroflux_sdk::{Button, Content};
+    use retroflux_test_host::TestHost;
+
+    // Delay 8200 ticks, toggle LCDC briefly and copy the action row to WRAM.
     let bytes = rom(&[
-        6, 0, 5, 0x20, 0xfd, 6, 0, 5, 0x20, 0xfd, 0xaf, 0xe0, 0x40, 0x3e, 0x91, 0xe0, 0x40, 0,
-        0x18, 0xfd,
+        6, 0, 5, 0x20, 0xfd, 6, 0, 5, 0x20, 0xfd, 0xaf, 0xe0, 0x40, 0x3e, 0x91, 0xe0, 0x40, 0x3e,
+        0x10, 0xe0, 0, 0xf0, 0, 0xea, 0, 0xc0, 0x18, 0xf9,
     ]);
+    let mut host = TestHost::<GameBoy>::load(Content::Bytes(&bytes)).unwrap();
+    host.run_frames(1).unwrap();
+    assert_eq!(host.session().system_ram()[0], 0xdf);
+    let samples = host.audio.samples().len();
+    for (button, expected) in [(Button::A, 0xdf), (Button::B, 0xdd)] {
+        host.input.push([((0, button.control()), 1)].into());
+        host.run_frames(1).unwrap();
+        assert_eq!(host.session().system_ram()[0], expected);
+        if button == Button::A {
+            assert_eq!(host.audio.samples().len(), samples);
+        }
+    }
+
+    // Gambatte's first JOYP read and WRAM write after the duplicate.
     let gb = GameBoy::new(&bytes, ModelPreference::Auto).unwrap();
-    let mut native = gb.clone();
-    native.run_cycles(DOTS_PER_FRAME as u32);
-    run(
-        gb,
-        Format::Instructions,
-        1,
-        Some(&[0, 1, 2]),
-        2,
-        |step, record| {
-            let Record::Instruction(i) = record else {
-                panic!()
-            };
-            assert_eq!((step, i.ticks, i.pc), (2, native.dots(), native.cpu().pc));
-            Ok(())
-        },
-    )
+    let mut accesses = Vec::new();
+    run(gb, Format::Bus, 9, Some(&[0, 1, 2]), 2, |step, record| {
+        let Record::Bus(e) = record else { panic!() };
+        if e.address == 0xff00 || e.address == 0xc000 {
+            accesses.push((step, e.ticks, e.kind, e.address, e.data));
+        }
+        Ok(())
+    })
     .unwrap();
+    assert_eq!(
+        accesses,
+        [
+            (3, 144144, Read, 0xff00, 0xdd),
+            (3, 144160, Write, 0xc000, 0xdd)
+        ]
+    );
 }

@@ -9,7 +9,7 @@ use std::fmt;
 /// Byte marker at the start of every image.
 pub const MAGIC: [u8; 4] = *b"RFGB";
 /// Bumped whenever the layout changes; older images are then refused.
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 /// Magic, version, the cartridge identity and two reserved zero bytes.
 pub const HEADER_BYTES: usize = MAGIC.len() + u16::SIZE + blake3::OUT_LEN + 2;
 
@@ -151,7 +151,7 @@ macro_rules! primitive {
     )*};
 }
 
-primitive!(u8, u16, u32, u64, i16);
+primitive!(u8, u16, u32, u64, i16, i64);
 
 impl StateValue for bool {
     const SIZE: usize = 1;

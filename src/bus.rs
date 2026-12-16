@@ -2,7 +2,10 @@
 //! timed component: the LCD controller, audio, timer, serial port and OAM DMA.
 //! The bus is where the machine's clock lives.
 
+mod blit;
 mod wram;
+
+use blit::BlitClock;
 
 use crate::apu::Apu;
 use crate::cartridge::Cartridge;
@@ -53,6 +56,7 @@ pub struct Bus {
     pub(crate) probe: Option<crate::trace::Probe>,
     /// Base-clock dots since power-on; four per M-cycle, two at double speed.
     dots: u64,
+    blit: BlitClock,
 }
 
 impl Bus {
@@ -78,6 +82,7 @@ impl Bus {
             #[cfg(feature = "trace")]
             probe: None,
             dots: 0,
+            blit: BlitClock::post_boot(model, 0),
         };
         bus.enter_post_boot_state();
         bus
@@ -104,6 +109,10 @@ impl Bus {
         self.timer = Timer::post_boot();
         self.serial = Serial::new(self.model.is_cgb());
         self.apu = Apu::post_boot(self.model);
+    }
+
+    pub(crate) fn take_blit(&mut self) -> bool {
+        self.blit.take(self.dots, &mut self.ppu)
     }
 
     /// Base-clock dots since power-on, independent of CPU speed.
@@ -195,6 +204,8 @@ impl Bus {
         if self.model.is_cgb() && self.speed_switch_armed {
             self.double_speed = !self.double_speed;
             self.speed_switch_armed = false;
+            self.blit
+                .speed_changed(self.dots, self.ppu.lcd_enabled(), self.double_speed);
             // The CPU is held for 2050 M-cycles while the clock settles.
             self.pass_dots(SPEED_SWITCH_DOTS);
         }
@@ -222,8 +233,9 @@ impl Bus {
             probe.write(address, value);
         }
         let step = self.cycles_per_m_cycle();
+        let write_dot = self.dots;
         self.pass_dots_without_audio(step);
-        self.poke(address, value);
+        self.poke_at(address, value, write_dot);
         self.apu.tick(step);
     }
 
@@ -242,7 +254,7 @@ impl Bus {
         self.peek_raw(address)
     }
 
-    pub fn poke(&mut self, address: u16, value: u8) {
+    fn poke_at(&mut self, address: u16, value: u8, write_dot: u64) {
         if self.dma.is_blocking() {
             if self.dma.conflicts_with(address)
                 && let Some(index) = self.dma.current_index()
@@ -254,7 +266,7 @@ impl Bus {
                 return;
             }
         }
-        self.poke_raw(address, value);
+        self.poke_raw_at(address, value, write_dot);
     }
 
     /// Address decode without timing or DMA rules.
@@ -275,7 +287,12 @@ impl Bus {
         }
     }
 
-    pub fn poke_raw(&mut self, address: u16, value: u8) {
+    #[cfg(test)]
+    fn poke_raw(&mut self, address: u16, value: u8) {
+        self.poke_raw_at(address, value, self.dots);
+    }
+
+    fn poke_raw_at(&mut self, address: u16, value: u8, write_dot: u64) {
         match address {
             0x0000..=0x7FFF => self.cartridge.write_rom(address, value),
             0x8000..=0x9FFF => self.ppu.write_vram(address, value),
@@ -290,7 +307,7 @@ impl Bus {
                     self.oam_tail[usize::from(address - 0xfea0)] = value;
                 }
             }
-            0xFF00..=0xFF7F => self.write_io(address, value),
+            0xFF00..=0xFF7F => self.write_io(address, value, write_dot),
             0xFF80..=0xFFFE => self.hram[(address - 0xFF80) as usize] = value,
             0xFFFF => self.interrupts.enabled = value,
         }
@@ -344,7 +361,7 @@ impl Bus {
         }
     }
 
-    fn write_io(&mut self, address: u16, value: u8) {
+    fn write_io(&mut self, address: u16, value: u8, write_dot: u64) {
         match address {
             0xFF00 => self.joypad.write(value),
             0xFF01 => self.serial.write_sb(value),
@@ -358,8 +375,14 @@ impl Bus {
             0xFF46 => self.dma.start(value),
             0xFF40 => {
                 let was_enabled = self.ppu.lcd_enabled();
-                self.ppu.write(address, value, &mut self.interrupts);
-                if was_enabled && !self.ppu.lcd_enabled() {
+                let cycle_dots = self.cycles_per_m_cycle() as u16;
+                self.ppu.write_lcdc(value, &mut self.interrupts, cycle_dots);
+                let enabled = self.ppu.lcd_enabled();
+                if was_enabled != enabled {
+                    // The CPU drives LCDC at the start of the write cycle.
+                    self.blit.lcd_changed(enabled, write_dot);
+                }
+                if was_enabled && !enabled {
                     let mut hdma = core::mem::take(&mut self.hdma);
                     hdma.lcd_disabled(self);
                     self.hdma = hdma;
@@ -403,6 +426,7 @@ impl Bus {
         self.apu = Apu::new(self.model);
         self.joypad = Joypad::default();
         self.ppu.reset();
+        self.blit = BlitClock::post_boot(self.model, self.dots);
         self.cartridge.reset_mapper();
         self.dma = OamDma::post_boot(self.model);
         self.hdma = Hdma::default();
@@ -430,7 +454,8 @@ impl Bus {
         + 0x7F
         + 2 * bool::SIZE
         + Apu::STATE_BYTES
-        + u64::SIZE;
+        + 2 * u64::SIZE
+        + bool::SIZE;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
         self.interrupts.save(writer);
@@ -451,6 +476,8 @@ impl Bus {
         writer.put(self.speed_switch_armed);
         self.apu.save(writer);
         writer.put(self.dots);
+        writer.put(self.blit.next);
+        writer.put(self.blit.blank);
     }
 
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
@@ -482,7 +509,10 @@ impl Bus {
         self.speed_switch_armed = reader.get()?;
         self.apu.load(reader)?;
         self.dots = reader.get()?;
-        if wram_bank >= WRAM_BANKS
+        self.blit.next = reader.get()?;
+        self.blit.blank = reader.get()?;
+        if !self.blit.valid_at(self.dots)
+            || wram_bank >= WRAM_BANKS
             || (!self.model.is_cgb()
                 && (self.double_speed || self.speed_switch_armed || wram_bank != 1))
             || self.dots > u64::MAX / 2
@@ -544,6 +574,7 @@ mod tests {
                 let dots = 4 * (1 + (seed >> 8) % 256);
                 for machine in [&mut original, &mut restored] {
                     machine.pass_dots(dots);
+                    machine.take_blit();
                 }
                 assert_eq!(original.peek_raw(address), restored.peek_raw(address));
                 original.save(&mut Writer::new(&mut image));
@@ -622,7 +653,7 @@ mod tests {
         cgb.write(0xff46, 0xc0);
         cgb.pass_dots(16);
         assert_eq!(cgb.peek(0xfea0), 0xff);
-        cgb.poke(0xfea0, 0);
+        cgb.poke_at(0xfea0, 0, cgb.dots());
         assert_eq!(cgb.peek_raw(0xfea0), 0x34);
     }
 
@@ -777,6 +808,24 @@ mod tests {
     }
 
     #[test]
+    fn lcdc_deadline_uses_write_start_even_when_hdma_stalls_the_cycle() {
+        let mut bus = bus(Model::Cgb);
+        setup_vram_copy(&mut bus);
+        bus.poke_raw(0xff55, 0x80);
+        bus.pass_dots(10 * 456 - 160 + 252);
+        let write_start = bus.dots();
+        bus.write(0xff40, 0);
+        assert_eq!(bus.dots() - write_start, 4 + 32);
+        // Re-enable just past the four-line off event, not four lines
+        // after the DMA finished. The next scan must be blank.
+        bus.pass_dots(4 * 456 - 36);
+        assert!(!bus.take_blit());
+        bus.write(0xff40, 0x91);
+        bus.pass_dots(144 * 456 - 4);
+        assert!(bus.take_blit());
+    }
+
+    #[test]
     fn hblank_dma_copies_one_block_per_visible_line_and_can_be_cancelled() {
         for cancel in [false, true] {
             let mut bus = bus(Model::Cgb);
@@ -849,7 +898,7 @@ mod tests {
             0xFF,
             "OAM reads as $FF until the copy ends"
         );
-        bus.poke(0xFE00, 0x77);
+        bus.poke_at(0xFE00, 0x77, bus.dots());
         assert_eq!(
             bus.ppu.oam[0], 0x5A,
             "OAM writes are dropped during the copy"
