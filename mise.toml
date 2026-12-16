@@ -31,3 +31,7 @@ run = [
     "sh tools/build-reference.sh",
     "cargo test --locked --test mooneye -- --ignored --exact reference_dmg --nocapture",
 ]
+
+[tasks.verify]
+description = "All four gates: check, Mooneye vs the reference, the sample, export parity and persistence, and the retroflux CLI"
+run = "sh tools/verify.sh"
