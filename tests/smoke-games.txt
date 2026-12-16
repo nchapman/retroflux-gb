@@ -2,11 +2,8 @@
 # native core. Each line is `blake3-of-rom  <zip under $RETROFLUX_GB_ROMS>`;
 # the zip holds exactly one ROM. No ROM is ever committed. Chosen to cover
 # DMG and CGB models, ROM-only, MBC1 (+RAM), MBC2, MBC3 (+RTC), MBC5 (+RAM)
-# and HuC1 (+RAM).
-# Playability sample: commercial games that must boot and run through the
-# native core. Each line is `blake3-of-rom  <zip under $RETROFLUX_GB_ROMS>`;
-# the zip holds exactly one ROM. No ROM is ever committed. Regenerate lines
-# with `cargo run --example smoke-digests -- <rom root> <zip>...`.
+# and HuC1 (+RAM). Regenerate lines with
+# `cargo run --example smoke-digests -- <rom root> <zip>...`.
 #
 # DMG games: ROM-only, MBC1, MBC1+RAM, MBC2, MBC3, MBC3+RTC?, HuC1+RAM, MBC5.
 # CGB games (run as CGB by the Auto model): MBC1+RAM, MBC5+RAM, MBC3+RTC.

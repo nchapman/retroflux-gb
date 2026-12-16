@@ -41,7 +41,8 @@ fi
 roms=${RETROFLUX_GB_ROMS:-"$HOME/Desktop"}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/retroflux-gb-verify.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-grep -v '^#' tests/smoke-games.txt | sed 's/^[0-9a-f]*  //' > "$tmp/sample.txt"
+grep -v '^#' tests/smoke-games.txt | grep -v '^[[:space:]]*$' \
+    | sed 's/^[0-9a-f]*  //' > "$tmp/sample.txt"
 ran=0
 while IFS= read -r zip; do
     rm -rf "$tmp/game"
