@@ -6,7 +6,7 @@ use crate::{
 };
 use retroflux_sdk::{
     AvInfo, Button, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
-    InputDescriptor, Pixels, Step, StereoSample,
+    InputDescriptor, Joypad, Pixels, Step, StereoSample,
 };
 
 pub const MODEL_OPTION: &str = "retroflux_gb_model";
@@ -126,17 +126,7 @@ impl Emulator for GameBoy {
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         self.pull_persistence(frame);
-        let pad = frame.joypad(0);
-        self.set_buttons(Buttons {
-            actions: button(pad, Button::A, joypad::A)
-                | button(pad, Button::B, joypad::B)
-                | button(pad, Button::Select, joypad::SELECT)
-                | button(pad, Button::Start, joypad::START),
-            directions: button(pad, Button::Right, joypad::RIGHT)
-                | button(pad, Button::Left, joypad::LEFT)
-                | button(pad, Button::Up, joypad::UP)
-                | button(pad, Button::Down, joypad::DOWN),
-        });
+        self.set_buttons(frame.joypad(0).into());
 
         self.advance_frame();
         frame.present(Pixels::Rgb565(self.frame()));
@@ -159,6 +149,19 @@ impl Emulator for GameBoy {
 
     fn reset(&mut self) {
         self.reset_machine();
+    }
+
+    fn system_ram(&self) -> &[u8] {
+        self.bus.work_ram(self.ram_layout())
+    }
+
+    fn video_ram(&self) -> &[u8] {
+        let vram = &self.bus.ppu.vram;
+        if self.ram_layout().is_cgb() {
+            &vram[..]
+        } else {
+            &vram[..0x2000]
+        }
     }
 
     fn save_ram_bytes(&self) -> usize {
@@ -187,7 +190,23 @@ impl Emulator for GameBoy {
     }
 }
 
-fn button(pad: retroflux_sdk::Joypad, button: Button, bit: u8) -> u8 {
+// Playback and native movie traces must apply the same P1 mapping.
+impl From<Joypad> for Buttons {
+    fn from(pad: Joypad) -> Self {
+        Self {
+            actions: button(pad, Button::A, joypad::A)
+                | button(pad, Button::B, joypad::B)
+                | button(pad, Button::Select, joypad::SELECT)
+                | button(pad, Button::Start, joypad::START),
+            directions: button(pad, Button::Right, joypad::RIGHT)
+                | button(pad, Button::Left, joypad::LEFT)
+                | button(pad, Button::Up, joypad::UP)
+                | button(pad, Button::Down, joypad::DOWN),
+        }
+    }
+}
+
+fn button(pad: Joypad, button: Button, bit: u8) -> u8 {
     if pad.pressed(button) { bit } else { 0 }
 }
 

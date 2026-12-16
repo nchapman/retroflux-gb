@@ -3,7 +3,7 @@
 //! Use --bus-events instead for accesses. For movies, add
 //! --replay-input route.rfm [--from-frame 600]. See ../retroflux/docs/traces.md.
 
-use retroflux_trace::sm83::{Format, Model, movie::Movie};
+use retroflux_trace::sm83::{Format, Model};
 use std::{
     env, fs,
     io::{BufWriter, Read},
@@ -66,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("expected a 32 KiB to 8 MiB uncompressed cartridge".into());
     }
     let movie = replay
-        .map(|path| Movie::open(&path, &bytes, first.unwrap_or(1)))
+        .map(|path| retroflux_gb::trace::open_movie(&path, &bytes, first.unwrap_or(1)))
         .transpose()?;
     let out = BufWriter::new(fs::File::create_new(&output)?);
     if let Err(error) =

@@ -29,6 +29,7 @@ retroflux-trace = { path = "../retroflux/crates/retroflux-trace", optional = tru
 retroflux-sdk = { path = "../retroflux/crates/retroflux-sdk" }
 
 [dev-dependencies]
+tempfile = "3"
 retroflux-test-host = { path = "../retroflux/crates/retroflux-test-host" }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

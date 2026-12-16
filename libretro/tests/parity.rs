@@ -9,7 +9,7 @@ use std::{fs, process::Command};
 use retroflux_audio::AudioRecorder;
 use retroflux_core::{Button, Control, Device, Host, Rtc, SaveRam, SaveState, Step};
 use retroflux_input::ScriptedInput;
-use retroflux_libretro::{Directories, LibretroCore};
+use retroflux_libretro::{Directories, LibretroCore, MemoryRegion};
 use retroflux_runtime::{AvHistory, run_steps};
 use retroflux_sdk::Content;
 use retroflux_test_host::TestHost;
@@ -82,12 +82,43 @@ impl Pair {
             .read_rtc(&mut exported.host(), &mut exported_rtc)
             .unwrap();
         assert_eq!(exported_rtc, native_rtc, "clock at power-on");
-        Self {
+        let mut pair = Self {
             native,
             exported,
             session,
             frame: 0,
             _directory: temp,
+        };
+        pair.check_ram();
+        pair
+    }
+
+    // Reacquire the two views independently at every boundary. Neither
+    // the native allocation nor the plugin's snapshot pointer is stable.
+    fn check_ram(&mut self) {
+        for region in [MemoryRegion::SystemRam, MemoryRegion::VideoRam] {
+            let exported = self
+                .session
+                .read_memory(&mut self.exported.host(), region)
+                .unwrap();
+            let native = match region {
+                MemoryRegion::SystemRam => self.native.session().system_ram(),
+                MemoryRegion::VideoRam => self.native.session().video_ram(),
+                _ => unreachable!(),
+            };
+            assert!(!native.is_empty(), "{region:?} unavailable");
+            assert_eq!(
+                exported.len(),
+                native.len(),
+                "{region:?} at frame {}",
+                self.frame
+            );
+            if let Some(i) = exported.iter().zip(native).position(|(a, b)| a != b) {
+                panic!(
+                    "{region:?} at frame {}, offset {i:#06x}: export {:#04x}, native {:#04x}",
+                    self.frame, exported[i], native[i]
+                );
+            }
         }
     }
 
@@ -141,6 +172,7 @@ impl Pair {
             Step::Continue
         );
         self.frame += 1;
+        self.check_ram();
         assert_eq!(
             self.exported.video.presentations(),
             self.native.video.presentations()
@@ -214,6 +246,19 @@ fn exported_core_matches_native_frame_by_frame() {
     }
     pair.check_input(&[(Button::A, 8), (Button::Up, 4)], [0xDE, 0xEB, 0xCA, 0xFF]);
     pair.check_input(&[(Button::Up, 4)], [0xDF, 0xEB, 0xCB, 0xFF]);
+    // The native trace mapper must see this same raw chord as all four
+    // directions, not Gambatte's turbo A/B and cancelled directions.
+    pair.check_input(
+        &[
+            (Button::X, 9),
+            (Button::Y, 1),
+            (Button::Up, 4),
+            (Button::Down, 5),
+            (Button::Left, 6),
+            (Button::Right, 7),
+        ],
+        [0xDF, 0xE0, 0xC0, 0xFF],
+    );
     pair.check_input(&[], released);
     pair.run(150);
     assert!(
@@ -235,6 +280,7 @@ fn exported_core_matches_native_frame_by_frame() {
     pair.session
         .restore_state(&mut pair.exported.host(), &native_state)
         .unwrap();
+    pair.check_ram();
     pair.run(60);
 
     // Battery RAM seen by both cores after the game has written to it.
@@ -249,7 +295,17 @@ fn exported_core_matches_native_frame_by_frame() {
     // Reset returns both machines to the same starting point.
     pair.native.reset().unwrap();
     pair.session.reset(&mut pair.exported.host()).unwrap();
+    pair.check_ram();
     pair.run(120);
+
+    // A live option change rebuilds the machine, but the exporter pinned
+    // the DMG memory layout before the first frame.
+    let key = retroflux_gb::MODEL_OPTION;
+    pair.native.session().set_option(key, "CGB").unwrap();
+    pair.session.set_option(key, "CGB").unwrap();
+    pair.step();
+    assert_eq!(pair.native.session().system_ram().len(), 8192);
+    assert_eq!(pair.native.session().video_ram().len(), 8192);
 }
 
 /// The loader admits one libretro core per process, so every game gets a

@@ -1196,6 +1196,7 @@ dependencies = [
  "retroflux-sdk",
  "retroflux-test-host",
  "retroflux-trace",
+ "tempfile",
  "zip",
 ]
 

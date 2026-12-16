@@ -1,5 +1,7 @@
 //! Execution, frame pacing, inspection and transactional snapshots.
 
+use std::sync::OnceLock;
+
 use crate::bus::Bus;
 use crate::cartridge::Cartridge;
 use crate::cpu::Cpu;
@@ -30,6 +32,9 @@ pub struct GameBoy {
     pub(crate) cpu: Cpu,
     pub(crate) bus: Bus,
     model: Model,
+    // Host observation metadata, not emulated state. Keep both view sizes
+    // fixed across reset, restore and live model changes.
+    ram_layout: OnceLock<Model>,
     dots_into_frame: usize,
     audio_remainder: usize,
 }
@@ -112,6 +117,7 @@ impl GameBoy {
             cpu: Cpu::post_boot(model),
             bus: Bus::new(cartridge, model),
             model,
+            ram_layout: OnceLock::new(),
             dots_into_frame: 0,
             audio_remainder: 0,
         })
@@ -119,6 +125,12 @@ impl GameBoy {
 
     pub fn model(&self) -> Model {
         self.model
+    }
+
+    /// Startup options are applied after construction, before the export
+    /// first asks for memory sizes. Both views share that first selection.
+    pub(crate) fn ram_layout(&self) -> Model {
+        *self.ram_layout.get_or_init(|| self.model)
     }
 
     /// Inspect registers without exposing the live CPU.

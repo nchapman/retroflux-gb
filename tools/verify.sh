@@ -35,8 +35,8 @@ step "5/5 end-to-end: the retroflux CLI runs the sample through the cdylib"
 core=target/release/libretroflux_gb_libretro.dylib
 cargo build --locked --release --lib -p retroflux-gb-libretro
 test -f "$core"
-cli=../retroflux/target/debug/retroflux
-if [ ! -x "$cli" ]; then
+cli=${RETROFLUX_CLI:-../retroflux/target/debug/retroflux}
+if [ ! -x "$cli" ] && [ -z "${RETROFLUX_CLI:-}" ]; then
     (cd ../retroflux && cargo build --locked -p retroflux)
 fi
 roms=${RETROFLUX_GB_ROMS:-"$HOME/Desktop"}

@@ -278,6 +278,12 @@ impl Bus {
         }
     }
 
+    /// Physical WRAM banks, excluding the echo at $E000-$FDFF.
+    pub(crate) fn work_ram(&self, layout: Model) -> &[u8] {
+        let banks = if layout.is_cgb() { WRAM_BANKS } else { 2 };
+        &self.wram[..banks * WRAM_BANK_SIZE]
+    }
+
     fn wram_offset(&self, address: u16) -> usize {
         let bank = if address & 0x1000 == 0 {
             0

@@ -22,6 +22,89 @@ fn load() -> Host {
 }
 
 #[test]
+fn memory_views_show_all_physical_banks_without_mirrors() {
+    for cgb in [false, true] {
+        let mut image = rom(0);
+        image[0x143] = if cgb { 0xc0 } else { 0 };
+        fix_header_checksum(&mut image);
+        let mut code = vec![0xaf, 0xe0, 0x40]; // disable LCD for VRAM writes
+        let mut store = |address: u16, value| {
+            let [lo, hi] = address.to_le_bytes();
+            code.extend([0x3e, value, 0xea, lo, hi]);
+        };
+        let banks = if cgb { 8 } else { 2 };
+        store(0xe123, 0xa0); // echo of $C123
+        for bank in 1..banks {
+            store(0xff70, bank);
+            store(0xd456, 0xa0 + bank);
+        }
+        store(0xff70, 3);
+        store(0xf789, 0xbb); // echo of $D789 in the currently selected bank
+        store(0x8001, 0x55);
+        if cgb {
+            store(0xff4f, 1);
+            store(0x8001, 0xaa);
+        }
+        code.push(0x76); // HALT
+        image[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
+        image[0x150..0x150 + code.len()].copy_from_slice(&code);
+
+        let mut host = Host::load(Content::Bytes(&image)).unwrap();
+        let initial = host.capture_state().unwrap();
+        let size = usize::from(banks) * 4096;
+        assert_eq!(host.session().system_ram().len(), size);
+        assert_eq!(
+            host.session().video_ram().len(),
+            if cgb { 16384 } else { 8192 }
+        );
+        let initial_ram = host.session().system_ram().to_vec();
+        let initial_vram = host.session().video_ram().to_vec();
+        host.run_frames(1).unwrap();
+        let state = host.capture_state().unwrap();
+        let ram = host.session().system_ram().to_vec();
+        let vram = host.session().video_ram().to_vec();
+        assert_eq!(ram[0x123], 0xa0);
+        for bank in 1..banks {
+            assert_eq!(ram[usize::from(bank) * 4096 + 0x456], 0xa0 + bank);
+        }
+        assert_eq!(ram[if cgb { 0x3789 } else { 0x1789 }], 0xbb);
+        assert_eq!(vram[1], 0x55);
+        if cgb {
+            assert_eq!(vram[0x2001], 0xaa);
+        }
+        assert!(
+            host.capture_state().unwrap() == state,
+            "queries must not mutate state"
+        );
+        host.reset().unwrap();
+        assert!(host.session().system_ram() == ram);
+        assert!(host.session().video_ram() == vram);
+        host.restore_state(&initial).unwrap();
+        assert!(host.session().system_ram() == initial_ram);
+        assert!(host.session().video_ram() == initial_vram);
+    }
+}
+
+#[test]
+fn memory_layout_uses_startup_options_and_stays_fixed_during_live_changes() {
+    use retroflux_gb::MODEL_OPTION;
+    let mut host = load();
+    let session = host.session();
+    session.set_option(MODEL_OPTION, "CGB").unwrap();
+    assert_eq!(session.video_ram().len(), 16384);
+    session.set_option(MODEL_OPTION, "DMG").unwrap();
+    assert_eq!(session.system_ram().len(), 32768);
+    assert_eq!(session.video_ram().len(), 16384);
+    session.reset().unwrap();
+    assert_eq!(session.system_ram().len(), 32768);
+
+    let dmg_state = host.capture_state().unwrap();
+    host.restore_state(&dmg_state).unwrap();
+    assert_eq!(host.session().system_ram().len(), 32768);
+    assert_eq!(host.session().video_ram().len(), 16384);
+}
+
+#[test]
 fn rejects_absent_empty_truncated_and_oversized_content() {
     assert!(Host::load(Content::None).is_err());
     for size in [0, 0x147, 32767, 32769] {

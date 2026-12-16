@@ -100,8 +100,18 @@ impl Probe {
     }
 }
 
+/// Open a verified recording for a native trace, including input before `first`.
+pub fn open_movie(path: &std::path::Path, rom: &[u8], first: u32) -> io::Result<Movie> {
+    Movie::open_with_mapper(path, rom, first, |mask| {
+        let buttons = Buttons::from(retroflux_sdk::Joypad(mask));
+        buttons.actions | (buttons.directions << 4)
+    })
+}
+
 /// Stream exactly `count` records or return an error. The caller should
 /// discard the output on failure (e.g. a short movie or permanent HALT).
+/// Use [`open_movie`] for native input semantics. The default [`Movie::open`]
+/// maps turbo buttons and opposing directions as Gambatte does.
 pub fn capture<W: Write>(
     out: W,
     rom: &[u8],

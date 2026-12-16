@@ -3,7 +3,7 @@
 # Keep the movies for trace replay. Exit 1 for differences, 2 for setup errors.
 set -eu
 cd "$(dirname "$0")/.."
-rf=../retroflux/target/debug/retroflux
+rf=${RETROFLUX_CLI:-../retroflux/target/debug/retroflux}
 ref=../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
 port=target/release/libretroflux_gb_libretro.dylib
 pin=89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7
@@ -15,7 +15,7 @@ cargo build --locked --release -p retroflux-gb-libretro || exit 2
 dir=$(mktemp -d target/comparison.XXXXXXXX) || exit 2
 echo "Local movies: $dir"
 git describe --always --dirty
-git -C ../retroflux describe --always --dirty
+echo "Sibling source: $(git -C ../retroflux describe --always --dirty)"
 shasum -a 256 "$rf" "$port"
 
 # The adapter uses Auto with no firmware. These three presentation choices
@@ -31,7 +31,7 @@ upstream() {
 
 result=0
 for rom in target/acid2/dmg-acid2.gb target/acid2/cgb-acid2.gbc target/blargg/dmg_sound/01-registers.gb; do
-    channels=video,audio,av
+    channels=video,audio,av,system
     case $rom in target/blargg/*) channels=$channels,save ;; esac
     movie=$dir/${rom##*/}.rfm
     "$rf" run --core "$ref" --headless --frames 300 --record-input "$movie" \

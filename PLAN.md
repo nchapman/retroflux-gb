@@ -79,7 +79,8 @@ A passing `verify` is not a passing `compare`.
    steps each, checking drawn content and continued execution. Supply local
    ZIPs under `$RETROFLUX_GB_ROMS` (default `~/Desktop`).
 5. Check SDK persistence and native/export agreement, including frames, audio,
-   all eight buttons as read by the guest, state and cross-restore
+   physical WRAM and VRAM at load and every step, all eight buttons as read
+   by the guest, state and cross-restore
    (`tests/headless.rs`, `libretro/tests/parity.rs`).
    Run the sample through the release cdylib and Retroflux CLI on macOS.
 
@@ -143,8 +144,11 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
 For [frame comparison](../retroflux/docs/diff.md) use the macOS ARM64
 **libretro** oracle at the revision below, SHA-256
 `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
-Measurements below used the port and tools in `99b106e` with Retroflux
-`6ce6f41`. Model Auto, no firmware,
+The frame baseline below uses the machine from `bf66c4e` with the RAM views
+and trace mapping added here, and a CLI built from Retroflux `eb5095b`.
+Set `RETROFLUX_CLI` to select an isolated executable for `compare` and
+`verify`; both default to `../retroflux/target/debug/retroflux`.
+Model Auto, no firmware,
 `gambatte_gb_colorization=internal`, `gambatte_gb_internal_palette=GB - DMG`,
 `gambatte_gbc_color_correction=disabled`, other options at pinned defaults
 (including sinc audio). The Rust core needs no menu for this configuration.
@@ -161,7 +165,9 @@ mise run compare
 records 300 fresh headless (neutral) steps per input. It checks each build
 against itself, then both together. Exit 1 means differences; setup errors
 are not differences. A channel-specific replay can reveal a later mismatch
-but never turns a failed combined comparison green.
+but never turns a failed combined comparison green. Compare raw video, audio,
+AV metadata and system RAM, plus save RAM on the battery workload. Memory is
+checked at load (frame 0) and after each step.
 
 For interactive coverage, record a [movie](../retroflux/docs/movies.md)
 without `--headless` on a game you can use. Replay the same file on both sides
@@ -176,6 +182,12 @@ All six self-comparisons matched. AV metadata matched for all 300 steps on
 all three ROMs. Save bytes also matched for all 300 steps on the battery
 cartridge, Blargg `dmg_sound/01-registers.gb`. Neither of those results implies
 video or audio equivalence.
+
+**First combined mismatch: WRAM before execution.** At physical offset
+`$0000` (CPU `$C000`), both DMG workloads read `08` vs `00` and cgb-acid2
+reads `FF` vs `00`. Gambatte's `initstate.cpp` fills model-specific patterns
+and applies sparse corrections; the port zero-fills. Compare the complete
+banks, not just the first byte. The independent video and audio runs show:
 
 | Workload | First different video pixel | First different audio sample |
 | --- | --- | --- |
@@ -214,10 +226,11 @@ target/release/examples/rft --output "$dir/port.rft" "$@"
 Repeat with `--bus-events` instead of `--instructions`. For CGB change the model,
 ROM and movie together. Pass `--from-frame N` to both writers to trace a
 window after replaying the prefix. The adapter doesn't inherit core options;
-the selected colour settings don't affect CPU execution. The shared SM83
-movie decoder applies Gambatte's turbo and opposing-direction rules. The SDK
-path currently maps only the eight GB buttons directly; avoid X/Y and opposing
-directions when using traces to explain export behaviour.
+the selected colour settings don't affect CPU execution. The native writer uses
+`Movie::open_with_mapper` and the export's direct eight-button mapping, even
+in the prefix. The reference still applies Gambatte's turbo and opposite
+direction rules. X/Y and opposing directions are useful for testing that
+difference, not for isolating unrelated CPU or rendering errors.
 
 - The DMG bus trace exposed incorrect LY reads at T=468 and 1876. Starting
   in late VBlank and accounting for the access phase fixed both. Keep
@@ -232,16 +245,18 @@ directions when using traces to explain export behaviour.
   `0x20` advances PC and time without a read. The next opcode can agree even
   though the access streams differ. Don't suppress events in the writer.
 
-### SDK and tooling feedback
+### Observation boundaries
 
-On dmg-acid2, `diff --compare system` works for Gambatte against itself but
-the SDK export has no system RAM region. Neither binary exposes `vram`.
-These are unavailable observations (exit 2), not matches. An optional SDK
-interface for stable WRAM/VRAM views, separate from battery storage and
-snapshots, would enable WRAM checks. VRAM would also need a reference-side
-observer. Reporting the side and unavailable region once, instead of
-interleaved worker errors and a short read, would simplify diagnosis.
-No SDK changes are needed for CPU tracing or the existing regression gates.
+Retroflux [#1](https://github.com/nchapman/retroflux/issues/1),
+[#2](https://github.com/nchapman/retroflux/issues/2) and
+[#3](https://github.com/nchapman/retroflux/issues/3) are implemented. The SDK
+views expose physical banks in ascending order without echo copies: DMG
+8 KiB WRAM / 8 KiB VRAM, CGB 32 KiB / 16 KiB. First observation pins both
+lengths after startup options; reload rather than changing models mid-run
+to inspect a different layout. They are independent of battery storage.
+The pinned Gambatte libretro build lacks VRAM: `--compare vram` reports
+unavailable on the reference (exit 2), not a match. Check VRAM against our
+own export, not as part of the upstream comparison.
 
 ## Regression inputs
 
@@ -268,7 +283,23 @@ oracle are patched. Its bounded `runFor` calls are not frontend steps.
 - Matt Currie's dmg-acid2 v1.0 and cgb-acid2 v1.1: BLAKE3 of the entire
   settled RGB565 image after 300 budgets. No cropping or colour normalization.
 
-## Next investigations
+## Oracle-first backlog
+
+- [x] Pin the oracle and options, check self-replays and measure the neutral
+  baseline independently by channel. Guard native/export RAM and input.
+- [ ] Record deterministic DMG and CGB gameplay, including a battery save
+  transition. Track hashes, inputs, reached checkpoints, and the first
+  difference or matching revision and duration **per channel**. The 15-game
+  smoke gate and three neutral movies do not establish gameplay parity.
+- [ ] Close startup gaps first, then step boundaries and input sampling,
+  CPU bus events, LCD timing, audio, and cartridge/RTC behaviour. Re-run
+  strict comparisons and regression gates after each isolated change.
+- [ ] Require a reproducible clean matching revision for each exercised
+  scenario before new accuracy work. Report exceptions separately: keep
+  the additional Mooneye passes, HuC3 handshake and SDK battery policy
+  above. Never mask a failed comparison or drop a failing channel.
+
+### Deferred investigations
 
 1. Close the startup, step timing and audio gaps above. Check post-boot APU
    phase, noise trigger and high shifts, and envelope timing independently.
