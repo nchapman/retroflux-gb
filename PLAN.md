@@ -16,27 +16,38 @@ existing open-source emulator, released under that project's license with its
 notices preserved. This crate is `GPL-2.0-only` because Gambatte is; see
 `LICENSE` and [Upstream](#upstream-gambatte).
 
-Port the **functionality, not the layout**. Everything Gambatte does — accuracy,
-timing, mapper behaviour, save formats, options and the quirks games rely on —
-is the specification, and its test ROMs and observable behaviour are the
-oracles. Its C++ class structure, file layout, templates and memory layout are
-not the specification. Re-express the machine the way a Rust programmer would,
-and make this the port that others copy:
+Follow the [Retroflux design principles](../retroflux/docs/design.md) and
+[Gambatte handoff](../retroflux/docs/gambatte.md). **Match one pinned upstream
+configuration first.** The specification is its observable behaviour, including
+quirks, not every option, implementation detail or C++ class. Ship one
+implementation per job, not an accuracy toggle. Keep instrumentation and
+alternate implementations in diagnostics, outside normal playback.
+
+For new work, record a matching revision and the exercised scenarios before
+changing behaviour. Then change one thing at a time, cite independent evidence,
+test the new outcome and recheck the unaffected channels. For this existing
+port, **do not undo demonstrated hardware improvements to manufacture a
+baseline**. Record a gap where we don't have a last matching revision. When
+independent evidence is missing, investigate rather than guessing.
 
 - **Idiomatic and safe.** `unsafe_code = "forbid"`. Plain owned data, enums for
   states, newtypes for registers and addresses where they earn their keep.
 - **Well factored.** Small single-purpose modules with explicit inputs and
   outputs. The bus is a struct, not a class hierarchy. No deep nesting.
-- **Tested.** Synthetic tests beside each module, Mooneye as the accuracy gate,
-  native-vs-exported parity for the wrapper.
+- **Tested.** Keep three questions separate:
+  - Does the export preserve the native machine? SDK and cross-restore tests
+    can catch wrapper and persistence errors, not a bug shared by both paths.
+  - Do we match the configured Gambatte build? Compare actual observations at
+    every step; use traces to investigate the first difference.
+  - Do we match hardware? Run independent tests against both. The same verdict
+    doesn't establish identical execution; shared failures are still failures.
 - **Readable.** Someone who knows the Game Boy should find code without a map
   of the C++. Comment intent, not translation.
 
-Robustness, performance and maintainability are the reasons to port. Measure
-before optimizing, and don't carry over micro-optimizations that only made
-sense in 2007 C++. When Gambatte's design and a natural Rust design disagree,
-prefer the Rust design unless it changes behaviour. Keep behaviour changes
-deliberate, documented and tested.
+Use the same movies to measure release builds **without tracing**. Check
+sustained headroom, frame pacing, latency, audio gaps and power on low-end ARM
+handhelds as well as desktops. Profile the whole playback path before adding
+complexity. Preserve guest slowdown; don't introduce host slowdown.
 
 ## Where it stands
 
@@ -44,40 +55,58 @@ deliberate, documented and tested.
 mise trust
 mise install
 mise run check     # fmt, Clippy, build both crates, ordinary tests; no ROMs
-mise run verify    # the five gates below; needs the sample ROMs, see "Playability"
+mise run verify    # regression gates; needs sibling source, frontend and local sample
+mise run compare   # separate strict differential; currently reports differences
 ```
 
-The native core (`src/`) is a complete DMG/CGB machine: SM83 CPU with
-Gambatte's instruction timings, the tick-on-access bus, LCD controller with
-STAT interrupts, window and CGB palettes/VRAM banks/HDMA, the four-channel
-APU with its frame sequencer, timer, serial, OAM DMA, joypad, KEY1 double
-speed, and the mappers ROM-only, MBC1, MBC2, MBC3 (+RTC), MBC5, HuC1 and
-HuC3. Battery RAM, RTC and save states go through
-the SDK (`tests/headless.rs`). `libretro/` is only the exporter, and
-`libretro/tests/parity.rs` proves it behaves exactly like the native core.
+The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
+same Rust implementation. Neither depends on C++ or a frontend device.
+**We have no full upstream-equivalent revision for the workloads below.**
+A passing `verify` is not a passing `compare`.
 
-| Area | State |
-| --- | --- |
-| CPU | Every Mooneye DMG case the reference passes, plus 16 more |
-| Timer, serial, LCD, STAT, window, DMA | Same gate; the 9 remaining DMG failures are listed below |
-| CGB | Palette RAM, VRAM banking, HDMA/GDMA, double speed; boots CGB games, no Mooneye CGB selection yet |
-| Mappers | ROM-only, MBC1, MBC2, MBC3+RTC, MBC5, HuC1, HuC3 |
-| Persistence | Battery RAM, MBC3 RTC and HuC3 clock, fixed-layout save states |
-| Sound | Every Blargg dmg_sound ROM the reference passes (12/12); two pulses, wave and noise with Gambatte's trigger, length and wave RAM quirks, mixed to 32.768 kHz stereo for the host |
-| Not ported | Serial cable, printer, infrared link, SGB, `emulator-only/` mapper tests |
+### Regression gates
+
+1. `mise run check`: format, Clippy including optional tracing, build, ordinary
+   tests and synthetic trace tests. No external cartridges or C++ build.
+2. Run Mooneye and Blargg against the pinned C++ test build and native core.
+   Require all recorded reference passes, guard the additional native Mooneye
+   passes and reject missing verdicts.
+3. Check both settled acid2 frames against pinned RGB565 hashes.
+4. Run the 15 BLAKE3-pinned games in `tests/smoke-games.txt` for 600 native
+   steps each, checking drawn content and continued execution. Supply local
+   ZIPs under `$RETROFLUX_GB_ROMS` (default `~/Desktop`).
+5. Check SDK persistence and native/export agreement, including frames, audio,
+   state and cross-restore (`tests/headless.rs`, `libretro/tests/parity.rs`).
+   Run the sample through the release cdylib and Retroflux CLI on macOS.
+
+### ROM measurements
+
+| Selection | Rust | Gambatte | What was compared |
+| --- | ---: | ---: | --- |
+| Mooneye DMG acceptance | 57/66 | 40/66 | Terminal serial verdict |
+| Mooneye CGB acceptance | 48/53 | 36/53 | Separate model selection |
+| Mooneye emulator-only mappers (DMG) | 26/28 | 18/28 | MBC1, MBC2, MBC5 |
+| Blargg | 47/52 | 47/52 | RAM, serial or screen verdict; includes both sound suites at 12/12 each |
+| Matt Currie acid2 | 2/2 | 2/2 | Exact settled image vs recorded reference, **not** a hardware verdict |
+
+All recorded reference passes are native passes. See `tests/gambatte-*.txt`,
+`tests/blargg/*.txt` and `tests/acid2-reference.txt` for the observations.
+No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
 
 ### Decisions worth knowing
 
-- **Model handoff.** Both models start from Gambatte's post-boot registers
-  (`initstate.cpp`), which match Pandocs' power-up sequence; CGB keeps the
-  boot ROM's grey ramp in palette 0 so its logo stays visible.
+- **Model handoff.** No firmware. We model the LCD phase at cartridge entry
+  from `initstate.cpp`, accounting for the bus advancing before an access.
+  CGB CPU registers and initial VRAM still differ; see the trace results.
 - **Double speed.** The PPU and HDMA stay on the base clock (the bus steps in
-  4-dot units) while the CPU, timer, serial and OAM DMA run at the CPU rate.
-- **HDMA.** 32 dots per block; HBlank DMA runs one block per visible line's
-  HBlank through a PPU request flag; turning the LCD off finishes after one
-  block, as in Gambatte.
+  4-dot units normally, 2 at double speed) while the CPU, timer, serial and
+  OAM DMA run at the CPU rate.
+- **HDMA.** 32 dots per block; HBlank DMA runs one block per visible line
+  through a PPU request flag. Audit the remainder on LCD-off and wrap.
 - **HuC3.** Modelled from MAME's mailbox protocol (also in Pandocs), including
-  the handshake Robopon waits for at boot; Gambatte's HuC3 lacks it.
+  the handshake Robopon waits for at boot; Gambatte's HuC3 lacks it. Keep
+  `handshake_command_answers_one` and the game smoke test. No known matching
+  revision for that handshake.
 - **MBC1.** The two-bit register feeds ROM bits 5–6 in both modes; RAM and
   `$0000-$3FFF` follow the mode and re-evaluate immediately.
 - **Audio.** The APU translates Gambatte's `src/sound/` onto a register file
@@ -98,112 +127,154 @@ the SDK (`tests/headless.rs`). `libretro/` is only the exporter, and
 - **Save states.** A fixed-size, versioned image tagged with the cartridge
   identity and model; battery RAM is excluded because the SDK owns it as a
   separate channel. A rejected image never touches the machine.
-- **Sample.** 15 commercial games pinned by BLAKE3 in `tests/smoke-games.txt`,
-  covering both models and every implemented mapper; ROMs are never committed.
+  This is deliberate: unlike Gambatte, loading a snapshot must not roll back
+  newer battery saves. Test with fresh, isolated storage.
 
-### The five gates
+## Comparing with Gambatte
 
-1. **Code quality:** `mise run check`.
-2. **Capability:** `cargo test --test mooneye -- --ignored --exact native_dmg`
-   prints the native-vs-reference table over `tests/gambatte-dmg.txt`.
-   Native: 56 passed, 9 failed, 1 no verdict; reference: 40. The test fails on
-   any `Pass -> Fail`. `mise run mooneye:reference` re-derives the pinned
-   Gambatte numbers from source.
-3. **Audio accuracy:** `cargo test --release --test sound -- --ignored --exact
-   native_dmg_sound` runs Blargg's twelve dmg_sound ROMs, each on a fresh
-   DMG, and requires a pass for every ROM in `tests/gambatte-dmg-sound.txt`.
-   Native: 12 passed; reference: 12. `mise run sound:reference` re-derives
-   the pinned Gambatte numbers from source.
-4. **Playability:** `cargo test --test smoke -- --ignored` runs each sample
-   game 600 frames through the native core and requires drawn content and
-   retiring instructions late in the run. ROMs are read from zips under
-   `$RETROFLUX_GB_ROMS` (default `~/Desktop`).
-5. **End-to-end:** `libretro/tests/parity.rs` steps the cdylib beside a native
-   machine (identical frames, identical state images, cross-restore, battery,
-   reset) for a purpose-built cartridge and for every sample game; `tools/verify.sh`
-   finally runs each sample game through the release cdylib with the Retroflux CLI.
+### Pin the experiment
 
-### What remains
-
-- The 9 DMG cases still failing, every one of them a Gambatte failure too:
-  `interrupts/ie_push`, `ppu/hblank_ly_scx_timing-GS`, `ppu/intr_2_mode0_timing_sprites`,
-  `ppu/lcdon_timing-GS`, `ppu/lcdon_write_timing-GS`, `ppu/stat_lyc_onoff`,
-  `timer/rapid_toggle`, `timer/tima_write_reloading`, `timer/tma_write_reloading`
-  (and `oam_dma/sources-GS` reaches no verdict). Beat the reference deliberately,
-  with a test for each fix.
-- APU beyond dmg_sound: the DAC's high-pass response is not modelled, and
-  CGB sound needs its own selection (Blargg's `cgb_sound` builds) before
-  claiming CGB audio accuracy.
-- A CGB selection for Mooneye (`dmgABCcgb` cases) before claiming CGB accuracy.
-- Serial link, printer, infrared and SGB are out of the first pass.
-
-## Mooneye: make accuracy measurable
-
-[Gekkio's Mooneye Test Suite](https://github.com/Gekkio/mooneye-test-suite/tree/31510e12eea6286d36eea060a6adde755e1067aa)
-is an independent source of hardware tests. MIT, © 2014–2022 Joonas Javanainen.
-The opt-in tasks fetch the [pinned prebuilt release](https://gekkio.fi/files/mooneye-test-suite/mts-20260714-0944-31510e1/)
-with `curl`, verify its SHA-256 with `shasum`, and extract `acceptance/` and
-`LICENSE` under `target/mooneye/`. The verified archive is cached locally.
-Never commit ROMs, firmware, builds, saves or raw captures.
+For [frame comparison](../retroflux/docs/diff.md) use the macOS ARM64
+**libretro** oracle at the revision below, SHA-256
+`89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
+Measurements below used the port and tools in `99b106e` with Retroflux
+`6ce6f41`. Model Auto, no firmware,
+`gambatte_gb_colorization=internal`, `gambatte_gb_internal_palette=GB - DMG`,
+`gambatte_gbc_color_correction=disabled`, other options at pinned defaults
+(including sinc audio). The Rust core needs no menu for this configuration.
+Keep core/CLI hashes, revisions, platform, ROM and movie hashes, options and
+first mismatches with each run. Reproduce on a clean build before marking a
+matching revision.
 
 ```sh
-mise run mooneye:load       # Rust SDK loader only: 65 accepted; sources-GS needs MBC5
-mise run mooneye:reference  # optional C++ comparison; see requirements below
+(cd ../retroflux && mise run build && mise run gambatte:fetch && mise run gambatte:trace)
+mise run compare
 ```
 
-The selection in `tests/gambatte-dmg.txt` covers 66 DMG A/B/C acceptance cases:
-unsuffixed, `-GS`, `-dmgABC` and `-dmgABCmgb`. It excludes DMG0-only, Pocket-only
-and SGB cases. Don't assume the same expectations on CGB. Add a separate model
-selection for CGB and consider `emulator-only/` for mapper coverage later.
+`tools/compare.sh` verifies the binary pin, builds the release export and
+records 300 fresh headless (neutral) steps per input. It checks each build
+against itself, then both together. Exit 1 means differences; setup errors
+are not differences. A channel-specific replay can reveal a later mismatch
+but never turns a failed combined comparison green.
 
-**Reference, not a pass list for Rust.** With `../gambatte-libretro` at the
-revision below, POSIX tools and a C++17 compiler, the reference task builds a
-standalone executable from a Git archive. No local edits, installed core or
-RetroArch checkout are used. `HAVE_NETWORK` enables `SerialIO`; there's no
-socket or peer. Each ROM gets a fresh forced-DMG machine without firmware,
-240 bounded `runFor` calls and a process watchdog. On macOS ARM64 this gave
-**40 passes, 26 explicit failures** including `push_timing`, `oam_dma_start`
-and `timer/tima_reload`. A green reference task means all observations matched,
-not that Gambatte passed all tests. Missing reports and crashes are errors.
+For interactive coverage, record a [movie](../retroflux/docs/movies.md)
+without `--headless` on a game you can use. Replay the same file on both sides
+with the same per-side options. Movies don't store those options. Include
+presses, holds and releases across gameplay transitions. Keep temporary saves
+isolated, compare deterministic memory where available, and don't compare
+wall-clock values or opaque state blobs across cores.
 
-The native run uses a fresh forced-DMG machine per ROM, the same 240 bounded
-frame budgets and the serial decoder in `tests/mooneye.rs`; the breakpoint at
-`LD B,B` (B = C = 3, 5, 8, 13, 21, 34) and six `0x42` bytes mean failure. A
-timeout or an arbitrary breakpoint is not a pass. Promote actual native passes
-into regression tests. Keep missing features and wrong-model tests separate
-from failures; aim to beat the reference, not copy its errors. Keep fast,
-synthetic Rust tests alongside these opt-in ROM checks.
+### First differences (Gambatte vs Rust)
 
-## Blargg dmg_sound: make audio accuracy measurable
+All six self-comparisons matched. AV metadata matched for all 300 steps on
+all three ROMs. Save bytes also matched for all 300 steps on the battery
+cartridge, Blargg `dmg_sound/01-registers.gb`. Neither of those results implies
+video or audio equivalence.
 
-[Blargg's Game Boy hardware test ROMs](https://github.com/retrio/gb-test-roms/tree/c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15),
-mirrored by retrio, are public domain. `mise run sound:fetch` downloads the
-twelve `dmg_sound/rom_singles` ROMs from that pinned revision into
-`target/blargg/`, checking each against the SHA-256 recorded in
-`tools/fetch-blargg.sh`: a changed upstream copy is refused and a verified
-file is not downloaded again. Never commit ROMs.
+| Workload | First different video pixel | First different audio sample |
+| --- | --- | --- |
+| dmg-acid2 and 01-registers | Step 1, (32,64): `#004108` vs `#5a8200` | Step 1, sample 1 left: −1 vs 0 |
+| cgb-acid2 | Step 13, (122,0): `#fffbff` vs `#6bbaff` | Step 1, sample 1 left: −1 vs 0 |
 
-Each ROM tests one subject with hardware-timed code: register masks and
-power-off behaviour (`01`, `08`, `11`), length counters (`02`), triggers
-(`03`, `06`, `10`), the sweep unit (`04`, `05`, `07`) and wave RAM access
-while playing (`09`, `12`). A ROM writes its verdict to cartridge RAM and
-loops, so the runners poll `$A000` once `$A001-$A003` hold `DE B0 61`:
-`$80` is still running, `0` is a pass and anything else is the failing
-test's number, with its text from `$A004`.
+- **DMG startup:** (32,64) is the first tile at map offset `$1904`.
+  `initstate.cpp::setInitialVram` seeds that map and tile data; Rust starts
+  with empty VRAM. Don't change the palette to hide a boot difference.
+- **CGB startup:** the first fetch at `$0100` already differs. AF/BC/DE/HL
+  are `11B0/0013/00D8/014D` vs `1180/0000/FF56/000D` (`initstate.cpp` vs
+  `Cpu::post_boot`). Investigate separately from the step-13 pixel; causation
+  isn't established. The acid2 STAT loop wakes normally.
+- **Audio:** the export averages 64 internal samples, unlike Gambatte's sinc
+  resampler. Compare the pre-filter mix, DC convention and startup history
+  before attributing the first sample to the filter or to a channel. Sound
+  ROMs exercise register behaviour, not the exported waveform.
+
+### Narrow a mismatch
+
+Use the directory printed by `compare` and fresh output paths. The example
+writes binary [SM83 traces](../retroflux/docs/traces.md); `examples/trace.rs`
+is a different, text-only diagnostic.
 
 ```sh
-mise run sound:native     # the native DMG: 12 passed
-mise run sound:reference  # the pinned Gambatte: 12 passed
+cargo build --locked --release --features trace --example rft
+rf=../retroflux/target/debug/retroflux
+dir=target/comparison.XXXXXXXX  # replace with this run's directory
+rom=target/acid2/dmg-acid2.gb
+set -- --model dmg --instructions 20000 --replay-input "$dir/dmg-acid2.gb.rfm" "$rom"
+"$rf" trace --adapter ../retroflux/target/gambatte-trace --output "$dir/ref.rft" "$@"
+target/release/examples/rft --output "$dir/port.rft" "$@"
+"$rf" diff-trace --reference "$dir/ref.rft" --candidate "$dir/port.rft" --history 3
 ```
 
-The native run (`tests/sound.rs`) uses a fresh forced-DMG machine per ROM
-and forty emulated seconds; `03-trigger` needs sixteen. The reference run
-uses the Mooneye executable with a larger frame budget and reads its
-`blargg-status:` line from stderr. The test fails on any ROM the reference
-passes and the native core does not, and on reference drift. Both sides
-reached 12/12 on macOS ARM64. The published sources do not match the ROMs
-(the shell relocates and retriggers in closed loops), so read behaviour from
-the ROMs and from Gambatte's `sound/`, not from the `.s` files.
+Repeat with `--bus-events` instead of `--instructions`. For CGB change the model,
+ROM and movie together. Pass `--from-frame N` to both writers to trace a
+window after replaying the prefix. The adapter doesn't inherit core options;
+the selected colour settings don't affect CPU execution. The shared SM83
+movie decoder applies Gambatte's turbo and opposing-direction rules. The SDK
+path currently maps only the eight GB buttons directly; avoid X/Y and opposing
+directions when using traces to explain export behaviour.
+
+- The DMG bus trace exposed incorrect LY reads at T=468 and 1876. Starting
+  in late VBlank and accounting for the access phase fixed both. Keep
+  `acid2_first_ly_reads_match_the_post_boot_bus_traces` and double-speed LY
+  coverage. The first movie mismatch is now **step attribution**: at T=65728,
+  instruction 6160 / bus event 14379, the same fetch at `$4804` belongs to
+  step 2 vs 1. Gambatte runs to a blit and may duplicate a frame; Rust steps
+  to cumulative 70,224-dot deadlines. This affects when new input is visible.
+- Without a movie the first **50,000 DMG instruction records match**, including
+  timing. The first different bus event is 14387 (CGB: 37). On untaken
+  `JR NZ`, Rust reads the displacement at `$4805`; Gambatte's `cpu.cpp` case
+  `0x20` advances PC and time without a read. The next opcode can agree even
+  though the access streams differ. Don't suppress events in the writer.
+
+### SDK and tooling feedback
+
+On dmg-acid2, `diff --compare system` works for Gambatte against itself but
+the SDK export has no system RAM region. Neither binary exposes `vram`.
+These are unavailable observations (exit 2), not matches. An optional SDK
+interface for stable WRAM/VRAM views, separate from battery storage and
+snapshots, would enable WRAM checks. VRAM would also need a reference-side
+observer. Reporting the side and unavailable region once, instead of
+interleaved worker errors and a short read, would simplify diagnosis.
+No SDK changes are needed for CPU tracing or the existing regression gates.
+
+## Regression inputs
+
+Use `mise run <suite>:native` and `mise run <suite>:reference` for
+`mooneye`, `blargg` and `acid2`. Each fetch task verifies SHA-256 pins under
+`target/`. The reference tasks need POSIX tools, a C++17 compiler and
+`../gambatte-libretro` at the pinned revision. `tools/build-reference.sh` uses
+a Git archive, not local edits. This **standalone test runner** forces the
+selected model without firmware and captures serial, RAM and raw RGB565.
+It enables SerialIO without a peer and exposes non-battery MBC1 RAM for
+observation in the temporary build. Neither ROM bytes nor the libretro
+oracle are patched. Its bounded `runFor` calls are not frontend steps.
+
+- [Mooneye](https://github.com/Gekkio/mooneye-test-suite/tree/31510e12eea6286d36eea060a6adde755e1067aa):
+  MIT, © 2014–2022 Joonas Javanainen. Extract acceptance, emulator-only and
+  LICENSE from `mts-20260714-0944-31510e1`. Select by model; check terminal
+  serial bytes (3, 5, 8, 13, 21, 34 for pass; six `$42` for failure).
+  `mise run mooneye:load` tests only SDK loading.
+- [Blargg](https://github.com/retrio/gb-test-roms/tree/c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15):
+  `tests/blargg.rs` reads status at `$A000` after the `DE B0 61` signature,
+  serial text, or the inspected verdict band at y=128–135 for `halt_bug`
+  (DMG) and `interrupt_time` (CGB). CGB-only fixtures require CGB.
+  The five shared failures are all in `oam_bug`.
+- Matt Currie's dmg-acid2 v1.0 and cgb-acid2 v1.1: BLAKE3 of the entire
+  settled RGB565 image after 300 budgets. No cropping or colour normalization.
+
+## Next investigations
+
+1. Close the startup, step timing and audio gaps above. Check post-boot APU
+   phase, noise trigger and high shifts, and envelope timing independently.
+   Add gameplay movies and preserve per-channel matching revisions.
+2. Check cartridge types `08/09/EA`, header checksums and model selection,
+   RAM sizing, bank folding and reset. Probe HDMA when the LCD stops,
+   serial shifting and interrupt entry. Keep SDK persistence independent.
+3. Track shared Mooneye failures by name in `tests/mooneye.rs::open_failure`:
+   IE push, OAM DMA sources, LCD enable/STAT/HBlank timing, timer reload
+   writes and rapid toggles, MBC1 multicart and MBC2 RAM. Also check palette
+   access blocking and OPRI. Replace each exception with a protected pass
+   when independently justified. Link, printer, infrared and SGB are later.
 
 ## Upstream: Gambatte
 
@@ -212,7 +283,7 @@ The specification is
 at `c29be25df4e65241cb91830f138e2ef93a4cbdbd`. Keep the pin until a deliberate
 update, and record the move in the commit that makes it. The checkout's
 `test/link/` exercises link scenarios, not a general CPU, timer or PPU
-regression suite, so Mooneye and the suites below are the oracles.
+regression suite. Use the independent suites above for hardware evidence.
 
 **License.** Every upstream header says "GNU General Public License version 2"
 with no "or later" clause, so this port is `GPL-2.0-only`. `LICENSE` is
