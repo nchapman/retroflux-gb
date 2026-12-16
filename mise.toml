@@ -7,6 +7,10 @@ run = "cargo build --locked --workspace"
 [tasks.test]
 run = "cargo test --locked --workspace"
 
+[tasks.coverage]
+description = "Measure native line and region coverage without ROMs (requires cargo-llvm-cov)"
+run = "cargo llvm-cov --locked -p retroflux-gb --all-features --lib --tests"
+
 [tasks.check]
 run = [
     "cargo fmt --all --check",

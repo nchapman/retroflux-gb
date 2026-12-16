@@ -77,15 +77,28 @@ pub fn working_rom(cart_type: u8, ram_size_code: u8) -> Vec<u8> {
         0x3E, 0x91, 0xEA, 0x40, 0xFF, 0x21, 0x00, 0xC1,
     ];
     // loop: INC (HL); LD A,(HL); LD ($FF42),A; LD ($8000),A; LD A,($A000);
-    //       LD ($8001),A; LD ($FF80),A; JR loop
+    //       LD ($8001),A; LD ($FF80),A
+    let loop_start = code.len();
     let body = [
         0x34, 0x7E, 0xEA, 0x42, 0xFF, 0xEA, 0x00, 0x80, 0xFA, 0x00, 0xA0, 0xEA, 0x01, 0x80, 0xEA,
         0x80, 0xFF,
     ];
     code.extend_from_slice(&body);
-    code.push(0x18);
-    code.push((-(body.len() as i8 + 2)) as u8);
-    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    // Sample actions, directions, both and neither into bank 1 after the
+    // tile byte. Each frame runs many complete passes through this loop.
+    for (offset, select) in [(1, 0x10), (2, 0x20), (3, 0x00), (4, 0x30)] {
+        code.extend_from_slice(&[
+            0x3E, select, // LD A,select
+            0xE0, 0x00, // LDH ($FF00),A
+            0xF0, 0x00, // LDH A,($FF00)
+            0xEA, offset, 0xA0, // LD ($A000+offset),A
+        ]);
+    }
+    let distance = i8::try_from(code.len() - loop_start + 2).expect("loop fits JR");
+    code.extend_from_slice(&[0x18, (-distance) as u8]); // JR loop
+    // Jump over the cartridge header so the longer loop cannot overwrite it.
+    rom[0x100..0x103].copy_from_slice(&[0xC3, 0x50, 0x01]);
+    rom[0x150..0x150 + code.len()].copy_from_slice(&code);
     rom[0x14D] = rom[0x134..=0x14C]
         .iter()
         .fold(0u8, |acc, byte| acc.wrapping_sub(*byte).wrapping_sub(1));

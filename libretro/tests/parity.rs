@@ -7,7 +7,7 @@ mod support;
 use std::{fs, process::Command};
 
 use retroflux_audio::AudioRecorder;
-use retroflux_core::{Button, Host, Rtc, SaveRam, SaveState, Step};
+use retroflux_core::{Button, Control, Device, Host, Rtc, SaveRam, SaveState, Step};
 use retroflux_input::ScriptedInput;
 use retroflux_libretro::{Directories, LibretroCore};
 use retroflux_runtime::{AvHistory, run_steps};
@@ -91,10 +91,47 @@ impl Pair {
         }
     }
 
-    /// Press a button on both machines for the next frame.
-    fn press(&mut self, button: Button) {
-        press(&mut self.native.input, button);
-        press(&mut self.exported.input, button);
+    /// Drive the SDK by button name and the plugin by libretro joypad ID.
+    fn check_input(&mut self, pressed: &[(Button, u32)], expected: [u8; 4]) {
+        self.native.input.push(
+            pressed
+                .iter()
+                .map(|(button, _)| ((0, button.control()), 1))
+                .collect(),
+        );
+        self.exported.input.push(
+            pressed
+                .iter()
+                .map(|&(_, id)| {
+                    let control = Control {
+                        device: Device::Joypad,
+                        index: 0,
+                        id,
+                    };
+                    ((0, control), 1)
+                })
+                .collect(),
+        );
+        self.step();
+
+        // The guest stores the four JOYP reads at $A001..=$A004 in RAM bank 1.
+        let samples = 8192 + 1..8192 + 5;
+        let native = self.native.save_ram().unwrap();
+        let mut exported = vec![0; native.len()];
+        self.session
+            .read_save_ram(&mut self.exported.host(), &mut exported)
+            .unwrap();
+        assert_eq!(
+            &native[samples.clone()],
+            expected,
+            "SDK frame {}: {pressed:?}",
+            self.frame
+        );
+        assert_eq!(
+            &exported[samples], expected,
+            "cdylib frame {}: {pressed:?}",
+            self.frame
+        );
     }
 
     fn step(&mut self) {
@@ -152,19 +189,32 @@ impl Pair {
     }
 }
 
-fn press(input: &mut ScriptedInput, button: Button) {
-    input.push([((0, button.control()), 1)].into());
-}
-
 #[test]
 fn exported_core_matches_native_frame_by_frame() {
     let rom = support::working_rom(0x13, 3);
     let mut pair = Pair::open(&rom, "parity-working");
     pair.run(90);
-    for button in [Button::A, Button::Start, Button::Right, Button::B] {
-        pair.press(button);
-        pair.step();
+    // Active-low $FF00 bytes for actions, directions, both and neither.
+    // Keep these independent of the core's button masks and row logic.
+    let released = [0xDF, 0xEF, 0xCF, 0xFF];
+    pair.check_input(&[], released);
+    for (button, id, expected) in [
+        (Button::A, 8, [0xDE, 0xEF, 0xCE, 0xFF]),
+        (Button::B, 0, [0xDD, 0xEF, 0xCD, 0xFF]),
+        (Button::Select, 2, [0xDB, 0xEF, 0xCB, 0xFF]),
+        (Button::Start, 3, [0xD7, 0xEF, 0xC7, 0xFF]),
+        (Button::Right, 7, [0xDF, 0xEE, 0xCE, 0xFF]),
+        (Button::Left, 6, [0xDF, 0xED, 0xCD, 0xFF]),
+        (Button::Up, 4, [0xDF, 0xEB, 0xCB, 0xFF]),
+        (Button::Down, 5, [0xDF, 0xE7, 0xC7, 0xFF]),
+    ] {
+        pair.check_input(&[(button, id)], expected);
+        pair.check_input(&[(button, id)], expected); // held
+        pair.check_input(&[], released);
     }
+    pair.check_input(&[(Button::A, 8), (Button::Up, 4)], [0xDE, 0xEB, 0xCA, 0xFF]);
+    pair.check_input(&[(Button::Up, 4)], [0xDF, 0xEB, 0xCB, 0xFF]);
+    pair.check_input(&[], released);
     pair.run(150);
     assert!(
         pair.frame >= 240,
