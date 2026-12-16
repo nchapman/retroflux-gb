@@ -74,8 +74,11 @@ impl Joypad {
 
     /// Present a new button state, requesting the interrupt on a press.
     pub fn set_buttons(&mut self, buttons: Buttons, interrupts: &mut Interrupts) {
-        if (buttons.actions & !self.buttons.actions) != 0
-            || (buttons.directions & !self.buttons.directions) != 0
+        let new_actions = buttons.actions & !self.buttons.actions;
+        let new_directions = buttons.directions & !self.buttons.directions;
+        // Only a selected row (bit low) drives its input line low.
+        if (new_actions != 0 && self.select & 0x10 == 0)
+            || (new_directions != 0 && self.select & 0x20 == 0)
         {
             interrupts.request(JOYPAD);
         }
@@ -107,6 +110,19 @@ mod tests {
     #[test]
     fn pressing_a_button_requests_the_interrupt_once() {
         let mut joypad = Joypad::default();
+        // Neither row selected: a press drives no line and raises no interrupt.
+        let mut unselected = Interrupts::default();
+        joypad.set_buttons(
+            Buttons {
+                actions: B,
+                directions: 0,
+            },
+            &mut unselected,
+        );
+        assert_eq!(unselected.flagged & JOYPAD, 0);
+        joypad.write(0x20); // P14 low selects the button row
+        let mut released = Interrupts::default();
+        joypad.set_buttons(Buttons::default(), &mut released);
         let mut interrupts = Interrupts::default();
         joypad.set_buttons(
             Buttons {

@@ -336,16 +336,17 @@ impl Cartridge {
         let Some(banking) = self.banking() else {
             return 0xFF;
         };
-        if let Mapper::Mbc3(mbc) = &self.mapper
-            && let Some(byte) = mbc.read_rtc()
-        {
-            return byte;
-        }
+        // The clock registers sit behind the same gate as the RAM.
         if !banking.ram_enabled() {
             return match &self.mapper {
                 Mapper::HuC1(_) => 0xC0,
                 _ => 0xFF,
             };
+        }
+        if let Mapper::Mbc3(mbc) = &self.mapper
+            && let Some(byte) = mbc.read_rtc()
+        {
+            return byte;
         }
         if let Mapper::Mbc2(_) = &self.mapper {
             // The upper nibble of each half-byte is open bus and reads as 1.

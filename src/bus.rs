@@ -90,6 +90,9 @@ impl Bus {
         }
         self.timer.tick(cycles, &mut interrupts);
         self.serial.tick(cycles, &mut interrupts);
+        if let Some(rtc) = self.cartridge.rtc_mut() {
+            rtc.tick(cycles);
+        }
         if let Some((source, index)) = self.dma.step() {
             self.ppu.oam[index] = self.peek_raw(source);
         }
@@ -216,7 +219,7 @@ impl Bus {
             0xFF10..=0xFF3F => self.apu_registers[(address - 0xFF10) as usize],
             0xFF40..=0xFF4B => self.ppu.read(address),
             0xFF4D if self.model.is_cgb() => {
-                0x7E | (self.double_speed as u8) | (self.speed_switch_armed as u8) << 7
+                0x7E | ((self.double_speed as u8) << 7) | self.speed_switch_armed as u8
             }
             0xFF4F if self.model.is_cgb() => self.ppu.read(address),
             0xFF70 if self.model.is_cgb() => self.wram_bank as u8 | 0xF8,
@@ -365,6 +368,49 @@ mod tests {
         bus.idle();
         assert_eq!(bus.peek(0xFE00), 0x5A, "then OAM is back");
         assert_eq!(bus.ppu.oam[0x9F], 0x00);
+    }
+
+    #[test]
+    fn ppu_registers_are_reachable_through_the_bus() {
+        let mut bus = bus(Model::Dmg);
+        assert_eq!(bus.peek_raw(0xFF40), 0x91, "LCDC after boot");
+        bus.poke_raw(0xFF40, 0x80);
+        assert_eq!(bus.peek_raw(0xFF40), 0x80);
+        assert_eq!(bus.peek_raw(0xFF47), 0xFC, "BGP after boot");
+        for _ in 0..(456 + 8) / 4 {
+            bus.idle();
+        }
+        assert_eq!(bus.peek_raw(0xFF44), 1, "LY advanced one line");
+        assert_eq!(
+            bus.peek_raw(0xFF41) & 0x03,
+            2,
+            "mode 2 at the start of a line"
+        );
+        bus.poke_raw(0xFF4B, 123);
+        assert_eq!(bus.peek_raw(0xFF4B), 123);
+    }
+
+    #[test]
+    fn the_rtc_advances_with_emulated_time_once_access_is_enabled() {
+        let mut rom = vec![0u8; 32 * 1024];
+        rom[0x143] = 0x00;
+        rom[0x147] = 0x10; // MBC3 with RAM, battery and clock
+        rom[0x149] = 0x03; // 32 KiB of RAM
+        rom[0x14D] = rom[0x134..=0x14C]
+            .iter()
+            .fold(0u8, |acc, &byte| acc.wrapping_sub(byte).wrapping_sub(1));
+        let mut bus = Bus::new(Cartridge::parse(&rom).unwrap(), Model::Dmg);
+        bus.poke_raw(0x0000, 0x0A); // enable RAM and clock access
+        bus.poke_raw(0x4000, 0x08); // seconds register
+        for _ in 0..crate::DOTS_PER_SECOND / 4 {
+            bus.idle();
+        }
+        // The mapped registers are the latched copy of the live ones.
+        bus.poke_raw(0x6000, 0x00);
+        bus.poke_raw(0x6000, 0x01);
+        assert_eq!(bus.peek_raw(0xA000), 1, "one emulated second");
+        bus.poke_raw(0x0000, 0x00);
+        assert_eq!(bus.peek_raw(0xA000), 0xFF, "closed gate reads $FF");
     }
 
     #[test]

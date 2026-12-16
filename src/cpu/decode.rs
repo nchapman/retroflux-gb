@@ -25,10 +25,12 @@ impl Cpu {
                 bus.write(address.wrapping_add(1), (self.sp >> 8) as u8);
             }
             0x10 => {
-                // STOP is two bytes but takes a single cycle; the pad byte is
-                // skipped, not read. On CGB it performs the speed switch armed
-                // through KEY1.
+                // STOP reads its pad byte like any two-byte instruction. On
+                // CGB it performs the speed switch armed through KEY1; on DMG
+                // it is a plain two-cycle instruction here (the halt until a
+                // button press is not modelled).
                 self.pc = self.pc.wrapping_add(1);
+                bus.read(self.pc);
                 bus.speed_switch_requested();
             }
             0x18 => self.relative_jump(bus),
@@ -188,6 +190,7 @@ impl Cpu {
                 bus.idle();
                 if taken {
                     self.pc = self.pop(bus);
+                    bus.idle();
                 }
             }
             0xC9 => {
