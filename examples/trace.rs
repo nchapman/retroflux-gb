@@ -4,7 +4,8 @@
 //! cargo run --release --example trace -- <rom> [instructions|cycles<N>] [every<K>] [until=<pc>] [peek=<hex>,<count>...]
 //! ```
 //!
-//! With `until=`, stop when the CPU reaches that pc and print the preceding
+//! With `until=`, stop when the CPU reaches that pc (the `nth=` hit, default 1)
+//! and print the preceding
 //! instructions from a ring buffer instead of sampling. Each `peek=` dumps
 //! that many bytes of memory when the run ends.
 
@@ -29,10 +30,13 @@ fn main() {
         .next()
         .map_or(1, |arg| arg.parse().expect("print period"));
     let mut until = None;
+    let mut nth = 1usize;
     let mut peeks = Vec::new();
     for arg in args {
         if let Some(pc) = arg.strip_prefix("until=") {
             until = Some(u16::from_str_radix(pc, 16).expect("hex pc"));
+        } else if let Some(count) = arg.strip_prefix("nth=") {
+            nth = count.parse().expect("hit number");
         } else if let Some(list) = arg.strip_prefix("peek=") {
             for range in list.split(',') {
                 let (address, count) = range.split_once(':').expect("peek=<hex addr>:<count>");
@@ -58,7 +62,10 @@ fn main() {
             }
             recent.push_back(line);
             if game_boy.cpu().pc == target {
-                break;
+                nth -= 1;
+                if nth == 0 {
+                    break;
+                }
             }
         } else if (game_boy.bus().dots() / 4).is_multiple_of(every) {
             println!("{}", describe(&game_boy));

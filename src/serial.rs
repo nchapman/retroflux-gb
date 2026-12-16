@@ -24,9 +24,10 @@ pub const CYCLES_PER_BIT: u32 = 512;
 /// T-cycles per bit at the CGB's 262144 Hz shift clock.
 pub const FAST_CYCLES_PER_BIT: u32 = 16;
 /// Dots from reset to the first slow-clock edge, pinned by the DMG boot ROM's
-/// duration: Mooneye's `boot_sclk_align` sees a transfer started at dot 84
-/// complete at dot 4124, the eighth edge after that.
-const CLOCK_PHASE: u64 = 28;
+/// duration: Mooneye's `boot_sclk_align` sees a transfer started at dot 104
+/// complete at dot 4147, the eighth edge after that. Each edge lands one
+/// M-cycle before DIV increments.
+const CLOCK_PHASE: u64 = 51;
 /// How many transmitted bytes are retained for observers.
 const HISTORY: usize = 64;
 
@@ -140,9 +141,12 @@ mod tests {
         serial.write_sb(0x3C);
         serial.write_sc(0x81);
         assert!(serial.is_transferring());
-        // Started at reset: the eight edges are at 28 + k * 512 dots, and an
+        // Started at reset: the eight edges are at 51 + k * 512 dots, and an
         // edge is processed by the M-cycle that contains it.
-        serial.tick(28 + 7 * CYCLES_PER_BIT, &mut interrupts);
+        serial.tick(
+            (CLOCK_PHASE + 7 * u64::from(CYCLES_PER_BIT)) as u32,
+            &mut interrupts,
+        );
         assert_eq!(serial.read_sc() & 0x80, 0x80, "still transferring");
         serial.tick(1, &mut interrupts);
         assert_eq!(serial.read_sc() & 0x80, 0, "transfer bit clears");
@@ -153,16 +157,16 @@ mod tests {
 
     #[test]
     fn the_bit_clock_stays_aligned_to_reset_time() {
-        // Mooneye boot_sclk_align: SC is written at dot 84 and the transfer
-        // completes during dots 4124..4128, the eighth edge after the write.
+        // Mooneye boot_sclk_align: SC is written at dot 104 and the transfer
+        // completes during dots 4144..4148, the eighth edge after the write.
         let mut serial = Serial::new(false);
         let mut interrupts = Interrupts::default();
-        serial.tick(84, &mut interrupts);
+        serial.tick(104, &mut interrupts);
         serial.write_sc(0x81);
-        serial.tick(4124 - 84, &mut interrupts);
-        assert_eq!(serial.read_sc() & 0x80, 0x80, "still transferring at 4124");
-        serial.tick(4, &mut interrupts);
-        assert_eq!(serial.read_sc() & 0x80, 0, "complete by 4128");
+        serial.tick(4043, &mut interrupts);
+        assert_eq!(serial.read_sc() & 0x80, 0x80, "still transferring at 4147");
+        serial.tick(1, &mut interrupts);
+        assert_eq!(serial.read_sc() & 0x80, 0, "complete by 4148");
         assert_eq!(interrupts.flagged & SERIAL, SERIAL);
     }
 
@@ -171,7 +175,8 @@ mod tests {
         let mut serial = Serial::new(true);
         let mut interrupts = Interrupts::default();
         serial.write_sc(0x83);
-        serial.tick(12 + 7 * FAST_CYCLES_PER_BIT - 1, &mut interrupts);
+        let first_edge = (CLOCK_PHASE % u64::from(FAST_CYCLES_PER_BIT)) as u32;
+        serial.tick(first_edge + 7 * FAST_CYCLES_PER_BIT - 1, &mut interrupts);
         assert_eq!(serial.read_sc() & 0x80, 0x80);
         serial.tick(2, &mut interrupts);
         assert_eq!(serial.read_sc() & 0x80, 0, "eight 16-dot periods");

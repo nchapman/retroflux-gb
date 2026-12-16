@@ -56,7 +56,7 @@ const DMG_BOOT_APU: [u8; 0x30] = [
 /// including whole addresses nothing is mapped to. Mooneye's `unused_hwio`.
 const DMG_APU_READ_ONE: [u8; 0x30] = [
     0x80, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0x00, //
-    0xFF, 0x00, 0x00, 0x7F, 0x00, 0x9F, 0x00, 0xFF, //
+    0xFF, 0x00, 0x7F, 0x00, 0x9F, 0x00, 0x00, 0xFF, //
     0xC0, 0x00, 0x00, 0x3F, 0x00, 0x00, 0x70, 0xFF, //
     0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, //
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
@@ -211,7 +211,8 @@ impl Bus {
             0xFEA0..=0xFEFF => 0x00,
             0xFF00..=0xFF7F => self.read_io(address),
             0xFF80..=0xFFFE => self.hram[(address - 0xFF80) as usize],
-            0xFFFF => self.interrupts.enabled & 0x1F,
+            // IE's upper bits are plain RAM: they read back as written.
+            0xFFFF => self.interrupts.enabled,
         }
     }
 
@@ -228,7 +229,7 @@ impl Bus {
             0xFEA0..=0xFEFF => {}
             0xFF00..=0xFF7F => self.write_io(address, value),
             0xFF80..=0xFFFE => self.hram[(address - 0xFF80) as usize] = value,
-            0xFFFF => self.interrupts.enabled = value & 0x1F,
+            0xFFFF => self.interrupts.enabled = value,
         }
     }
 
@@ -458,8 +459,11 @@ mod tests {
         let mut bus = bus(Model::Dmg);
         bus.poke_raw(0xFFFF, 0xFF);
         bus.poke_raw(0xFF0F, 0x00);
-        // IF's unused bits read as 1, IE's as 0 (Mooneye unused_hwio).
-        assert_eq!(bus.peek_raw(0xFFFF), 0x1F);
+        // IF's unused bits read as 1; IE's read back as written (Mooneye
+        // unused_hwio).
+        assert_eq!(bus.peek_raw(0xFFFF), 0xFF);
+        bus.poke_raw(0xFFFF, 0x00);
+        assert_eq!(bus.peek_raw(0xFFFF), 0x00);
         assert_eq!(bus.peek_raw(0xFF0F), 0xE0);
     }
 }
