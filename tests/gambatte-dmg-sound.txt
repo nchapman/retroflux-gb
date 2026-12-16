@@ -1,0 +1,12 @@
+pass 01-registers.gb
+pass 02-len ctr.gb
+pass 03-trigger.gb
+pass 04-sweep.gb
+pass 05-sweep details.gb
+pass 06-overflow on trigger.gb
+pass 07-len sweep period sync.gb
+pass 08-len ctr during power.gb
+pass 09-wave read while on.gb
+pass 10-wave trigger while on.gb
+pass 11-regs after power.gb
+pass 12-wave write while on.gb

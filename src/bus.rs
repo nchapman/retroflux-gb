@@ -119,6 +119,15 @@ impl Bus {
     /// which is what makes them twice as fast at double speed. The step is
     /// one M-cycle: four dots at normal speed, two at double speed.
     pub fn pass_dots(&mut self, dots: u32) {
+        self.pass_dots_without_audio(dots);
+        self.apu.tick(dots);
+    }
+
+    /// [`Self::pass_dots`] minus the audio clock, for the access paths. A
+    /// register access reaches the APU at the *start* of its M-cycle, with
+    /// the APU ticking after it: the convention Gambatte's hardware-measured
+    /// sound timings are expressed in, so they carry over unchanged.
+    fn pass_dots_without_audio(&mut self, dots: u32) {
         let step = self.cycles_per_m_cycle();
         for _ in 0..dots / step {
             self.dots += step as u64;
@@ -134,7 +143,6 @@ impl Bus {
             if let Some(huc3) = self.cartridge.huc3_mut() {
                 huc3.tick(step);
             }
-            self.apu.tick(step);
             if let Some((source, index)) = self.dma.step() {
                 self.ppu.oam[index] = self.peek_raw(source);
             }
@@ -177,13 +185,18 @@ impl Bus {
     // ----- CPU access ---------------------------------------------------------
 
     pub fn read(&mut self, address: u16) -> u8 {
-        self.idle();
-        self.peek(address)
+        let step = self.cycles_per_m_cycle();
+        self.pass_dots_without_audio(step);
+        let value = self.peek(address);
+        self.apu.tick(step);
+        value
     }
 
     pub fn write(&mut self, address: u16, value: u8) {
-        self.idle();
+        let step = self.cycles_per_m_cycle();
+        self.pass_dots_without_audio(step);
         self.poke(address, value);
+        self.apu.tick(step);
     }
 
     /// Read without advancing time, honouring an OAM DMA transfer in progress.

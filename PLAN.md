@@ -44,7 +44,7 @@ deliberate, documented and tested.
 mise trust
 mise install
 mise run check     # fmt, Clippy, build both crates, ordinary tests; no ROMs
-mise run verify    # the four gates below; needs the sample ROMs, see "Playability"
+mise run verify    # the five gates below; needs the sample ROMs, see "Playability"
 ```
 
 The native core (`src/`) is a complete DMG/CGB machine: SM83 CPU with
@@ -63,7 +63,7 @@ the SDK (`tests/headless.rs`). `libretro/` is only the exporter, and
 | CGB | Palette RAM, VRAM banking, HDMA/GDMA, double speed; boots CGB games, no Mooneye CGB selection yet |
 | Mappers | ROM-only, MBC1, MBC2, MBC3+RTC, MBC5, HuC1, HuC3 |
 | Persistence | Battery RAM, MBC3 RTC and HuC3 clock, fixed-layout save states |
-| Sound | Two pulses, wave and noise channels; sweep, envelope, length, NR52 power/status; mixed to 32.768 kHz stereo for the host |
+| Sound | Every Blargg dmg_sound ROM the reference passes (12/12); two pulses, wave and noise with Gambatte's trigger, length and wave RAM quirks, mixed to 32.768 kHz stereo for the host |
 | Not ported | Serial cable, printer, infrared link, SGB, `emulator-only/` mapper tests |
 
 ### Decisions worth knowing
@@ -80,19 +80,28 @@ the SDK (`tests/headless.rs`). `libretro/` is only the exporter, and
   the handshake Robopon waits for at boot; Gambatte's HuC3 lacks it.
 - **MBC1.** The two-bit register feeds ROM bits 5–6 in both modes; RAM and
   `$0000-$3FFF` follow the mode and re-evaluate immediately.
-- **Audio.** The APU ticks on the base clock like the LCD, so it keeps its
-  pitch at double speed. One stereo sample is the mean of 64 two-dot mixes,
-  every 128 dots; the host takes a whole number per frame and the fraction
-  carries over. A DAC's 1/15 offset at digital zero is DC, which the console's
-  coupled output removes, so it is not sampled. Post-boot, channel 1 is still
-  enabled at volume 0, as in Gambatte's `initstate.cpp`.
+- **Audio.** The APU translates Gambatte's `src/sound/` onto a register file
+  in two-dot ticks: the eight-step frame sequencer, the DMG's length-counter
+  and trigger quirks (a length write during the channel's length clock, the
+  envelope clock skipped after a trigger in step 6, the sequencer phase after
+  power-on), the sweep's shadow register and overflow disable, and the wave
+  RAM read/write rules while playing. A register access reaches the APU at
+  the start of its M-cycle and the APU ticks after it, Gambatte's convention,
+  so its hardware-measured delays carry over unchanged. Reads return each
+  register with its mask, and `$FF` where hardware has nothing. The APU
+  ticks on the base clock like the LCD, so it keeps its pitch at double
+  speed. One stereo sample is the mean of 64 two-dot mixes, every 128 dots;
+  the host takes a whole number per frame and the fraction carries over. A
+  DAC's 1/15 offset at digital zero is DC, which the console's coupled output
+  removes, so it is not sampled; the high-pass itself is not modelled.
+  Post-boot, channel 1 is still enabled at volume 0, as in `initstate.cpp`.
 - **Save states.** A fixed-size, versioned image tagged with the cartridge
   identity and model; battery RAM is excluded because the SDK owns it as a
   separate channel. A rejected image never touches the machine.
 - **Sample.** 15 commercial games pinned by BLAKE3 in `tests/smoke-games.txt`,
   covering both models and every implemented mapper; ROMs are never committed.
 
-### The four gates
+### The five gates
 
 1. **Code quality:** `mise run check`.
 2. **Capability:** `cargo test --test mooneye -- --ignored --exact native_dmg`
@@ -100,11 +109,16 @@ the SDK (`tests/headless.rs`). `libretro/` is only the exporter, and
    Native: 56 passed, 9 failed, 1 no verdict; reference: 40. The test fails on
    any `Pass -> Fail`. `mise run mooneye:reference` re-derives the pinned
    Gambatte numbers from source.
-3. **Playability:** `cargo test --test smoke -- --ignored` runs each sample
+3. **Audio accuracy:** `cargo test --release --test sound -- --ignored --exact
+   native_dmg_sound` runs Blargg's twelve dmg_sound ROMs, each on a fresh
+   DMG, and requires a pass for every ROM in `tests/gambatte-dmg-sound.txt`.
+   Native: 12 passed; reference: 12. `mise run sound:reference` re-derives
+   the pinned Gambatte numbers from source.
+4. **Playability:** `cargo test --test smoke -- --ignored` runs each sample
    game 600 frames through the native core and requires drawn content and
    retiring instructions late in the run. ROMs are read from zips under
    `$RETROFLUX_GB_ROMS` (default `~/Desktop`).
-4. **End-to-end:** `libretro/tests/parity.rs` steps the cdylib beside a native
+5. **End-to-end:** `libretro/tests/parity.rs` steps the cdylib beside a native
    machine (identical frames, identical state images, cross-restore, battery,
    reset) for a purpose-built cartridge and for every sample game; `tools/verify.sh`
    finally runs each sample game through the release cdylib with the Retroflux CLI.
@@ -117,9 +131,9 @@ the SDK (`tests/headless.rs`). `libretro/` is only the exporter, and
   `timer/rapid_toggle`, `timer/tima_write_reloading`, `timer/tma_write_reloading`
   (and `oam_dma/sources-GS` reaches no verdict). Beat the reference deliberately,
   with a test for each fix.
-- APU accuracy: register-write quirks mid-play (NRx2 volume changes, the
-  negate-mode sweep overflow) and the DAC's high-pass response are not
-  modelled, and no APU acceptance tests are pinned yet.
+- APU beyond dmg_sound: the DAC's high-pass response is not modelled, and
+  CGB sound needs its own selection (Blargg's `cgb_sound` builds) before
+  claiming CGB audio accuracy.
 - A CGB selection for Mooneye (`dmgABCcgb` cases) before claiming CGB accuracy.
 - Serial link, printer, infrared and SGB are out of the first pass.
 
@@ -159,6 +173,37 @@ timeout or an arbitrary breakpoint is not a pass. Promote actual native passes
 into regression tests. Keep missing features and wrong-model tests separate
 from failures; aim to beat the reference, not copy its errors. Keep fast,
 synthetic Rust tests alongside these opt-in ROM checks.
+
+## Blargg dmg_sound: make audio accuracy measurable
+
+[Blargg's Game Boy hardware test ROMs](https://github.com/retrio/gb-test-roms/tree/c240dd7d700e5c0b00a7bbba52b53e4ee67b5f15),
+mirrored by retrio, are public domain. `mise run sound:fetch` downloads the
+twelve `dmg_sound/rom_singles` ROMs from that pinned revision into
+`target/blargg/`, checking each against the SHA-256 recorded in
+`tools/fetch-blargg.sh`: a changed upstream copy is refused and a verified
+file is not downloaded again. Never commit ROMs.
+
+Each ROM tests one subject with hardware-timed code: register masks and
+power-off behaviour (`01`, `08`, `11`), length counters (`02`), triggers
+(`03`, `06`, `10`), the sweep unit (`04`, `05`, `07`) and wave RAM access
+while playing (`09`, `12`). A ROM writes its verdict to cartridge RAM and
+loops, so the runners poll `$A000` once `$A001-$A003` hold `DE B0 61`:
+`$80` is still running, `0` is a pass and anything else is the failing
+test's number, with its text from `$A004`.
+
+```sh
+mise run sound:native     # the native DMG: 12 passed
+mise run sound:reference  # the pinned Gambatte: 12 passed
+```
+
+The native run (`tests/sound.rs`) uses a fresh forced-DMG machine per ROM
+and forty emulated seconds; `03-trigger` needs sixteen. The reference run
+uses the Mooneye executable with a larger frame budget and reads its
+`blargg-status:` line from stderr. The test fails on any ROM the reference
+passes and the native core does not, and on reference drift. Both sides
+reached 12/12 on macOS ARM64. The published sources do not match the ROMs
+(the shell relocates and retriggers in closed loops), so read behaviour from
+the ROMs and from Gambatte's `sound/`, not from the `.s` files.
 
 ## Upstream: Gambatte
 

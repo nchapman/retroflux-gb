@@ -32,6 +32,23 @@ run = [
     "cargo test --locked --test mooneye -- --ignored --exact reference_dmg --nocapture",
 ]
 
+[tasks."sound:fetch"]
+description = "Verify and fetch the pinned public-domain Blargg dmg_sound ROMs under target/"
+run = "sh tools/fetch-blargg.sh"
+
+[tasks."sound:reference"]
+description = "Run the dmg_sound ROMs against the separate Gambatte checkout"
+depends = ["sound:fetch"]
+run = [
+    "sh tools/build-reference.sh",
+    "cargo test --locked --test sound -- --ignored --exact reference_dmg_sound --nocapture",
+]
+
+[tasks."sound:native"]
+description = "Run the dmg_sound ROMs on the native DMG"
+depends = ["sound:fetch"]
+run = "cargo test --locked --release --test sound -- --ignored --exact native_dmg_sound --nocapture"
+
 [tasks.verify]
-description = "All four gates: check, Mooneye vs the reference, the sample, export parity and persistence, and the retroflux CLI"
+description = "All five gates: check, Mooneye and dmg_sound against the reference, the sample, export parity and persistence, and the retroflux CLI"
 run = "sh tools/verify.sh"
