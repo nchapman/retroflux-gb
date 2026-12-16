@@ -38,24 +38,82 @@ sense in 2007 C++. When Gambatte's design and a natural Rust design disagree,
 prefer the Rust design unless it changes behaviour. Keep behaviour changes
 deliberate, documented and tested.
 
-## Start here
-
-Keep `retroflux-gb` and `retroflux` side by side. This workspace uses path
-dependencies, tested with Retroflux `b860921fa4b86e56b764c7def10c3a67bc43bec1`.
-See `../retroflux/CORE_SDK.md` and `../retroflux/docs/gambatte.md`.
+## Where it stands
 
 ```sh
-mise trust       # after reviewing mise.toml
+mise trust
 mise install
-mise run check   # fmt, Clippy, build both crates, ordinary tests; no ROMs or devices
+mise run check     # fmt, Clippy, build both crates, ordinary tests; no ROMs
+mise run verify    # the four gates below; needs the sample ROMs, see "Playability"
 ```
 
-`src/lib.rs` owns a 32 KiB ROM-only image (type and both size codes zero). It
-checks that subset, not the logo or checksum. It emits **white frames and
-silence, not emulation**. The 160×144 RGB565 frame, 4,194,304 / 70,224 Hz cadence
-and fractional 32,768 Hz audio exercise the SDK. Replace placeholder assertions
-as meaningful guest output becomes available. No CPU, mappers, input handling,
-firmware, saves or snapshots yet. `libretro/src/lib.rs` is only the exporter.
+The native core (`src/`) is a complete DMG/CGB machine except sound: SM83 CPU
+with Gambatte's instruction timings, the tick-on-access bus, LCD controller
+with STAT interrupts, window and CGB palettes/VRAM banks/HDMA, timer, serial,
+OAM DMA, joypad, KEY1 double speed, and the mappers ROM-only, MBC1, MBC2,
+MBC3 (+RTC), MBC5, HuC1 and HuC3. Battery RAM, RTC and save states go through
+the SDK (`tests/headless.rs`). `libretro/` is only the exporter, and
+`libretro/tests/parity.rs` proves it behaves exactly like the native core.
+
+| Area | State |
+| --- | --- |
+| CPU | Every Mooneye DMG case the reference passes, plus 16 more |
+| Timer, serial, LCD, STAT, window, DMA | Same gate; the 9 remaining DMG failures are listed below |
+| CGB | Palette RAM, VRAM banking, HDMA/GDMA, double speed; boots CGB games, no Mooneye CGB selection yet |
+| Mappers | ROM-only, MBC1, MBC2, MBC3+RTC, MBC5, HuC1, HuC3 |
+| Persistence | Battery RAM, MBC3 RTC and HuC3 clock, fixed-layout save states |
+| Sound | Registers are memory only; audio output is silence (`write_audio`) |
+| Not ported | Serial cable, printer, infrared link, SGB, `emulator-only/` mapper tests |
+
+### Decisions worth knowing
+
+- **Model handoff.** Both models start from Gambatte's post-boot registers
+  (`initstate.cpp`), which match Pandocs' power-up sequence; CGB keeps the
+  boot ROM's grey ramp in palette 0 so its logo stays visible.
+- **Double speed.** The PPU and HDMA stay on the base clock (the bus steps in
+  4-dot units) while the CPU, timer, serial and OAM DMA run at the CPU rate.
+- **HDMA.** 32 dots per block; HBlank DMA runs one block per visible line's
+  HBlank through a PPU request flag; turning the LCD off finishes after one
+  block, as in Gambatte.
+- **HuC3.** Modelled from MAME's mailbox protocol (also in Pandocs), including
+  the handshake Robopon waits for at boot; Gambatte's HuC3 lacks it.
+- **MBC1.** The two-bit register feeds ROM bits 5–6 in both modes; RAM and
+  `$0000-$3FFF` follow the mode and re-evaluate immediately.
+- **Save states.** A fixed-size, versioned image tagged with the cartridge
+  identity and model; battery RAM is excluded because the SDK owns it as a
+  separate channel. A rejected image never touches the machine.
+- **Sample.** 15 commercial games pinned by BLAKE3 in `tests/smoke-games.txt`,
+  covering both models and every implemented mapper; ROMs are never committed.
+
+### The four gates
+
+1. **Code quality:** `mise run check`.
+2. **Capability:** `cargo test --test mooneye -- --ignored --exact native_dmg`
+   prints the native-vs-reference table over `tests/gambatte-dmg.txt`.
+   Native: 56 passed, 9 failed, 1 no verdict; reference: 40. The test fails on
+   any `Pass -> Fail`. `mise run mooneye:reference` re-derives the pinned
+   Gambatte numbers from source.
+3. **Playability:** `cargo test --test smoke -- --ignored` runs each sample
+   game 600 frames through the native core and requires drawn content and
+   retiring instructions late in the run. ROMs are read from zips under
+   `$RETROFLUX_GB_ROMS` (default `~/Desktop`).
+4. **End-to-end:** `libretro/tests/parity.rs` steps the cdylib beside a native
+   machine (identical frames, identical state images, cross-restore, battery,
+   reset) for a purpose-built cartridge and for every sample game; `tools/verify.sh`
+   finally runs each sample game through the release cdylib with the Retroflux CLI.
+
+### What remains
+
+- The 9 DMG cases still failing, every one of them a Gambatte failure too:
+  `interrupts/ie_push`, `ppu/hblank_ly_scx_timing-GS`, `ppu/intr_2_mode0_timing_sprites`,
+  `ppu/lcdon_timing-GS`, `ppu/lcdon_write_timing-GS`, `ppu/stat_lyc_onoff`,
+  `timer/rapid_toggle`, `timer/tima_write_reloading`, `timer/tma_write_reloading`
+  (and `oam_dma/sources-GS` reaches no verdict). Beat the reference deliberately,
+  with a test for each fix.
+- APU: four channels, frame sequencer, NR52 status and mixing, then real audio
+  through `write_audio`. Games that poll NR52 will need it.
+- A CGB selection for Mooneye (`dmgABCcgb` cases) before claiming CGB accuracy.
+- Serial link, printer, infrared and SGB are out of the first pass.
 
 ## Mooneye: make accuracy measurable
 
@@ -86,16 +144,13 @@ socket or peer. Each ROM gets a fresh forced-DMG machine without firmware,
 and `timer/tima_reload`. A green reference task means all observations matched,
 not that Gambatte passed all tests. Missing reports and crashes are errors.
 
-For a first native accuracy test, try `bits/reg_f` or `instr/daa`. Run a fresh
-machine under an emulated cycle budget, independent of LCD progress. Reuse the
-serial decoder in `tests/mooneye.rs` or inspect B/C/D/E/H/L at Mooneye's
-`LD B,B` breakpoint in test code before serial works. The pass sequence is
-`3, 5, 8, 13, 21, 34` (decimal); six `0x42` bytes mean failure. Neither an
-arbitrary breakpoint nor a timeout is a pass. See the upstream
-[protocol](https://github.com/Gekkio/mooneye-test-suite/blob/31510e12eea6286d36eea060a6adde755e1067aa/README.markdown#passfail-reporting).
-Promote actual native passes into regression tests. Keep missing features and
-wrong-model tests separate from failures; aim to beat the reference, not copy
-its errors. Keep fast, synthetic Rust tests alongside these opt-in ROM checks.
+The native run uses a fresh forced-DMG machine per ROM, the same 240 bounded
+frame budgets and the serial decoder in `tests/mooneye.rs`; the breakpoint at
+`LD B,B` (B = C = 3, 5, 8, 13, 21, 34) and six `0x42` bytes mean failure. A
+timeout or an arbitrary breakpoint is not a pass. Promote actual native passes
+into regression tests. Keep missing features and wrong-model tests separate
+from failures; aim to beat the reference, not copy its errors. Keep fast,
+synthetic Rust tests alongside these opt-in ROM checks.
 
 ## Upstream: Gambatte
 
@@ -143,13 +198,14 @@ for an end-to-end target: guest execution, input, visible output, fresh-load
 battery and clock persistence. Check native vs exported behavior under identical
 inputs as in `../retroflux/apps/retroflux/tests/pulse.rs`. The frontend's
 `mise run compatibility` probes existing external binaries, not this crate.
-For a macOS wrapper smoke test after `check`, `mooneye:load` and building the
-sibling CLI:
+The MBC3 probe and the pulse parity pattern are now covered by
+`tests/headless.rs` and `libretro/tests/parity.rs`; `mise run verify` runs
+them with the sample. To watch a game through the exporter by hand:
 
 ```sh
-../retroflux/target/debug/retroflux run --headless --frames 8 --no-save-ram \
-  --core target/debug/libretroflux_gb_libretro.dylib --compatibility-report \
-  target/mooneye/acceptance/instr/daa.gb
+cargo build --release
+../retroflux/target/debug/retroflux run --headless --frames 600 --no-save-ram \
+  --core target/release/libretroflux_gb_libretro.dylib <rom>
 ```
 
 This checks transport, not the DAA instruction. Keep the native core independent
