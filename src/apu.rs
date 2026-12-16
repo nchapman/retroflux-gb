@@ -1,20 +1,26 @@
 //! Audio processing unit: two pulse channels (the first with a frequency
 //! sweep), a 32-step wave channel and a noise channel. An eight-step frame
 //! sequencer clocks length, envelope and sweep; NR50 and NR51 mix the DAC
-//! outputs into stereo at the host sample rate.
+//! outputs into stereo before a 64:1 band-limited resampler.
 //!
 //! Everything runs on the base clock in two-dot ticks, the unit Gambatte's
 //! sound code counts in, so its hardware-measured trigger delays, length
 //! counter quirks and wave RAM access rules carry over unchanged. Register
 //! accesses reach the APU at the start of their M-cycle (`Bus::read`).
+//!
+//! Adapted from Gambatte sound.cpp, sound/ and initstate.cpp.
+//! Copyright (C) 2007–2008 Sindre Aamås (sinamas), GPL-2.0-only.
 
+mod sinc;
+
+use sinc::Sinc;
 use std::{collections::VecDeque, ops::Range};
 
 use crate::model::Model;
 use crate::state::{Reader, StateError, StateValue, Writer};
 
 /// Base-clock dots per stereo sample: 4194304 / 32768.
-pub const DOTS_PER_SAMPLE: u32 = 128;
+const DOTS_PER_SAMPLE: u32 = TICK * sinc::PHASES as u32;
 /// Base-clock dots in one tick, the unit of every period here.
 const TICK: u32 = 2;
 /// Ticks in one frame sequencer step: 8192 dots.
@@ -22,7 +28,7 @@ const STEP_TICKS: u16 = 4096;
 /// Bound undrained headless output, but fit a whole frontend step plus
 /// instruction overrun (including a speed switch or DMA stall).
 const MAX_QUEUED_SAMPLES: usize =
-    crate::machine::MAX_STEP_WITH_OVERRUN as usize / DOTS_PER_SAMPLE as usize;
+    (crate::machine::MAX_STEP_WITH_OVERRUN as usize).div_ceil(DOTS_PER_SAMPLE as usize);
 
 // Register offsets from $FF10.
 const NR10: usize = 0x00;
@@ -94,6 +100,8 @@ struct Pulse {
     timer: u32,
     running: bool,
     duty_position: u8,
+    /// Duty writes select a pattern without changing the latched output.
+    high: bool,
     /// The master flip-flop NR52 reports; it gates the output.
     enabled: bool,
     volume: u8,
@@ -130,7 +138,7 @@ struct Wave {
     position: u8,
     /// The wave RAM byte read at the last sample read.
     sample_buffer: u8,
-    /// Ticks until the next sample read; free-running.
+    /// Ticks until the next sample read while enabled.
     timer: u32,
     /// When, in ticks, the last sample read happened.
     last_read: u64,
@@ -144,12 +152,34 @@ struct Noise {
     /// NR44 without the trigger bit; bit 6 enables the length counter.
     nr4: u8,
     lfsr: u16,
-    /// Ticks until the next shift; free-running.
-    timer: u32,
+    /// NR43 clocks the shifter even without a trigger until the next
+    /// routing or envelope change re-evaluates the output.
+    clocked: bool,
+    /// Free-running divider. Repeated triggers may extend it indefinitely.
+    timer: u64,
     enabled: bool,
     volume: u8,
     envelope_active: bool,
     envelope_timer: u8,
+}
+
+impl Noise {
+    fn disable(&mut self) {
+        self.enabled = false;
+        self.clocked = false;
+        self.lfsr = 0x7fff;
+    }
+
+    fn shift(&mut self, nr43: u8) {
+        // Shift codes 14 and 15 run the divider but not the LFSR.
+        if nr43 < 0xe0 {
+            let bit = (self.lfsr ^ self.lfsr >> 1) & 1;
+            self.lfsr = self.lfsr >> 1 | bit << 14;
+            if nr43 & 8 != 0 {
+                self.lfsr = self.lfsr & !(1 << 6) | bit << 6;
+            }
+        }
+    }
 }
 
 /// The four channels, their registers and the sample stream.
@@ -171,12 +201,7 @@ pub struct Apu {
     square2: Pulse,
     wave: Wave,
     noise: Noise,
-    /// Dots accumulated towards the next stereo sample, and the running sums
-    /// the sample averages.
-    dots_to_sample: u32,
-    left_sum: u32,
-    right_sum: u32,
-    ticks: u32,
+    sinc: Sinc,
     /// Stereo samples ready for the host, in order.
     samples: VecDeque<[i16; 2]>,
 }
@@ -210,21 +235,19 @@ impl Apu {
                 nr4: 0,
                 lfsr: 0x7FFF,
                 timer: Self::noise_period_ticks(0),
+                clocked: false,
                 enabled: false,
                 volume: 0,
                 envelope_active: false,
                 envelope_timer: 0,
             },
-            dots_to_sample: 0,
-            left_sum: 0,
-            right_sum: 0,
-            ticks: 0,
+            sinc: Sinc::default(),
             samples: VecDeque::new(),
         }
     }
 
     /// State at the boot ROM's handoff, as Gambatte models it: channel 1 is
-    /// still enabled with its envelope at zero, so nothing is heard.
+    /// still enabled at digital zero, giving a negative DAC level.
     pub fn post_boot(model: Model) -> Self {
         let mut apu = Self::new(model);
         let cgb = model.is_cgb();
@@ -233,10 +256,12 @@ impl Apu {
         if !cgb {
             apu.registers[WAVE_RAM].copy_from_slice(&crate::post_boot::DMG_WAVE);
         }
-        apu.step = if cgb { 1 } else { 2 };
-        apu.ticks_to_step = if cgb { 0x200 } else { 0xC00 };
-        // Frequency 0x7C1, 74 (CGB: 138) ticks short of the next duty
-        // position, which is 6 (CGB: 3).
+        // initstate.cpp folds the CPU clock's low bits into the SPU
+        // counter (0x1F50 / 0x25E6). Our step zero is its step two:
+        // sweep clocks at counter steps 4 and 0, envelope at step 1.
+        apu.step = if cgb { 7 } else { 0 };
+        apu.ticks_to_step = if cgb { 0xB0 } else { 0xA1A };
+        // Frequency 0x7C1, 138 (CGB: 74) ticks to the next duty advance.
         apu.square1 = Pulse {
             length: 0x40,
             nr4: 0x07,
@@ -245,6 +270,7 @@ impl Apu {
             timer: if cgb { 74 } else { 138 },
             running: true,
             duty_position: if cgb { 6 } else { 3 },
+            high: cgb,
             enabled: true,
             ..Pulse::default()
         };
@@ -269,15 +295,15 @@ impl Apu {
         + (u16::SIZE + 2 * bool::SIZE + u8::SIZE)
         + Self::WAVE_BYTES
         + Self::NOISE_BYTES
-        + 4 * u32::SIZE
+        + Sinc::STATE_BYTES
         + u16::SIZE
         + Self::QUEUE_BYTES;
 
     const SAMPLE_BYTES: usize = 2 * i16::SIZE;
     const QUEUE_BYTES: usize = MAX_QUEUED_SAMPLES * Self::SAMPLE_BYTES;
-    const PULSE_BYTES: usize = 2 * u16::SIZE + 5 * u8::SIZE + u32::SIZE + 3 * bool::SIZE;
+    const PULSE_BYTES: usize = 2 * u16::SIZE + 5 * u8::SIZE + u32::SIZE + 4 * bool::SIZE;
     const WAVE_BYTES: usize = u16::SIZE + 4 * u8::SIZE + u32::SIZE + u64::SIZE + 2 * bool::SIZE;
-    const NOISE_BYTES: usize = 2 * u16::SIZE + 3 * u8::SIZE + u32::SIZE + 2 * bool::SIZE;
+    const NOISE_BYTES: usize = 2 * u16::SIZE + 3 * u8::SIZE + u64::SIZE + 3 * bool::SIZE;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
         writer.put_slice(&self.registers);
@@ -308,13 +334,11 @@ impl Apu {
         writer.put(noise.lfsr);
         writer.put(noise.timer);
         writer.put(noise.enabled);
+        writer.put(noise.clocked);
         writer.put(noise.volume);
         writer.put(noise.envelope_active);
         writer.put(noise.envelope_timer);
-        writer.put(self.dots_to_sample);
-        writer.put(self.left_sum);
-        writer.put(self.right_sum);
-        writer.put(self.ticks);
+        self.sinc.save(writer);
 
         // A frame can overshoot by a sample, and run_cycles can leave the
         // entire queue pending. Store FIFO order, not the deque's layout.
@@ -337,6 +361,7 @@ impl Apu {
         writer.put(pulse.envelope_timer);
         writer.put(pulse.timer);
         writer.put(pulse.running);
+        writer.put(pulse.high);
         writer.put(pulse.enabled);
         writer.put(pulse.envelope_active);
     }
@@ -351,6 +376,7 @@ impl Apu {
         pulse.envelope_timer = reader.get()?;
         pulse.timer = reader.get()?;
         pulse.running = reader.get()?;
+        pulse.high = reader.get()?;
         pulse.enabled = reader.get()?;
         pulse.envelope_active = reader.get()?;
         Ok(())
@@ -388,13 +414,11 @@ impl Apu {
         noise.lfsr = reader.get()?;
         noise.timer = reader.get()?;
         noise.enabled = reader.get()?;
+        noise.clocked = reader.get()?;
         noise.volume = reader.get()?;
         noise.envelope_active = reader.get()?;
         noise.envelope_timer = reader.get()?;
-        self.dots_to_sample = reader.get()?;
-        self.left_sum = reader.get()?;
-        self.right_sum = reader.get()?;
-        self.ticks = reader.get()?;
+        self.sinc.load(reader)?;
         let pending = usize::from(reader.get::<u16>()?);
 
         // A running channel's period timer is never zero: it counts down
@@ -412,9 +436,7 @@ impl Apu {
         let wave = &self.wave;
         let noise = &self.noise;
         // The bus counts dots in a u64. Bound the tick clock before adding
-        // the wave trigger delay, and check the partial sample against the
-        // maximum mix (four channels, level 15, terminal volume 8).
-        const MAX_MIX: u32 = 4 * 15 * 8;
+        // the wave trigger delay.
         if self.now > u64::MAX / u64::from(TICK)
             || self.step >= 8
             || self.ticks_to_step == 0
@@ -429,13 +451,12 @@ impl Apu {
             || wave.last_read > self.now + Self::period_from_parts(0, 0) as u64 + 3
             || noise.length > 64
             || noise.lfsr > 0x7FFF
-            || !(1..=Self::MAX_NOISE_PERIOD + 4).contains(&noise.timer)
+            // Each write adds four ticks; even at double speed the
+            // fastest consecutive writes are two ticks apart.
+            || noise.timer == 0
+            || noise.timer.saturating_sub(Self::MAX_NOISE_PERIOD + 4) > self.now * 2
             || noise.volume > 15
             || noise.envelope_timer > 9
-            || self.ticks >= DOTS_PER_SAMPLE / TICK
-            || self.dots_to_sample != self.ticks * TICK
-            || self.left_sum > self.ticks * MAX_MIX
-            || self.right_sum > self.ticks * MAX_MIX
             || pending > MAX_QUEUED_SAMPLES
         {
             return Err(StateError::Corrupt);
@@ -559,14 +580,29 @@ impl Apu {
                     value,
                 );
                 self.registers[NR42] = value;
+                if value & 0xf8 == 0 {
+                    self.noise.disable();
+                } else {
+                    self.noise.clocked = self.noise.enabled;
+                }
             }
-            NR43 if self.power => self.registers[NR43] = value,
+            NR43 if self.power => {
+                self.registers[NR43] = value;
+                // Channel4::Lfsr::nr3Change schedules an event at the
+                // write tick, not one full period later.
+                self.noise.clocked = true;
+                self.noise.shift(value);
+                self.noise.timer = Self::noise_period_ticks(value);
+            }
             NR44 if self.power => {
                 self.registers[NR44] = value | 0xBF;
                 self.noise_nr4_write(value);
             }
             NR50 if self.power => self.registers[NR50] = value,
-            NR51 if self.power => self.registers[NR51] = value,
+            NR51 if self.power => {
+                self.registers[NR51] = value;
+                self.noise.clocked = self.noise.enabled;
+            }
             _ => {}
         }
     }
@@ -609,11 +645,14 @@ impl Apu {
             };
             for pulse in [&mut self.square1, &mut self.square2] {
                 pulse.duty_position = 0;
+                pulse.high = false;
                 pulse.running = false;
                 pulse.envelope_active = false;
             }
             self.sweep.enabled = false;
             self.wave.sample_buffer = 0;
+            self.noise.disable();
+            self.noise.timer = Self::noise_period_ticks(0);
             self.noise.envelope_active = false;
         }
         self.registers[NR52] = value & 0x80 | self.registers[NR52] & 0x7F;
@@ -765,7 +804,7 @@ impl Apu {
         if value & 0x80 != 0 && self.wave.dac {
             // Retriggering one tick before a sample read drags the bytes
             // about to be read onto the start of the wave RAM (DMG).
-            if !self.model.is_cgb() && self.wave.timer == 1 {
+            if !self.model.is_cgb() && self.wave.enabled && self.wave.timer == 1 {
                 let position = usize::from((self.wave.position + 1) & 0x1F) >> 1;
                 let ram = WAVE_RAM.start;
                 if position < 4 {
@@ -797,6 +836,9 @@ impl Apu {
             dec,
             64,
         );
+        if !noise.enabled && noise.length == 0 {
+            noise.disable();
+        }
         noise.nr4 = value & 0x7F;
         if value & 0x80 != 0 {
             noise.enabled = Self::envelope_init(
@@ -807,8 +849,12 @@ impl Apu {
                 self.step,
             );
             if noise.enabled {
-                noise.timer = Self::noise_period_ticks(self.registers[NR43]) + 4;
+                // A trigger resets the register but keeps the divider
+                // phase, delaying its next edge by four ticks.
+                noise.lfsr = 0x7fff;
+                noise.timer = noise.timer.saturating_add(4);
             }
+            noise.clocked = noise.enabled;
         }
     }
 
@@ -821,10 +867,12 @@ impl Apu {
         self.sweep.shadow = self.square1.frequency;
         self.sweep.enabled = (period | nr10 & 0x07) != 0;
         self.sweep.timer = if period == 0 { 8 } else { period };
-        // A sweep clock within two ticks (four on CGB) does not count.
+        // SweepUnit::nr4Init skips a boundary within two ticks (four
+        // on CGB) and any calculation still pending after that boundary.
         let imminent = self.ticks_to_step <= if self.model.is_cgb() { 4 } else { 2 };
         let next_is_sweep = matches!((self.step + 1) & 7, 2 | 6);
-        if self.sweep.enabled && imminent && next_is_sweep {
+        let pending = matches!(self.step, 2 | 6) && self.ticks_to_step > STEP_TICKS - 2;
+        if self.sweep.enabled && (pending || (imminent && next_is_sweep)) {
             self.sweep.timer += 1;
         }
         if nr10 & 0x07 != 0 {
@@ -911,7 +959,19 @@ impl Apu {
     }
 
     fn tick_one(&mut self) {
+        // A timer edge at the end of a tick changes the *next* mix.
+        let (left, right) = self.mix();
+        if let Some(sample) = self.sinc.push(self.now, [left, right]) {
+            if self.samples.len() == MAX_QUEUED_SAMPLES {
+                self.samples.pop_front();
+            }
+            self.samples.push_back(sample);
+        }
         self.now += 1;
+        // Channel3::update includes reads due on the length-expiry tick.
+        if self.wave.enabled {
+            self.clock_wave();
+        }
         self.ticks_to_step -= 1;
         if self.ticks_to_step == 0 {
             self.ticks_to_step = STEP_TICKS;
@@ -920,46 +980,24 @@ impl Apu {
                 self.sequencer_step();
             }
         }
-        self.clock_channels();
-        // The DACs draw current whenever powered, silence included.
-        let (left, right) = self.mix();
-        self.left_sum += left;
-        self.right_sum += right;
-        self.ticks += 1;
-        self.dots_to_sample += TICK;
-        if self.dots_to_sample == DOTS_PER_SAMPLE {
-            self.dots_to_sample = 0;
-            let scale = |sum: u32| (sum as f64 / self.ticks as f64) * 32767.0 / 512.0;
-            let left = scale(self.left_sum)
-                .round()
-                .clamp(i16::MIN as f64, i16::MAX as f64);
-            let right = scale(self.right_sum)
-                .round()
-                .clamp(i16::MIN as f64, i16::MAX as f64);
-            // Headless cycle stepping may run indefinitely without draining.
-            if self.samples.len() == MAX_QUEUED_SAMPLES {
-                self.samples.pop_front();
-            }
-            self.samples.push_back([left as i16, right as i16]);
-            self.left_sum = 0;
-            self.right_sum = 0;
-            self.ticks = 0;
+        self.clock_pulses_and_noise();
+        // SweepUnit schedules the calculation two ticks *after* the
+        // length edge. A duty advance at that tick uses the old period.
+        if self.power && self.ticks_to_step == STEP_TICKS - 2 && matches!(self.step, 2 | 6) {
+            self.clock_sweep();
         }
     }
 
     fn sequencer_step(&mut self) {
         match self.step {
-            0 | 4 => self.clock_lengths(),
-            2 | 6 => {
-                self.clock_lengths();
-                self.clock_sweep();
-            }
+            0 | 2 | 4 | 6 => self.clock_lengths(),
             7 => self.clock_envelopes(),
             _ => {}
         }
     }
 
     fn clock_lengths(&mut self) {
+        let noise_expires = self.noise.length == 1 && self.noise.nr4 & 0x40 != 0;
         for (length, enabled, counting) in [
             (
                 &mut self.square1.length,
@@ -983,6 +1021,9 @@ impl Apu {
             ),
         ] {
             Self::length_clock(length, enabled, counting);
+        }
+        if noise_expires {
+            self.noise.disable();
         }
     }
 
@@ -1016,16 +1057,7 @@ impl Apu {
         );
     }
 
-    fn clock_channels(&mut self) {
-        for pulse in [&mut self.square1, &mut self.square2] {
-            if pulse.running {
-                pulse.timer -= 1;
-                if pulse.timer == 0 {
-                    pulse.timer = Self::pulse_period_ticks(pulse.frequency);
-                    pulse.duty_position = (pulse.duty_position + 1) & 7;
-                }
-            }
-        }
+    fn clock_wave(&mut self) {
         self.wave.timer -= 1;
         if self.wave.timer == 0 {
             self.wave.timer = self.wave_period_ticks();
@@ -1034,15 +1066,25 @@ impl Apu {
             self.wave.sample_buffer = byte;
             self.wave.last_read = self.now;
         }
+    }
+
+    fn clock_pulses_and_noise(&mut self) {
+        for pulse in [&mut self.square1, &mut self.square2] {
+            if pulse.running {
+                pulse.timer -= 1;
+                if pulse.timer == 0 {
+                    pulse.timer = Self::pulse_period_ticks(pulse.frequency);
+                    pulse.duty_position = (pulse.duty_position + 1) & 7;
+                    pulse.high =
+                        DUTY[usize::from(pulse.duty & 3)][usize::from(pulse.duty_position)] != 0;
+                }
+            }
+        }
         self.noise.timer -= 1;
         if self.noise.timer == 0 {
             self.noise.timer = Self::noise_period_ticks(self.registers[NR43]);
-            if self.noise.enabled {
-                let bit = (self.noise.lfsr ^ self.noise.lfsr >> 1) & 1;
-                self.noise.lfsr = self.noise.lfsr >> 1 | bit << 14;
-                if self.registers[NR43] & 0x08 != 0 {
-                    self.noise.lfsr = self.noise.lfsr & !(1 << 6) | bit << 6;
-                }
+            if self.noise.clocked {
+                self.noise.shift(self.registers[NR43]);
             }
         }
     }
@@ -1064,15 +1106,15 @@ impl Apu {
     }
 
     /// The longest noise period, for validating loaded states.
-    const MAX_NOISE_PERIOD: u32 = 7 << 18;
+    const MAX_NOISE_PERIOD: u64 = 7 << 18;
 
     /// The noise period in ticks, Gambatte's `toPeriod`: the divisor code
     /// times sixteen dots, eight for code zero, doubled per shift step.
-    fn noise_period_ticks(nr43: u8) -> u32 {
+    fn noise_period_ticks(nr43: u8) -> u64 {
         let shift = u32::from(nr43 >> 4);
         match nr43 & 0x07 {
             0 => 4 << shift,
-            code => u32::from(code) << (shift + 3),
+            code => u64::from(code) << (shift + 3),
         }
     }
 
@@ -1097,12 +1139,7 @@ impl Apu {
                     _ => sample >> 2,
                 }
             }
-            Channel::Noise => {
-                if !self.noise.enabled {
-                    return 0;
-                }
-                u8::from(self.noise.lfsr & 1 == 0) * self.noise.volume
-            }
+            Channel::Noise => u8::from(self.noise.lfsr & 1 == 0) * self.noise.volume,
         }
     }
 
@@ -1110,7 +1147,7 @@ impl Apu {
         if !pulse.enabled {
             return 0;
         }
-        DUTY[usize::from(pulse.duty & 0x03)][usize::from(pulse.duty_position)] * pulse.volume
+        u8::from(pulse.high) * pulse.volume
     }
 
     /// Whether a channel's DAC is powered: the top five bits of its
@@ -1124,18 +1161,17 @@ impl Apu {
         }
     }
 
-    /// The mixer, in DAC units: each playing channel's level times its
-    /// terminal's volume. A DAC maps 0-15 onto 1/15-1 of full scale, but
-    /// that offset is DC, which the console's coupled output removes, so a
-    /// silent channel contributes nothing.
-    fn mix(&self) -> (u32, u32) {
+    /// Gambatte's sound.cpp and sound/channel*.cpp: each powered DAC
+    /// maps its four-bit code to -15..15, even when the channel has
+    /// stopped. The integrator removes the DC component after routing.
+    fn mix(&self) -> (i16, i16) {
         if !self.power {
             return (0, 0);
         }
         let nr50 = self.registers[NR50];
         let nr51 = self.registers[NR51];
-        let left_volume = u32::from(nr50 >> 4 & 0x07) + 1;
-        let right_volume = u32::from(nr50 & 0x07) + 1;
+        let left_volume = (i16::from(nr50 >> 4 & 0x07) + 1) * 64;
+        let right_volume = (i16::from(nr50 & 0x07) + 1) * 64;
         let mut left = 0;
         let mut right = 0;
         for (index, channel) in [Channel::One, Channel::Two, Channel::Wave, Channel::Noise]
@@ -1145,7 +1181,7 @@ impl Apu {
             if !self.dac_on(channel) {
                 continue;
             }
-            let level = u32::from(self.digital(channel));
+            let level = i16::from(self.digital(channel)) * 2 - 15;
             if nr51 & 1 << (index + 4) != 0 {
                 left += level * left_volume;
             }
@@ -1182,6 +1218,40 @@ mod tests {
     /// Advance single two-dot ticks.
     fn ticks(apu: &mut Apu, count: u32) {
         apu.tick(count * TICK);
+    }
+
+    #[test]
+    fn a_wave_fetch_on_the_length_edge_survives_retriggering() {
+        let mut apu = powered();
+        apu.write(WAVE_RAM.start, 0x12);
+        apu.write(WAVE_RAM.start + 1, 0xab);
+        apu.write(NR30, 0x80);
+        apu.write(NR32, 0x20);
+        apu.write(NR31, 255); // One length clock left.
+        // Period two: fetch position one after five ticks, two after seven.
+        ticks(&mut apu, 4096 - 7);
+        apu.write(NR33, 0xfe);
+        apu.write(NR34, 0xc7);
+        ticks(&mut apu, 7);
+        assert_eq!(apu.status(), 0);
+        ticks(&mut apu, 4);
+        apu.write(NR34, 0x87);
+        assert_eq!(apu.digital(Channel::Wave), 0xa);
+        ticks(&mut apu, 5);
+        assert_eq!(apu.digital(Channel::Wave), 2);
+    }
+
+    #[test]
+    fn the_wave_latch_stays_empty_until_the_first_triggered_fetch() {
+        let mut apu = powered();
+        apu.write(WAVE_RAM.start, 0xab);
+        ticks(&mut apu, 2048);
+        apu.write(NR30, 0x80);
+        apu.write(NR32, 0x20);
+        apu.write(NR34, 0x80);
+        assert_eq!(apu.digital(Channel::Wave), 0);
+        ticks(&mut apu, 2051);
+        assert_eq!(apu.digital(Channel::Wave), 0xb);
     }
 
     #[test]
@@ -1401,6 +1471,36 @@ mod tests {
     }
 
     #[test]
+    fn sweep_overflow_reaches_nr52_two_ticks_after_the_length_clock() {
+        // cgb_sound/04-sweep: NR52 still reads F1 at T=2466144.
+        let mut apu = powered();
+        apu.write(NR10, 0x11);
+        apu.write(NR12, 0x08);
+        apu.write(NR13, 0xff);
+        apu.write(NR14, 0x83);
+        steps(&mut apu, 3);
+        assert_eq!(apu.read(NR52), 0xf1);
+        ticks(&mut apu, 1);
+        assert_eq!(apu.read(NR52), 0xf1);
+        ticks(&mut apu, 1);
+        assert_eq!(apu.read(NR52), 0xf0);
+    }
+
+    #[test]
+    fn triggering_on_the_sweep_boundary_skips_the_pending_calculation() {
+        let mut apu = powered();
+        steps(&mut apu, 3);
+        apu.write(NR10, 0x11);
+        apu.write(NR12, 0x08);
+        apu.write(NR13, 0xff);
+        apu.write(NR14, 0x83);
+        ticks(&mut apu, 2);
+        assert_eq!(apu.status(), 1);
+        steps(&mut apu, 4);
+        assert_eq!(apu.status(), 0);
+    }
+
+    #[test]
     fn the_sweep_moves_the_frequency_and_can_stop_the_channel() {
         let mut apu = powered();
         apu.write(NR10, 0x11); // period 1: every sweep clock, shift 1, add
@@ -1495,10 +1595,7 @@ mod tests {
         apu.write(NR42, 0xF0);
         apu.write(NR43, 0x01); // divisor code 1: 8 ticks per shift
         apu.write(NR44, 0xC0);
-        assert_eq!(
-            apu.noise.lfsr, 0x7FFF,
-            "a trigger does not reset the register"
-        );
+        assert_eq!(apu.noise.lfsr, 0x7FFF, "a trigger resets the register");
         ticks(&mut apu, 11);
         assert_eq!(apu.noise.lfsr, 0x7FFF, "the first shift is four ticks late");
         ticks(&mut apu, 1);
@@ -1530,16 +1627,37 @@ mod tests {
     }
 
     #[test]
-    fn the_noise_period_reaches_the_longest_shift() {
+    fn rapid_retriggers_can_delay_noise_beyond_one_period() {
+        let mut apu = Apu::new(Model::Cgb);
+        apu.write(NR52, 0x80);
+        apu.write(NR42, 0xf0);
+        apu.write(NR43, 0xf7);
+        // Consecutive LD (HL),A writes at double speed are two ticks apart.
+        for _ in 0..4 {
+            ticks(&mut apu, 2);
+            apu.write(NR44, 0x80);
+        }
+        let mut bytes = vec![0; Apu::STATE_BYTES];
+        apu.save(&mut Writer::new(&mut bytes));
+        let mut restored = Apu::new(Model::Cgb);
+        restored.load(&mut Reader::new(&bytes)).unwrap();
+        assert_eq!(restored, apu);
+    }
+
+    #[test]
+    fn the_two_highest_noise_shifts_freeze_the_register() {
         let mut apu = powered();
         apu.write(NR42, 0xF0);
         apu.write(NR43, 0xF7); // divisor code 7, shift 15: 7 << 18 ticks per shift
         apu.write(NR44, 0x80);
         ticks(&mut apu, 4);
         ticks(&mut apu, 7 << 18);
-        assert_eq!(apu.noise.lfsr, 0x3FFF, "the first shift, four ticks late");
-        ticks(&mut apu, 7 << 18);
-        assert_eq!(apu.noise.lfsr, 0x1FFF);
+        assert_eq!(apu.noise.lfsr, 0x7fff);
+        apu.write(NR43, 0xe0);
+        ticks(&mut apu, 4 << 14);
+        assert_eq!(apu.noise.lfsr, 0x7fff);
+        apu.write(NR43, 0xd0);
+        assert_eq!(apu.noise.lfsr, 0x3fff);
     }
 
     #[test]
@@ -1635,6 +1753,16 @@ mod tests {
     }
 
     #[test]
+    fn a_routed_dac_at_digital_zero_is_not_disconnected() {
+        let mut apu = Apu::post_boot(Model::Dmg);
+        assert_eq!(apu.mix(), (-7680, -7680));
+        apu.write(NR50, 0x21);
+        assert_eq!(apu.mix(), (-2880, -1920));
+        apu.write(NR12, 0);
+        assert_eq!(apu.mix(), (0, 0));
+    }
+
+    #[test]
     fn the_mixer_routes_each_channel_with_the_master_volume() {
         let mut apu = powered();
         apu.write(NR50, 0x00);
@@ -1642,14 +1770,15 @@ mod tests {
         apu.write(NR12, 0xF0);
         apu.write(NR11, 0x80);
         apu.write(NR14, 0xC0);
+        ticks(&mut apu, 5 * 4096 + 4); // First high position of duty 2.
         assert_eq!(apu.mix(), (0, 0), "no terminal selected");
         apu.write(NR51, 0x10);
-        assert_eq!(apu.mix(), (15, 0), "left, master 1");
+        assert_eq!(apu.mix(), (960, 0), "left, master 1");
         apu.write(NR51, 0x01);
-        assert_eq!(apu.mix(), (0, 15), "right, master 1");
+        assert_eq!(apu.mix(), (0, 960), "right, master 1");
         apu.write(NR50, 0x77);
         apu.write(NR51, 0x11);
-        assert_eq!(apu.mix(), (15 * 8, 15 * 8));
+        assert_eq!(apu.mix(), (7680, 7680));
         apu.write(NR51, 0x00);
         assert_eq!(apu.mix(), (0, 0));
     }
@@ -1664,8 +1793,10 @@ mod tests {
         apu.tick(DOTS_PER_SAMPLE);
         assert_eq!(apu.drain_samples(4).len(), 1);
         apu.write(NR52, 0x00);
-        apu.tick(DOTS_PER_SAMPLE);
-        assert_eq!(apu.drain_samples(4), [[0, 0]]);
+        apu.tick(DOTS_PER_SAMPLE * 32);
+        let tail = apu.drain_samples(32);
+        assert_eq!(tail.len(), 32);
+        assert!(tail.iter().any(|&[l, r]| l != 0 && r != 0));
         assert!(apu.drain_samples(4).is_empty());
     }
 
@@ -1698,6 +1829,27 @@ mod tests {
             Apu::new(Model::Dmg).load(&mut Reader::new(&wrong)),
             Err(StateError::DifferentModel)
         );
+    }
+
+    #[test]
+    fn restoring_mid_phase_preserves_the_next_stereo_samples() {
+        let mut apu = powered();
+        apu.write(NR51, 0x10);
+        apu.write(NR12, 0xf0);
+        apu.write(NR13, 0xe0);
+        apu.write(NR14, 0x87);
+        ticks(&mut apu, 1037);
+        apu.drain_samples(usize::MAX);
+        let mut bytes = vec![0; Apu::STATE_BYTES];
+        apu.save(&mut Writer::new(&mut bytes));
+        let mut restored = powered();
+        restored.load(&mut Reader::new(&bytes)).unwrap();
+        for a in [&mut apu, &mut restored] {
+            a.tick(DOTS_PER_SAMPLE * 64);
+        }
+        let samples = apu.drain_samples(64);
+        assert!(samples.iter().any(|[l, r]| l != r));
+        assert_eq!(restored.drain_samples(64), samples);
     }
 
     #[test]
@@ -1738,25 +1890,15 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_clock_and_partial_samples_are_rejected() {
-        let corruptions: [fn(&mut Apu); 5] = [
-            |apu| apu.now = u64::MAX,
-            |apu| apu.ticks = u32::MAX,
-            |apu| apu.dots_to_sample = 1,
-            |apu| apu.left_sum = u32::MAX,
-            |apu| apu.right_sum = 481,
-        ];
-        for corrupt in corruptions {
-            let mut invalid = powered();
-            ticks(&mut invalid, 1);
-            corrupt(&mut invalid);
-            let mut bytes = vec![0; Apu::STATE_BYTES];
-            invalid.save(&mut Writer::new(&mut bytes));
-            assert_eq!(
-                powered().load(&mut Reader::new(&bytes)),
-                Err(StateError::Corrupt)
-            );
-        }
+    fn corrupt_tick_clock_is_rejected() {
+        let mut invalid = powered();
+        invalid.now = u64::MAX;
+        let mut bytes = vec![0; Apu::STATE_BYTES];
+        invalid.save(&mut Writer::new(&mut bytes));
+        assert_eq!(
+            powered().load(&mut Reader::new(&bytes)),
+            Err(StateError::Corrupt)
+        );
     }
 
     #[test]
@@ -1781,8 +1923,8 @@ mod tests {
             (&[0x3A][..], 8),
             (&[0x3B, 0x3C][..], 0),
             (&[0x46, 0x47, 0x48, 0x49][..], 0),
-            (&[0x69, 0x6A, 0x6B, 0x6C][..], 0),
-            (&[0x7B, 0x7C, 0x7D, 0x7E][..], 0),
+            (&[0x6B, 0x6C, 0x6D, 0x6E][..], 0),
+            (&[0x7D, 0x7E, 0x7F, 0x80][..], 0),
             (&[0x45][..], 10),
         ] {
             let mut apu = powered();

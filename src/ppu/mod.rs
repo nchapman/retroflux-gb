@@ -30,7 +30,7 @@ const DRAW_START_DELAY: u16 = 5;
 const WINDOW_FETCH_DOTS: u16 = 6;
 /// Tiles fetched per line: 20 visible plus the partial first and last.
 const LINE_TILES: u8 = 21;
-/// The dot at which LY and the LYC flag update.
+/// Dot at which the renderer latches the line for window triggering.
 const LY_UPDATE_DOT: u16 = 4;
 /// Sprites that may be drawn on one line.
 const MAX_SPRITES: usize = 10;
@@ -488,8 +488,22 @@ impl Ppu {
 
     /// Refresh the latched LYC comparison, re-evaluating the interrupt line.
     fn compare_lyc(&mut self, interrupts: &mut Interrupts) {
-        self.lyc_match = self.lyc == self.ly;
+        self.latch_lyc();
         self.evaluate_stat(interrupts);
+    }
+
+    fn latch_lyc(&mut self) {
+        // The coincidence interrupt follows the line clock, not the
+        // renderer's delayed LY latch. Line 153 compares as zero after
+        // eight dots. Adapted from Gambatte video/lyc_irq.cpp,
+        // Copyright (C) 2007 by sinamas, GPL-2.0-only.
+        let next_line = self.dot >= DOTS_PER_LINE - self.irq_lead;
+        let line = if self.line == LINE_COUNT - 1 && self.dot >= 8 - self.irq_lead {
+            0
+        } else {
+            self.line + u8::from(next_line)
+        };
+        self.lyc_match = self.lyc == line;
     }
 
     /// Whether the STAT interrupt line is asserted in `mode` with the enable
@@ -556,12 +570,22 @@ impl Ppu {
             if self.lcdc & LCDC_WIN_ENABLE != 0 && self.wy == self.ly {
                 self.window_triggered = true;
             }
+        }
+        if self.line == LINE_COUNT - 1 && self.dot == 8 - self.irq_lead {
             self.compare_lyc(interrupts);
         }
         // Both ends of VBlank lead the readable mode by the LCDC
         // write cycle. Keep the line-144 OAM pulse with mode 1 and
         // VBlank (Mooneye vblank_stat_intr-GS and intr_1_2_timing-GS).
         if self.dot == DOTS_PER_LINE - self.irq_lead {
+            self.latch_lyc();
+            // A new match can raise STAT now. When a match ends, let
+            // the incoming mode evaluate the combined line: coincidence
+            // blocks an adjacent OAM interrupt (video.cpp doMode2IrqEvent).
+            // Within VBlank there is no mode change to do that for us.
+            if self.lyc_match || self.line >= VISIBLE_LINES {
+                self.evaluate_stat(interrupts);
+            }
             if self.line == VISIBLE_LINES - 1 {
                 if self.stat & STAT_OAM_INT != 0 {
                     self.evaluate_line_as(Mode::OamScan, interrupts);
@@ -1528,6 +1552,58 @@ mod tests {
                 requests, expected,
                 "one request per edge for source {stat:#04x}"
             );
+        }
+    }
+
+    #[test]
+    fn coincidence_blocks_the_next_oam_interrupt_but_not_the_one_after() {
+        for model in [Model::Dmg, Model::Cgb] {
+            let mut ppu = Ppu::new(model);
+            let mut interrupts = Interrupts::default();
+            ppu.write(0xff45, 1, &mut interrupts);
+            ppu.write(0xff41, STAT_OAM_INT | STAT_LYC_INT, &mut interrupts);
+            for _ in 0..DOTS_PER_LINE + 200 {
+                ppu.tick(&mut interrupts);
+            }
+            assert_eq!(interrupts.flagged & STAT, STAT);
+            interrupts.flagged = 0;
+            for _ in 0..DOTS_PER_LINE {
+                ppu.tick(&mut interrupts);
+            }
+            assert_eq!(interrupts.flagged & STAT, 0, "{model:?}: blocked line 2");
+            for _ in 0..DOTS_PER_LINE {
+                ppu.tick(&mut interrupts);
+            }
+            assert_eq!(interrupts.flagged & STAT, STAT, "{model:?}: line 3");
+        }
+    }
+
+    #[test]
+    fn line_153_coincidence_changes_to_zero_before_the_frame_wraps() {
+        for lead in [2, 4] {
+            let mut ppu = Ppu::new(Model::Cgb);
+            let mut interrupts = Interrupts::default();
+            ppu.irq_lead = lead;
+            ppu.line = 152;
+            ppu.dot = DOTS_PER_LINE - lead - 1;
+            ppu.mode = Mode::Vblank;
+            ppu.write(0xff45, 153, &mut interrupts);
+            ppu.write(0xff41, STAT_LYC_INT, &mut interrupts);
+            ppu.tick(&mut interrupts);
+            assert_eq!(interrupts.flagged & STAT, STAT);
+            interrupts.flagged = 0;
+            ppu.write(0xff45, 0, &mut interrupts);
+            for _ in 0..7 {
+                ppu.tick(&mut interrupts);
+            }
+            assert_eq!(interrupts.flagged & STAT, 0);
+            ppu.tick(&mut interrupts);
+            assert_eq!(interrupts.flagged & STAT, STAT);
+            interrupts.flagged = 0;
+            for _ in 0..DOTS_PER_LINE {
+                ppu.tick(&mut interrupts);
+            }
+            assert_eq!(interrupts.flagged & STAT, 0, "no second edge on line 0");
         }
     }
 

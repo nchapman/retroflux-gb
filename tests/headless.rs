@@ -131,8 +131,17 @@ fn rejects_unsupported_mappers_rom_sizes_and_bad_checksums() {
     }
 }
 
+fn audio_hash(host: &Host) -> String {
+    let mut hash = blake3::Hasher::new();
+    for s in host.audio.samples() {
+        hash.update(&s.left.to_le_bytes());
+        hash.update(&s.right.to_le_bytes());
+    }
+    hash.finalize().to_hex().to_string()
+}
+
 #[test]
-fn presents_the_post_boot_tile_map_and_silence() {
+fn presents_the_post_boot_tile_map_and_dac_transient() {
     let mut image = rom(0);
     image[0x100..0x102].copy_from_slice(&[0x18, 0xfe]);
     let mut host = Host::load(Content::Bytes(&image)).unwrap();
@@ -150,15 +159,34 @@ fn presents_the_post_boot_tile_map_and_silence() {
     let (pixels, _) = lcd.data.as_chunks::<2>();
     assert_eq!(pixels[64 * 160 + 31], DMG_SHADES[0].to_le_bytes());
     assert_eq!(pixels[64 * 160 + 32], DMG_SHADES[3].to_le_bytes());
+    // Pinned Gambatte c29be25, default sinc. The DAC is on at digital
+    // zero: its signed offset decays through the resampler, not silence.
+    assert_eq!(host.audio.samples()[1].left, -1);
     assert_eq!(
         host.audio.samples().len(),
-        (65724 + 7 * DOTS_PER_FRAME) / 128
+        (65724 + 7 * DOTS_PER_FRAME).div_ceil(128)
     );
-    assert!(
-        host.audio
-            .samples()
-            .iter()
-            .all(|s| s.left == 0 && s.right == 0)
+    assert_eq!(
+        audio_hash(&host),
+        "1483393708784e437d0bfefb6d4103b7d33eab1d3213ee2b38fd9a9d0720207d"
+    );
+}
+
+#[test]
+fn cgb_audio_preserves_fractional_phase_across_steps() {
+    let mut image = rom(0);
+    image[0x143] = 0x80;
+    image[0x100..0x102].copy_from_slice(&[0x18, 0xfe]);
+    fix_header_checksum(&mut image);
+    let mut host = Host::load(Content::Bytes(&image)).unwrap();
+    for count in [548, 549, 548, 549, 548, 549, 549, 548] {
+        let before = host.audio.samples().len();
+        host.run_frames(1).unwrap();
+        assert_eq!(host.audio.samples().len() - before, count);
+    }
+    assert_eq!(
+        audio_hash(&host),
+        "ddce14f859f2b2082e248fa4b0c517bee28d786e2261b185e2f6ba8688e3e302"
     );
 }
 
@@ -180,41 +208,159 @@ fn sound_rom(power: u8) -> Vec<u8> {
     ] {
         code.extend_from_slice(&[0x3E, value, 0xEA, address as u8, (address >> 8) as u8]);
     }
-    // LD A, $C0; LD ($FF14), A: trigger with length disabled; then JR loop.
+    // LD A, $C0; LD ($FF14), A: trigger with length enabled; then JR loop.
     code.extend_from_slice(&[0x3E, 0xC0, 0xEA, 0x14, 0xFF, 0x18, 0xFE]);
     rom[0x100..0x100 + code.len()].copy_from_slice(&code);
     fix_header_checksum(&mut rom);
     rom
 }
 
+fn channel_rom(registers: &[(u8, u8)]) -> Vec<u8> {
+    let mut image = rom(0);
+    let mut pc = 0x100;
+    for &(address, value) in registers {
+        image[pc..pc + 5].copy_from_slice(&[0x3e, value, 0xea, address, 0xff]);
+        pc += 5;
+    }
+    image[pc..pc + 2].copy_from_slice(&[0x18, 0xfe]);
+    image
+}
+
 #[test]
-fn a_programmed_channel_is_heard_and_a_powered_off_apu_is_not() {
+fn envelope_starts_on_the_post_boot_sequencer_phase() {
+    for (model, expected) in [
+        (
+            0,
+            "df895212ac50d8ae121a8cfb9d2c6a2480d6613c91d8ae7c7fc4bdf2ef451009",
+        ),
+        (
+            0x80,
+            "c8def91a9d1f6850ab379fe417072a696a475407d0f382eef707ffb0e6601044",
+        ),
+    ] {
+        let mut image = channel_rom(&[
+            (0x25, 34),
+            (0x16, 128),
+            (0x17, 241),
+            (0x18, 123),
+            (0x19, 135),
+        ]);
+        image[0x143] = model;
+        fix_header_checksum(&mut image);
+        let mut host = Host::load(Content::Bytes(&image)).unwrap();
+        host.run_frames(3).unwrap();
+        assert_eq!(audio_hash(&host), expected);
+    }
+}
+
+fn channel_hash(registers: &[(u8, u8)]) -> String {
+    let image = channel_rom(registers);
+    let mut host = Host::load(Content::Bytes(&image)).unwrap();
+    host.run_frames(1).unwrap();
+    audio_hash(&host)
+}
+
+// Little-endian stereo hashes from the pinned core after cycling NR52.
+// Pulse 2 starts low even when position zero of the new duty is high.
+#[test]
+fn cold_pulse_holds_its_output_until_the_first_duty_edge() {
+    assert_eq!(
+        channel_hash(&[
+            (0x26, 0),
+            (0x26, 128),
+            (0x24, 119),
+            (0x25, 34),
+            (0x16, 128),
+            (0x17, 240),
+            (0x18, 123),
+            (0x19, 135),
+        ]),
+        "d446beb7e755a717b18d955469a3d48b12cc2069c780664b3b00c17de39825d8"
+    );
+}
+
+#[test]
+fn noise_clock_write_can_change_a_disconnected_dac_before_routing() {
+    // Without triggering NR44, NR43 clocks the short LFSR until NR51
+    // connects only the right output. The pinned mix goes to +4608.
+    assert_eq!(
+        channel_hash(&[
+            (0x26, 0),
+            (0x26, 128),
+            (0x24, 119),
+            (0x25, 0),
+            (0x21, 8),
+            (0x22, 8),
+            (0x24, 119),
+            (0x24, 119),
+            (0x25, 8),
+        ]),
+        "0ddaa3bc0f2dbf0c58724104dcfd1a75921855294856a409d71595fa28f3553b"
+    );
+}
+
+#[test]
+fn short_noise_matches_the_pinned_audio_stream() {
+    assert_eq!(
+        channel_hash(&[
+            (0x26, 0),
+            (0x26, 128),
+            (0x24, 119),
+            (0x25, 136),
+            (0x21, 240),
+            (0x22, 9),
+            (0x23, 128),
+        ]),
+        "e7686c0d0498d540ba6c73d80ab421e0085dd287472606234deba33eb4601809"
+    );
+}
+
+#[test]
+fn wave_channel_matches_the_pinned_audio_stream() {
+    assert_eq!(
+        channel_hash(&[
+            (0x26, 0),
+            (0x26, 128),
+            (0x24, 119),
+            (0x25, 68),
+            (0x1a, 128),
+            (0x1c, 32),
+            (0x1d, 200),
+            (0x1e, 135),
+        ]),
+        "9273a806af334d24e0c34d00ad453be7b2dd94961cb46a1a139e6631d14a2166"
+    );
+}
+
+#[test]
+fn pulse_matches_the_pinned_sinc_output() {
     let mut host = Host::load(Content::Bytes(&sound_rom(0x80))).unwrap();
     host.run_frames(2).unwrap();
     let samples = host.audio.samples();
-    assert_eq!(samples.len(), (65724 + DOTS_PER_FRAME) / 128);
+    assert_eq!(samples.len(), (65724 + DOTS_PER_FRAME).div_ceil(128));
     assert!(samples.iter().any(|s| s.left != 0), "channel 1 is playing");
     assert!(
         samples.iter().all(|s| s.left == s.right),
         "both terminals at full volume"
     );
-    let loudest = samples.iter().map(|s| s.left.unsigned_abs()).max().unwrap();
-    // Volume 15 at master 7 is 15 * 8 of the 512 the mixer can reach.
     assert_eq!(
-        loudest,
-        (120.0f64 * 32767.0 / 512.0).round() as u16,
-        "a square wave reaches full scale on its high half"
+        audio_hash(&host),
+        "75a7e690a9baac46f106d2d42ff45209daa3cc3ebe0e5e05ddb16be97bd7fbac"
     );
+}
 
+#[test]
+fn power_off_retains_the_filter_tail_but_ignores_channel_writes() {
     let mut silent = Host::load(Content::Bytes(&sound_rom(0x00))).unwrap();
     silent.run_frames(2).unwrap();
+    assert_eq!(
+        audio_hash(&silent),
+        "af39f6bbe67ec680afb72dac23f05cf6845c81b562de989aa8e3224ee3edd2c3"
+    );
     assert!(
-        silent
-            .audio
-            .samples()
+        silent.audio.samples()[512..]
             .iter()
-            .all(|s| s.left == 0 && s.right == 0),
-        "NR52 off ignores the channel writes"
+            .all(|s| s.left == 0 && s.right == 0)
     );
 }
 
@@ -222,10 +368,11 @@ fn a_programmed_channel_is_heard_and_a_powered_off_apu_is_not() {
 fn reset_restarts_audio_phase() {
     let mut host = load();
     host.run_frames(1).unwrap();
-    assert_eq!(host.audio.samples().len(), 65724 / 128);
+    let first = host.audio.samples().to_vec();
+    assert_eq!(first.len(), 514);
     host.reset().unwrap();
     host.run_frames(1).unwrap();
-    assert_eq!(host.audio.samples().len(), 2 * (65724 / 128));
+    assert_eq!(&host.audio.samples()[first.len()..], first);
 }
 
 /// A 32 KiB MBC cartridge whose entry code keeps the machine busy: it

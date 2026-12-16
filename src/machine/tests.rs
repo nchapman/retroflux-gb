@@ -66,6 +66,26 @@ fn vblank_dispatch_pushes_the_return_address_before_presenting() {
 }
 
 #[test]
+fn line_144_coincidence_dispatch_finishes_before_the_audio_batch() {
+    // As in acid2, STAT selects LYC alone, IME is set and the CPU sleeps.
+    // The dispatch crosses the next 128-dot sample boundary on a later
+    // step, so compare the exact next-fetch ticks, not just batch lengths.
+    for (model, next) in [(Model::Dmg, 65744), (Model::Cgb, 70084)] {
+        let mut gb = guest(
+            model,
+            &[
+                0x31, 0, 0xd0, 0x3e, 144, 0xe0, 0x45, 0x3e, 64, 0xe0, 0x41, 0xaf, 0xe0, 0x0f, 0x3e,
+                2, 0xea, 0xff, 0xff, 0xfb, 0, 0x76, 0x18, 0xfe,
+            ],
+        );
+        gb.advance_frame(Buttons::EMPTY);
+        assert_eq!(gb.dots(), next, "{model:?}");
+        assert_eq!(gb.cpu().pc, 0x48);
+        assert_eq!(gb.peek(0xcffe), 0x16);
+    }
+}
+
+#[test]
 fn mode_one_stat_alone_wakes_halt_before_presenting() {
     // Enable only STAT mode 1, not VBlank. The pinned adapter pushes
     // $0112 in step 1 and fetches $0048 in step 2.
@@ -136,7 +156,7 @@ fn perpetual_lcd_toggling_cannot_stall_a_frontend_step() {
     );
     gb.advance_frame(Buttons::EMPTY);
     assert!((MAX_STEP_DOTS..MAX_STEP_DOTS + 16).contains(&gb.dots()));
-    assert_eq!(gb.frame_audio().len(), gb.dots() as usize / 128);
+    assert_eq!(gb.frame_audio().len(), (gb.dots() as usize).div_ceil(128));
 }
 
 #[test]
@@ -165,7 +185,7 @@ fn duplicate_step_survives_restore_and_consumes_no_cycles_or_audio() {
     let mut gb = guest(Model::Dmg, QUICK_TOGGLE);
     gb.advance_frame(Buttons::EMPTY);
     assert_eq!(gb.dots(), 144124);
-    assert_eq!(gb.frame_audio().len(), 144124 / 128);
+    assert_eq!(gb.frame_audio().len(), 144124_usize.div_ceil(128));
     let mut image = vec![0; GameBoy::SAVE_STATE_BYTES];
     gb.save_state(&mut image).unwrap();
     for _ in 0..2 {

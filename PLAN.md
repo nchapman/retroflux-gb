@@ -145,17 +145,19 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
   so its hardware-measured delays carry over unchanged. Reads return each
   register with its mask, and `$FF` where hardware has nothing. The APU
   ticks on the base clock like the LCD, so it keeps its pitch at double
-  speed. One stereo sample is the mean of 64 two-dot mixes, every 128 dots.
-  The host drains completed samples per blit; the APU carries the fraction. A
-  DAC's 1/15 offset at digital zero is DC, which the console's coupled output
-  removes, so it is not sampled; the high-pass itself is not modelled.
-  Post-boot, channel 1 is still enabled at volume 0, as in `initstate.cpp`.
-- **Save states.** Version 6 stores the next blit, blanking flag and signed
-  pacing carry alongside the CGB memory at `$FEA0–$FEFF` and pending stereo
-  samples. It identifies the cartridge by the BLAKE3 digest of the entire
-  ROM. The fixed-size image must match the console model; older snapshots
-  are incompatible. Battery RAM is excluded because the SDK owns it as a
-  separate channel. A rejected image never touches the machine.
+  speed. A powered DAC contributes a signed level even at digital zero
+  (−7680 per terminal at handoff). Mix before clocking each two-dot tick.
+  Apply changes through the pinned 64-phase, 32-tap integer Blipper sinc
+  bank and leaky integrator. The host drains newly available stereo samples
+  at each blit: ceil(total ticks / 64) cumulatively, not per step. No
+  padding or trimming. Phase, DAC history and filter tail cross steps.
+- **Save states.** Version 7 retains the resampler, pulse latches and noise
+  divider alongside the next blit, blanking flag, signed pacing carry,
+  CGB memory at `$FEA0–$FEFF` and pending stereo samples. It identifies the
+  cartridge by the BLAKE3 digest of the entire ROM. The fixed-size image
+  must match the console model; older snapshots are incompatible.
+  Battery RAM is excluded because the SDK owns it as a separate channel.
+  A rejected image never touches the machine.
   This is deliberate: unlike Gambatte, loading a snapshot must not roll back
   newer battery saves. Test with fresh, isolated storage.
 
@@ -198,16 +200,17 @@ presses, holds and releases across gameplay transitions. Keep temporary saves
 isolated, compare deterministic memory where available, and don't compare
 wall-clock values or opaque state blobs across cores.
 
-### First differences (Gambatte vs Rust)
+### Measured agreement (Gambatte vs Rust)
 
-All six self-comparisons matched. The combined comparison still exits 1.
-Independent channel replays against the pinned build:
+All six self-comparisons and all three strict cross-core comparisons match.
+The baseline here is the change introducing state version 7 (parent
+`4408741`); the parent diverged at step 1, sample 1 left: −1 vs 0.
 
-| Workload | Video, system RAM and AV metadata | Save RAM | First audio difference |
-| --- | --- | --- | --- |
-| dmg-acid2 | 300/300 | Not requested | Step 1, sample 1 left: −1 vs 0 |
-| cgb-acid2 | 300/300 | Not requested | Step 1, sample 1 left: −1 vs 0 |
-| dmg_sound/01-registers | 300/300 | 300/300 | Step 1, sample 1 left: −1 vs 0 |
+| Workload | Video, stereo audio, system RAM and AV metadata | Save RAM |
+| --- | --- | --- |
+| dmg-acid2 | 300/300 | Not requested |
+| cgb-acid2 | 300/300 | Not requested |
+| dmg_sound/01-registers | 300/300 | 300/300 |
 
 System RAM also matches at load. At `03c8bf1` the very first WRAM byte
 already differed. Keep `post_boot_work_ram_matches_gambatte_in_every_bank`
@@ -218,24 +221,36 @@ on dmg-acid2 (step 2 vs 1) and `$CFFD` at T=844240 on cgb-acid2 (step
 12 vs 13). Compare guest writes before blaming the memory map.
 
 **Scripted input probes, not gameplay acceptance:** on the pinned Tetris
-and Tetris DX cartridges from `tests/smoke-games.txt`, both video and
-WRAM matched for 600 steps on each. Before aligning interrupt entry,
-Tetris first differed at step 13 (WRAM offset `$0FFD`, `ED` vs `CD`) and
-Tetris DX at step 33 (`$1FFD`, `83` vs `7E`). The differing byte was the
-low byte of the return address pushed at VBlank in both cases.
+and Tetris DX cartridges from `tests/smoke-games.txt`, stereo audio, video,
+WRAM and AV metadata matched for 600 steps on each. Save RAM also matched
+on DX. Before aligning interrupt entry, Tetris first differed at step 13
+(WRAM offset `$0FFD`, `ED` vs `CD`) and Tetris DX at step 33 (`$1FFD`, `83`
+vs `7E`). In both cases this was the low byte of the return address pushed
+at VBlank.
 Reference self-replays matched. To reproduce,
-use the same per-side options and uncompressed content, comparing `system`
-and `video` separately with these `diff` arguments instead of a movie:
+use the same per-side options and uncompressed content, comparing
+`audio,video,system,av` (add `,save` for DX) with these `diff` arguments:
 
 ```text
 --frames 600 --press 160-164:start --press 230-234:start --press 310-314:start \
   --press 390-394:start --press 470-480:right --press 495-498:a --press 515-545:down
 ```
 
-- **Audio:** the export averages 64 internal samples, unlike Gambatte's sinc
-  resampler. Compare the pre-filter mix, DC convention and startup history
-  before attributing the first sample to the filter or to a channel. Sound
-  ROMs exercise register behaviour, not the exported waveform.
+**Sound ROMs:** `diff --frames 300 --compare audio` with the same options
+matches every stereo sample and per-step count for all 24 ROMs under
+`target/blargg/{dmg,cgb}_sound/`. On `cgb_sound/04-sweep` a one-sample
+shift at step 62 traced back to NR52 at T=2466144 on step 35. The sweep
+calculation follows the length edge by two APU ticks. After correcting
+that delay, the first 500,000 instruction fetches also match.
+
+**Localizing audio differences.** Check sample counts before waveform.
+On acid2 the first one-sample shift (DMG step 10, CGB step 15) came from
+dispatching line-144 coincidence after the blit. LYC follows the interrupt
+clock, not the window's LY latch. For waveform differences compare signed
+two-dot mixes before filtering. The register test exposed NR43 clocking an
+untriggered shifter; Tetris exposed a stale wave latch at step 315 and DX
+an early envelope clock at step 36. Keep the synthetic cartridge hashes
+in `tests/headless.rs`: hardware sound verdicts alone do not test the export.
 
 ### Narrow a mismatch
 
@@ -325,7 +340,9 @@ oracle are patched. Its bounded `runFor` calls are not frontend steps.
 - [x] Match initial physical WRAM and localize its next differences to step boundaries.
 - [x] Match cartridge entry, step boundaries and input sampling on the
   measured probes. Preserve the two 50,000-instruction matches.
-- [ ] Investigate CPU bus events, LCD timing, audio and cartridge/RTC
+- [x] Match exact stereo samples and batch lengths on the three neutral
+  movies and both scripted input probes.
+- [ ] Investigate CPU bus events, LCD timing and cartridge/RTC
   behaviour. Re-run strict comparisons and regression gates after each
   isolated change.
 - [ ] Require a reproducible clean matching revision for each exercised
@@ -335,9 +352,8 @@ oracle are patched. Its bounded `runFor` calls are not frontend steps.
 
 ### Deferred investigations
 
-1. Check the remaining audio differences, including post-boot APU
-   phase, noise trigger and high shifts, and envelope timing independently.
-   Add gameplay movies and preserve per-channel matching revisions.
+1. Broaden audio comparisons to more gameplay, rapid retriggers, sweep
+   and double-speed transitions. Preserve per-channel matching revisions.
 2. Check cartridge types `08/09/EA`, header checksums and model selection,
    RAM sizing, bank folding and reset. Probe HDMA when the LCD stops,
    serial shifting and interrupt entry. Keep SDK persistence independent.
@@ -356,8 +372,9 @@ update, and record the move in the commit that makes it. The checkout's
 `test/link/` exercises link scenarios, not a general CPU, timer or PPU
 regression suite. Use the independent suites above for hardware evidence.
 
-**License.** Every upstream header says "GNU General Public License version 2"
-with no "or later" clause, so this port is `GPL-2.0-only`. `LICENSE` is
+**License.** The emulator specifies GNU General Public License version 2
+with no "or later" clause, so this port is `GPL-2.0-only`. The Blipper
+translation in `src/apu/sinc.rs` retains its MIT notice. `LICENSE` is
 upstream's `COPYING` verbatim (SHA-256
 `ab15fd526bd8dd18a9e77ebc139656bf4d33e97fc7238cd11bf60e2b9b8666c6`). Reading,
 translating and adapting the source is expected and permitted under those terms.
