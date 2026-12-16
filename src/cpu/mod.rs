@@ -66,22 +66,16 @@ impl Default for Cpu {
 }
 
 impl Cpu {
-    /// Registers as the boot ROM leaves them when it hands over to the
-    /// cartridge at `$0100`. CGB values differ in A, F, BC, DE and HL.
+    /// Gambatte's no-firmware entry point (initstate.cpp::setInitState).
+    /// With GBA mode off, only A differs between DMG and CGB.
     pub fn post_boot(model: Model) -> Self {
-        let (a, f, bc, de, hl) = match model {
-            Model::Dmg => (0x01, 0xB0, 0x0013, 0x00D8, 0x014D),
-            Model::Cgb => (0x11, 0x80, 0x0000, 0xFF56, 0x000D),
-        };
         Self {
-            a,
-            f,
-            b: (bc >> 8) as u8,
-            c: bc as u8,
-            d: (de >> 8) as u8,
-            e: de as u8,
-            h: (hl >> 8) as u8,
-            l: hl as u8,
+            a: if model.is_cgb() { 0x11 } else { 0x01 },
+            f: 0xB0,
+            c: 0x13,
+            e: 0xD8,
+            h: 0x01,
+            l: 0x4D,
             sp: 0xFFFE,
             ..Self::default()
         }
@@ -354,7 +348,7 @@ mod tests {
     }
 
     #[test]
-    fn post_boot_registers_match_the_boot_rom_handoff() {
+    fn post_boot_registers_match_gambatte_at_the_first_fetch() {
         let cpu = Cpu::post_boot(Model::Dmg);
         assert_eq!(
             (cpu.a, cpu.f, cpu.bc(), cpu.de(), cpu.hl(), cpu.sp, cpu.pc),
@@ -363,7 +357,7 @@ mod tests {
         let cpu = Cpu::post_boot(Model::Cgb);
         assert_eq!(
             (cpu.a, cpu.f, cpu.bc(), cpu.de(), cpu.hl(), cpu.sp, cpu.pc),
-            (0x11, 0x80, 0x0000, 0xFF56, 0x000D, 0xFFFE, 0x0100)
+            (0x11, 0xB0, 0x0013, 0x00D8, 0x014D, 0xFFFE, 0x0100)
         );
     }
 

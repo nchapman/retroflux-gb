@@ -41,6 +41,8 @@ pub struct Bus {
     /// Work RAM: bank 0 at $C000, a switchable bank at $D000 (always 1 on DMG).
     wram: Box<[u8; WRAM_BANK_SIZE * WRAM_BANKS]>,
     wram_bank: usize,
+    // Gambatte exposes the rest of the OAM page as RAM on CGB.
+    oam_tail: [u8; 0x60],
     hram: [u8; 0x7F],
     /// CGB double speed.
     double_speed: bool,
@@ -62,12 +64,13 @@ impl Bus {
             joypad: Joypad::default(),
             ppu: Ppu::post_boot(model),
             cartridge,
-            dma: OamDma::default(),
+            dma: OamDma::post_boot(model),
             hdma: Hdma::default(),
             model,
             cgb_unused: [0; 6],
             wram: Box::new([0; WRAM_BANK_SIZE * WRAM_BANKS]),
             wram_bank: 1,
+            oam_tail: [0; 0x60],
             hram: [0; 0x7F],
             double_speed: false,
             speed_switch_armed: false,
@@ -80,15 +83,21 @@ impl Bus {
         bus
     }
 
-    /// The state a console has when its boot ROM hands over to the
-    /// cartridge. The CGB boot ROM's palette RAM and VRAM contents are not
-    /// modelled; its registers match the DMG's except for the audio ones,
-    /// which games program before use.
+    /// Gambatte's no-firmware handoff at cartridge entry.
     fn enter_post_boot_state(&mut self) {
         wram::initialize(&mut self.wram, self.model);
-        let enabled = self.interrupts.enabled;
+        self.hram = if self.model.is_cgb() {
+            crate::post_boot::CGB_HRAM
+        } else {
+            crate::post_boot::DMG_HRAM
+        };
+        self.wram_bank = if self.model.is_cgb() { 0 } else { 1 };
+        self.cgb_unused = [0, 0, 0, 0x8f, 0, 0];
+        if self.model.is_cgb() {
+            self.oam_tail = crate::post_boot::CGB_OAM_TAIL;
+        }
         self.interrupts = Interrupts {
-            enabled,
+            enabled: 0,
             // The boot ROM's VBlank wait leaves the flag raised.
             flagged: VBLANK,
         };
@@ -221,7 +230,7 @@ impl Bus {
     /// Read without advancing time, honouring an OAM DMA transfer in progress.
     pub fn peek(&self, address: u16) -> u8 {
         if self.dma.is_blocking() {
-            if (0xFE00..=0xFE9F).contains(&address) {
+            if (0xFE00..=0xFEFF).contains(&address) {
                 return 0xFF;
             }
             if self.dma.conflicts_with(address)
@@ -241,7 +250,7 @@ impl Bus {
                 self.ppu.oam[index] = value;
                 return;
             }
-            if (0xFE00..=0xFE9F).contains(&address) {
+            if (0xFE00..=0xFEFF).contains(&address) {
                 return;
             }
         }
@@ -256,7 +265,9 @@ impl Bus {
             0xA000..=0xBFFF => self.cartridge.read_ram(address),
             0xC000..=0xFDFF => self.wram[self.wram_offset(address)],
             0xFE00..=0xFE9F => self.ppu.read_oam(address),
-            0xFEA0..=0xFEFF => 0x00,
+            0xFEA0..=0xFEFF if self.ppu.oam_blocked() => 0xff,
+            0xFEA0..=0xFEFF if self.model.is_cgb() => self.oam_tail[usize::from(address - 0xfea0)],
+            0xFEA0..=0xFEFF => 0,
             0xFF00..=0xFF7F => self.read_io(address),
             0xFF80..=0xFFFE => self.hram[(address - 0xFF80) as usize],
             // IE's upper bits are plain RAM: they read back as written.
@@ -274,7 +285,11 @@ impl Bus {
                 self.wram[offset] = value;
             }
             0xFE00..=0xFE9F => self.ppu.write_oam(address, value),
-            0xFEA0..=0xFEFF => {}
+            0xFEA0..=0xFEFF => {
+                if self.model.is_cgb() && !self.ppu.oam_blocked() {
+                    self.oam_tail[usize::from(address - 0xfea0)] = value;
+                }
+            }
             0xFF00..=0xFF7F => self.write_io(address, value),
             0xFF80..=0xFFFE => self.hram[(address - 0xFF80) as usize] = value,
             0xFFFF => self.interrupts.enabled = value,
@@ -291,7 +306,8 @@ impl Bus {
         let bank = if address & 0x1000 == 0 {
             0
         } else {
-            self.wram_bank
+            // SVBK zero reads back as zero but maps physical bank one.
+            self.wram_bank.max(1)
         };
         (bank * WRAM_BANK_SIZE) | (address as usize & 0x0FFF)
     }
@@ -369,7 +385,7 @@ impl Bus {
             0xFF68..=0xFF6B if self.model.is_cgb() => {
                 self.ppu.write(address, value, &mut self.interrupts);
             }
-            0xFF70 if self.model.is_cgb() => self.wram_bank = (value & 7).max(1) as usize,
+            0xFF70 if self.model.is_cgb() => self.wram_bank = (value & 7) as usize,
             0xFF72..=0xFF77 if self.model.is_cgb() => {
                 self.cgb_unused[usize::from(address - 0xFF72)] = value;
             }
@@ -382,17 +398,14 @@ impl Bus {
         self.joypad.set_buttons(buttons, &mut self.interrupts);
     }
 
-    /// Gambatte reinitializes work RAM even on soft reset. Keep cartridge
-    /// RAM independent. Video memory is still preserved here.
+    /// Soft reset restores volatile memory but leaves cartridge RAM intact.
     pub fn reset(&mut self) {
         self.apu = Apu::new(self.model);
         self.joypad = Joypad::default();
         self.ppu.reset();
         self.cartridge.reset_mapper();
-        self.dma = OamDma::default();
+        self.dma = OamDma::post_boot(self.model);
         self.hdma = Hdma::default();
-        self.wram_bank = 1;
-        self.hram = [0; 0x7F];
         self.double_speed = false;
         self.speed_switch_armed = false;
         self.enter_post_boot_state();
@@ -413,6 +426,7 @@ impl Bus {
         + 6 * u8::SIZE
         + WRAM_BANK_SIZE * WRAM_BANKS
         + u8::SIZE
+        + 0x60
         + 0x7F
         + 2 * bool::SIZE
         + Apu::STATE_BYTES
@@ -431,6 +445,7 @@ impl Bus {
         writer.put_slice(&self.cgb_unused);
         writer.put_slice(&self.wram[..]);
         writer.put(self.wram_bank as u8);
+        writer.put_slice(&self.oam_tail);
         writer.put_slice(&self.hram);
         writer.put(self.double_speed);
         writer.put(self.speed_switch_armed);
@@ -458,6 +473,7 @@ impl Bus {
         self.wram
             .copy_from_slice(reader.get_slice(WRAM_BANK_SIZE * WRAM_BANKS)?);
         let wram_bank = reader.get::<u8>()? as usize;
+        self.oam_tail.copy_from_slice(reader.get_slice(0x60)?);
         self.hram = reader
             .get_slice(0x7F)?
             .try_into()
@@ -466,7 +482,7 @@ impl Bus {
         self.speed_switch_armed = reader.get()?;
         self.apu.load(reader)?;
         self.dots = reader.get()?;
-        if !(1..WRAM_BANKS).contains(&wram_bank)
+        if wram_bank >= WRAM_BANKS
             || (!self.model.is_cgb()
                 && (self.double_speed || self.speed_switch_armed || wram_bank != 1))
             || self.dots > u64::MAX / 2
@@ -561,6 +577,132 @@ mod tests {
         check!(dma, OamDma);
         check!(hdma, Hdma);
         check!(apu, Apu);
+    }
+
+    #[test]
+    fn reset_clears_ie_even_with_vblank_requested() {
+        for model in [Model::Dmg, Model::Cgb] {
+            let mut bus = bus(model);
+            bus.poke_raw(0xffff, 0xff);
+            bus.reset();
+            assert_eq!(bus.peek_raw(0xffff), 0);
+            assert_eq!(bus.peek_raw(0xff0f), 0xe1);
+            assert_eq!(bus.interrupts().pending(), 0);
+        }
+    }
+
+    #[test]
+    fn cgb_oam_tail_is_writable_and_survives_restore_but_not_reset() {
+        let mut dmg = bus(Model::Dmg);
+        dmg.write(0xfea0, 0x34);
+        assert_eq!(dmg.read(0xfea0), 0);
+
+        let mut cgb = bus(Model::Cgb);
+        let read = |bus: &Bus| (0xfea0..=0xfeff).map(|a| bus.peek(a)).collect::<Vec<_>>();
+        let initial = read(&cgb);
+        for (i, chunk) in initial.chunks(8).enumerate() {
+            assert_eq!(
+                chunk,
+                &[
+                    [8, 1, 0xef, 0xde, 6, 0x4a, 0xcd, 0xbd],
+                    [0, 0x90, 0xf7, 0x7f, 0xc0, 0xb1, 0xbc, 0xfb],
+                    [0x24, 0x13, 0xfd, 0x3a, 0x10, 0x10, 0xad, 0x45],
+                ][i / 4]
+            );
+        }
+        cgb.write(0xfea0, 0x34);
+        cgb.write(0xfeff, 0x56);
+        let mut state = vec![0; Bus::STATE_BYTES];
+        cgb.save(&mut Writer::new(&mut state));
+        cgb.reset();
+        assert_eq!(read(&cgb), initial);
+        cgb.load(&mut Reader::new(&state)).unwrap();
+        assert_eq!(cgb.read(0xfea0), 0x34);
+        assert_eq!(cgb.read(0xfeff), 0x56);
+        cgb.write(0xff46, 0xc0);
+        cgb.pass_dots(16);
+        assert_eq!(cgb.peek(0xfea0), 0xff);
+        cgb.poke(0xfea0, 0);
+        assert_eq!(cgb.peek_raw(0xfea0), 0x34);
+    }
+
+    #[test]
+    fn video_oam_and_high_ram_match_gambatte_after_load_and_reset() {
+        // BLAKE3 of the visible VRAM banks, OAM and $FF80-$FFFE in order,
+        // from setInitialVram and setInitial{Dmg,Cgb}Ioamhram in initstate.cpp.
+        for (model, expected) in [
+            (
+                Model::Dmg,
+                "b91e7f0500a6d7f479671ac0bea3e0bf261f9357fa659e44dac3df6b72f123d0",
+            ),
+            (
+                Model::Cgb,
+                "2b235ee0bb25109a4d49bc45dfbe94452a4aa57d59b3a569784bbfa6d8501224",
+            ),
+        ] {
+            let mut bus = bus(model);
+            let size = if model.is_cgb() { 0x4000 } else { 0x2000 };
+            for _ in 0..2 {
+                let mut digest = blake3::Hasher::new();
+                digest
+                    .update(&bus.ppu.vram[..size])
+                    .update(&bus.ppu.oam)
+                    .update(&bus.hram);
+                assert_eq!(digest.finalize().to_string(), expected, "{model:?}");
+                bus.ppu.vram.fill(0x55);
+                bus.ppu.oam.fill(0x55);
+                bus.hram.fill(0x55);
+                bus.reset();
+            }
+        }
+    }
+
+    #[test]
+    fn startup_wave_ram_matches_the_pinned_cpu_bus_trace() {
+        for (model, expected) in [
+            (
+                Model::Dmg,
+                [
+                    0x71, 0x72, 0xd5, 0x91, 0x58, 0xbb, 0x2a, 0xfa, 0xcf, 0x3c, 0x54, 0x75, 0x48,
+                    0xcf, 0x8f, 0xd9,
+                ],
+            ),
+            (
+                Model::Cgb,
+                [
+                    0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255,
+                ],
+            ),
+        ] {
+            let bus = bus(model);
+            assert_eq!(
+                std::array::from_fn(|i| bus.peek_raw(0xff30 + i as u16)),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn cgb_startup_registers_match_the_pinned_cpu_bus_trace() {
+        let mut bus = bus(Model::Cgb);
+        let addresses = [
+            0xff46, 0xff47, 0xff48, 0xff49, 0xff68, 0xff69, 0xff6a, 0xff6b, 0xff70, 0xff75, 0xff80,
+        ];
+        for _ in 0..2 {
+            assert_eq!(
+                addresses.map(|a| bus.peek_raw(a)),
+                [0, 0xfc, 0, 0, 0xc0, 0xff, 0xc1, 0, 0xf8, 0x8f, 0xce]
+            );
+            bus.poke_raw(0xff68, 2);
+            assert_eq!(bus.peek_raw(0xff69), 0xff);
+            bus.poke_raw(0xff6a, 2);
+            assert_eq!(bus.peek_raw(0xff6b), 0xf2);
+            bus.poke_raw(0xff6a, 3);
+            assert_eq!(bus.peek_raw(0xff6b), 0xab);
+            bus.poke_raw(0xff70, 3);
+            bus.poke_raw(0xff75, 0x40);
+            bus.reset();
+        }
     }
 
     #[test]

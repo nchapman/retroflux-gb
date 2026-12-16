@@ -228,6 +228,9 @@ impl Apu {
         let cgb = model.is_cgb();
         apu.power = true;
         apu.registers = BOOT_REGISTERS;
+        if !cgb {
+            apu.registers[WAVE_RAM].copy_from_slice(&crate::post_boot::DMG_WAVE);
+        }
         apu.step = if cgb { 1 } else { 2 };
         apu.ticks_to_step = if cgb { 0x200 } else { 0xC00 };
         // Frequency 0x7C1, 74 (CGB: 138) ticks short of the next duty

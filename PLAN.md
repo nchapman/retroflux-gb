@@ -102,7 +102,9 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
 
 - **Model handoff.** No firmware. We model the LCD phase at cartridge entry
   from `initstate.cpp`, accounting for the bus advancing before an access.
-  CGB CPU registers and initial VRAM still differ; see the trace results.
+  Use Gambatte's no-firmware CPU registers, not another CGB boot revision.
+  Initialize WRAM, VRAM, OAM, HRAM, wave RAM and CGB palettes from the pinned
+  `initstate.cpp` on load and soft reset. No boot firmware is required.
 - **Double speed.** The PPU and HDMA stay on the base clock (the bus steps in
   4-dot units normally, 2 at double speed) while the CPU, timer, serial and
   OAM DMA run at the CPU rate.
@@ -129,7 +131,8 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
   DAC's 1/15 offset at digital zero is DC, which the console's coupled output
   removes, so it is not sampled; the high-pass itself is not modelled.
   Post-boot, channel 1 is still enabled at volume 0, as in `initstate.cpp`.
-- **Save states.** Version 4 includes pending stereo samples and identifies
+- **Save states.** Version 5 includes the CGB memory at `$FEA0–$FEFF`,
+  pending stereo samples and identifies
   the cartridge by the BLAKE3 digest of the entire ROM. The fixed-size image
   must match the console model; older snapshots are incompatible. Battery RAM
   is excluded because the SDK owns it as a separate channel. A rejected
@@ -189,7 +192,8 @@ offset `$0000` (CPU `$C000`) was already different: `08` vs `00` on DMG,
 corrections from `initstate.cpp` at load and on soft reset, as Gambatte's
 `full_init` does. Guard the entire 8/32 KiB with
 `post_boot_work_ram_matches_gambatte_in_every_bank`, not just the first byte.
-This does not initialize video RAM or change the battery policy.
+The subsequent startup work also initializes video RAM. Cartridge battery
+storage remains independent.
 
 The first remaining WRAM differences occur **after execution**. For each
 address, both movie bus traces show the **same write at the same CPU tick**
@@ -208,16 +212,16 @@ video and audio runs still show:
 
 | Workload | First different video pixel | First different audio sample |
 | --- | --- | --- |
-| dmg-acid2 and 01-registers | Step 1, (32,64): `#004108` vs `#5a8200` | Step 1, sample 1 left: −1 vs 0 |
+| dmg-acid2 | Step 1, (32,64): `#004108` vs `#5a8200` | Step 1, sample 1 left: −1 vs 0 |
+| 01-registers | Step 4, (32,64): `#004108` vs `#5a8200` | Step 1, sample 1 left: −1 vs 0 |
 | cgb-acid2 | Step 13, (122,0): `#fffbff` vs `#6bbaff` | Step 1, sample 1 left: −1 vs 0 |
 
-- **DMG startup:** (32,64) is the first tile at map offset `$1904`.
-  `initstate.cpp::setInitialVram` seeds that map and tile data; Rust starts
-  with empty VRAM. Don't change the palette to hide a boot difference.
-- **CGB startup:** the first fetch at `$0100` already differs. AF/BC/DE/HL
-  are `11B0/0013/00D8/014D` vs `1180/0000/FF56/000D` (`initstate.cpp` vs
-  `Cpu::post_boot`). Investigate separately from the step-13 pixel; causation
-  isn't established. The acid2 STAT loop wakes normally.
+- **DMG startup:** the map and tile at (32,64) are now present. On
+  dmg-acid2, LCDC is disabled at T=65796, after Gambatte's first blit
+  but before the end of the port's fixed budget. This clears the Rust frame.
+- **CGB startup:** the first fetch now agrees at `$0100`: AF/BC/DE/HL
+  `11B0/0013/00D8/014D`. The first differing movie instruction on cgb-acid2
+  is #10498 (T=70228), the same fetch attributed to steps 1 vs 2.
 - **Audio:** the export averages 64 internal samples, unlike Gambatte's sinc
   resampler. Compare the pre-filter mix, DC convention and startup history
   before attributing the first sample to the filter or to a channel. Sound

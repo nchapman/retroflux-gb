@@ -66,7 +66,8 @@ const CGB_WHITE: u16 = 0x7FFF;
 
 /// One of the CGB palette RAMs, addressed through an index register with an
 /// optional auto-increment. Each entry is a 15-bit colour written a byte at
-/// a time: low byte at even indices, high byte at odd ones.
+/// a time: low byte at even indices, high byte at odd ones. The CPU
+/// can read back bit 15 even though the mixer ignores it.
 #[derive(Clone, Debug)]
 struct PaletteRam {
     colors: [u16; PALETTE_ENTRIES],
@@ -95,16 +96,16 @@ impl PaletteRam {
         if index & 1 == 0 {
             self.colors[index] as u8
         } else {
-            (self.colors[index - 1] >> 8) as u8 & 0x7F
+            (self.colors[index - 1] >> 8) as u8
         }
     }
 
     fn write_data(&mut self, value: u8) {
         let index = self.index as usize & 0x3F;
         if index & 1 == 0 {
-            self.colors[index] = (self.colors[index] & 0x7F00) | value as u16;
+            self.colors[index] = (self.colors[index] & 0xFF00) | value as u16;
         } else {
-            self.colors[index - 1] = (self.colors[index - 1] & 0x00FF) | (value as u16 & 0x7F) << 8;
+            self.colors[index - 1] = (self.colors[index - 1] & 0x00FF) | (value as u16) << 8;
         }
         if self.index & 0x80 != 0 {
             self.index = (self.index & 0xC0) | (self.index.wrapping_add(1) & 0x3F);
@@ -205,18 +206,12 @@ pub struct Ppu {
 
 impl Ppu {
     pub fn new(model: Model) -> Self {
-        let mut bg_palette = PaletteRam::filled(CGB_WHITE);
-        // The CGB boot ROM programs background palette 0 to a grey ramp so
-        // the logo it drew stays visible; games that care set their own.
-        for (shade, color) in [0x7FFF, 0x56B5, 0x2D6B, 0x0000].into_iter().enumerate() {
-            bg_palette.colors[2 * shade] = color;
-        }
         Self {
             vram: Box::new([0; 0x4000]),
             oam: [0; 0xA0],
             frame: Box::new([[Self::blank_color(model); WIDTH]; HEIGHT]),
             model,
-            bg_palette,
+            bg_palette: PaletteRam::filled(CGB_WHITE),
             obj_palette: PaletteRam::filled(CGB_WHITE),
             hdma_request: false,
             // Post-boot register values; STAT keeps only its writable bits.
@@ -290,6 +285,22 @@ impl Ppu {
     /// entry point is in VBlank, not at the start of visible line zero.
     pub(crate) fn post_boot(model: Model) -> Self {
         let mut ppu = Self::new(model);
+        crate::post_boot::video_ram(&mut ppu.vram, model);
+        if model.is_cgb() {
+            ppu.obp = [0; 2];
+            ppu.bg_palette.write_index(0xc0);
+            for (i, pair) in crate::post_boot::CGB_OBJECTS
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .enumerate()
+            {
+                ppu.obj_palette.colors[2 * i] = u16::from_le_bytes(*pair);
+            }
+            ppu.obj_palette.write_index(0xc1);
+        } else {
+            ppu.oam = crate::post_boot::DMG_OAM;
+        }
         // Gambatte reads at the start of the M-cycle (cpu.cpp READ),
         // our bus advances four dots before the first access instead.
         (ppu.line, ppu.dot, ppu.ly) = match model {
@@ -301,12 +312,8 @@ impl Ppu {
         ppu
     }
 
-    /// Reset to the post-boot state, keeping VRAM and OAM.
     pub fn reset(&mut self) {
-        let mut reset = Self::post_boot(self.model);
-        core::mem::swap(&mut reset.vram, &mut self.vram);
-        reset.oam = self.oam;
-        *self = reset;
+        *self = Self::post_boot(self.model);
     }
 
     fn enabled(&self) -> bool {
@@ -1524,7 +1531,8 @@ mod tests {
             let mut ppu = Ppu::new(model);
             ppu.lcdc |= LCDC_OBJ_ENABLE;
             ppu.obp[0] = 0xE4;
-            ppu.obj_palette = ppu.bg_palette.clone();
+            ppu.obj_palette.colors[2] = 0x56B5;
+            ppu.obj_palette.colors[4] = 0x2D6B;
             // Rightmost first. The third overlaps the second on its left.
             ppu.oam[..12].copy_from_slice(&[16, 120, 1, 0, 16, 24, 1, 0, 16, 20, 2, 0]);
             ppu.vram[16] = 0xFF;

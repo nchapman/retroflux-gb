@@ -34,7 +34,7 @@ pub struct OamDma {
 }
 
 impl Default for OamDma {
-    /// The register powers up reading $FF.
+    /// DMG register value before the first transfer.
     fn default() -> Self {
         Self {
             register: 0xFF,
@@ -47,6 +47,13 @@ impl Default for OamDma {
 }
 
 impl OamDma {
+    pub(crate) fn post_boot(model: crate::Model) -> Self {
+        Self {
+            register: if model.is_cgb() { 0 } else { 0xff },
+            ..Self::default()
+        }
+    }
+
     /// Whether CPU accesses outside `$FF00-$FFFE` are blocked right now.
     pub fn is_blocking(&self) -> bool {
         self.running

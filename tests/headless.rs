@@ -78,8 +78,9 @@ fn memory_views_show_all_physical_banks_without_mirrors() {
         );
         host.reset().unwrap();
         assert!(host.session().system_ram() == initial_ram);
-        assert!(host.session().video_ram() == vram);
+        assert!(host.session().video_ram() == initial_vram);
         host.restore_state(&state).unwrap();
+        assert!(host.session().video_ram() == vram);
         assert!(host.session().system_ram() == ram);
         host.restore_state(&initial).unwrap();
         assert!(host.session().system_ram() == initial_ram);
@@ -131,8 +132,10 @@ fn rejects_unsupported_mappers_rom_sizes_and_bad_checksums() {
 }
 
 #[test]
-fn presents_the_lightest_shade_and_fractional_rate_silence() {
-    let mut host = load();
+fn presents_the_post_boot_tile_map_and_silence() {
+    let mut image = rom(0);
+    image[0x100..0x102].copy_from_slice(&[0x18, 0xfe]);
+    let mut host = Host::load(Content::Bytes(&image)).unwrap();
     assert_eq!(host.run_frames(8).unwrap(), Step::Continue);
     let [av] = host.av.changes() else {
         panic!("expected one AV configuration")
@@ -143,10 +146,10 @@ fn presents_the_lightest_shade_and_fractional_rate_silence() {
     assert_eq!(host.video.presentations(), 8);
     let lcd = host.video.last_frame().unwrap();
     assert_eq!((lcd.width, lcd.height, lcd.pitch), (160, 144, 320));
-    // Tiles are all zero and the palette's shade 0 is the lightest green.
-    let lightest = DMG_SHADES[0].to_le_bytes();
+    // The first set bit of tile 1 at map offset $1904.
     let (pixels, _) = lcd.data.as_chunks::<2>();
-    assert!(pixels.iter().all(|pixel| *pixel == lightest));
+    assert_eq!(pixels[64 * 160 + 31], DMG_SHADES[0].to_le_bytes());
+    assert_eq!(pixels[64 * 160 + 32], DMG_SHADES[3].to_le_bytes());
     assert_eq!(host.audio.samples().len(), 4389);
     assert!(
         host.audio
@@ -337,7 +340,7 @@ fn save_states_are_rejected_without_touching_the_machine() {
     let mut other_cartridge = state.clone();
     other_cartridge[6] ^= 0xFF;
     let mut reserved_set = state.clone();
-    reserved_set[39] = 1; // Final reserved byte of the v4 header.
+    reserved_set[39] = 1; // Final reserved byte of the header.
     let mut too_long = state.clone();
     too_long.push(0);
     let cases: Vec<(Vec<u8>, StateError)> = vec![

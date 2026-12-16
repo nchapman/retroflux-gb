@@ -17,6 +17,7 @@ mod interrupt;
 mod joypad;
 mod machine;
 mod model;
+mod post_boot;
 mod ppu;
 mod sdk;
 mod serial;
