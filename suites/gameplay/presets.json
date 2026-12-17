@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc"
+  ],
+  "cases": [
+    {
+      "id": "tetris",
+      "content": "roms/Tetris (World) (Rev 1).zip",
+      "movie": "movies/tetris.rfm",
+      "compare": "video,audio,av,system",
+      "fast": true,
+      "goal": "Always choose the outcome that advances the action or story toward your goal. Progress means getting further in the game, not simply moving, changing the screen, or repeating an action that isn't working. A rotates. Left/right slide. Down drops faster. Complete a horizontal line. Release buttons between presses. NEVER press Start during gameplay: it pauses or opens a menu. Use Start only for setup or to resume an existing pause.",
+      "decisions": 128,
+      "hold": 24,
+      "choices": ["left", "right", "down", "a", "idle", "start"]
+    },
+    {
+      "id": "super-mario-land",
+      "content": "roms/Super Mario Land (World) (Rev 1).zip",
+      "movie": "movies/super-mario-land.rfm",
+      "compare": "video,audio,av,system",
+      "fast": true,
+      "goal": "Always choose the outcome that advances the action or story toward your goal. Progress means getting further in the game, not simply moving, changing the screen, or repeating an action that isn't working. Arrows move. A jumps. Release A between jumps. Explore the level, avoid enemies and collect coins. Watch for obstacles and enemies that could block your progress. Choose an outcome that gets you past them safely. NEVER press Start during gameplay: it pauses or opens a menu. Use Start only for setup or to resume an existing pause.",
+      "decisions": 128,
+      "hold": 18,
+      "choices": ["left", "right", "a", "right+a", "idle", "start"]
+    },
+    {
+      "id": "pac-man",
+      "content": "roms/Pac-Man (USA).zip",
+      "movie": "movies/pac-man.rfm",
+      "compare": "video,audio,av,system",
+      "fast": false,
+      "goal": "Always choose the outcome that advances the action or story toward your goal. Progress means getting further in the game, not simply moving, changing the screen, or repeating an action that isn't working. Steer through the maze with the arrows. Eat dots and avoid ghosts. Watch for obstacles and enemies that could block your progress. Choose an outcome that gets you past them safely. NEVER press Start during gameplay: it pauses or opens a menu. Use Start only for setup or to resume an existing pause.",
+      "decisions": 128,
+      "hold": 16,
+      "choices": ["left", "right", "up", "down", "start"]
+    },
+    {
+      "id": "kirbys-dream-land",
+      "content": "roms/Kirby's Dream Land (USA, Europe).zip",
+      "movie": "movies/kirbys-dream-land.rfm",
+      "compare": "video,audio,av,system",
+      "fast": false,
+      "goal": "Always choose the outcome that advances the action or story toward your goal. Progress means getting further in the game, not simply moving, changing the screen, or repeating an action that isn't working. Arrows move. A jumps, Up flies, B inhales or spits. Explore the stage and get past enemies and obstacles. Watch for obstacles and enemies that could block your progress. Choose an outcome that gets you past them safely. NEVER press Start during gameplay: it pauses or opens a menu. Use Start only for setup or to resume an existing pause.",
+      "decisions": 128,
+      "hold": 22,
+      "choices": ["left", "right", "up", "a", "b", "right+a", "right+b", "start"]
+    },
+    {
+      "id": "pokemon-red",
+      "content": "roms/Pokemon - Red Version (USA, Europe) (SGB Enhanced).zip",
+      "movie": "movies/pokemon-red.rfm",
+      "compare": "video,audio,av,system",
+      "fast": false,
+      "goal": "Always choose the outcome that advances the action or story toward your goal. Progress means getting further in the game, not simply moving, changing the screen, or repeating an action that isn't working. Begin a new game. A confirms and advances text. Release A between presses. Arrows move and select. Explore the town. NEVER press Start during gameplay: it pauses or opens a menu. Use Start only for setup or to resume an existing pause.",
+      "decisions": 128,
+      "hold": 60,
+      "choices": ["left", "right", "up", "down", "a", "idle", "start"]
+    },
+    {
+      "id": "catrap",
+      "content": "roms/Catrap (USA).zip",
+      "movie": "movies/catrap.rfm",
+      "compare": "video,audio,av,system",
+      "fast": false,
+      "goal": "Start: title only. A: confirm PLAY or undo. Arrows move. Up climbs ladders. Explore as the black cat. Walk into enemies to defeat them. Push rocks into holes.",
+      "decisions": 64,
+      "hold": 40,
+      "choices": ["left", "right", "up", "down", "start", "a"]
+    }
+  ]
+}

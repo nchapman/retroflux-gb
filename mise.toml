@@ -78,6 +78,30 @@ description = "Strict upstream comparison on acid2 and a battery ROM (diagnostic
 depends = ["acid2:fetch", "blargg:fetch"]
 run = "sh tools/compare.sh"
 
+[tasks."suite:generate"]
+description = "Record new gameplay in a named GB_SUITE (offline unless GB_PLAYER=model)"
+run = "sh tools/gameplay.sh generate"
+
+[tasks."suite:inspect"]
+description = "Replay gameplay twice and write a local inspection report"
+run = "sh tools/gameplay.sh inspect"
+
+[tasks."suite:freeze"]
+description = "Freeze reviewed gameplay against the pinned Gambatte build"
+run = "sh tools/gameplay.sh freeze"
+
+[tasks."suite:fast"]
+description = "Compare the fast gameplay subset against the release export"
+run = "sh tools/gameplay.sh fast"
+
+[tasks."suite:case"]
+description = "Reproduce one gameplay comparison by case ID"
+run = "sh tools/gameplay.sh case"
+
+[tasks."suite:full"]
+description = "Compare all frozen gameplay against the release export"
+run = "sh tools/gameplay.sh full"
+
 [tasks.verify]
 description = "Check code, pinned ROM results, playability, persistence and native/export parity"
 run = "sh tools/verify.sh"

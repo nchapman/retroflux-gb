@@ -59,6 +59,8 @@ mise run bench     # release SDK timing and digests; synthetic workloads, no ROM
 mise run stats     # untimed hardware work counts; needs local 15-game sample
 mise run verify    # regression gates; needs sibling source, frontend and local sample
 mise run compare   # separate strict differential on acid2 and a battery ROM
+mise run suite:fast # two reviewed gameplay movies; requires private corpus
+mise run suite:full # all gameplay movies; separate strict parity diagnostic
 ```
 
 The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
@@ -222,7 +224,14 @@ but never turns a failed combined comparison green. Compare raw video, audio,
 AV metadata and system RAM, plus save RAM on the battery workload. Memory is
 checked at load (frame 0) and after each step.
 
-For interactive coverage, record a [movie](../retroflux/docs/movies.md)
+For the [reviewed gameplay suite](suites/gameplay/README.md), use
+`mise run suite:fast` during development, `mise run suite:full` for the
+whole lock or `mise run suite:case -- super-mario-land` to reproduce one
+difference. The first six-game comparison found five mismatches despite
+the shorter probes matching. These opt-in comparisons are not part of
+`check` or `verify`. Keep the strict checks even when a difference is known.
+
+For additional interactive coverage, record a [movie](../retroflux/docs/movies.md)
 without `--headless` on a game you can use. Replay the same file on both sides
 with the same per-side options. Movies don't store those options. Include
 presses, holds and releases across gameplay transitions. Keep temporary saves

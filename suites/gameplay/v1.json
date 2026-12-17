@@ -1,0 +1,122 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc"
+  ],
+  "required_tags": ["piece-placement", "game-over", "restart", "jump", "collision", "respawn", "maze", "score", "life-loss", "scrolling", "sprites", "dialogue", "menus", "room-transition", "ladder", "puzzle", "round-clear"],
+  "cases": [
+    {
+      "id": "tetris",
+      "goal": "Tetris (World) (Rev 1): Start a game and try to clear a line",
+      "fast": true,
+      "content": "roms/Tetris (World) (Rev 1).zip",
+      "movie": "movies/tetris.rfm",
+      "tags": ["piece-placement", "game-over", "restart"],
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 1992,
+          "label": "Game over at score 33"
+        },
+        {
+          "frame": 3072,
+          "label": "Second game at 26, no lines cleared"
+        }
+      ]
+    },
+    {
+      "id": "super-mario-land",
+      "goal": "Super Mario Land (World) (Rev 1): Advance through World 1-1",
+      "fast": true,
+      "content": "roms/Super Mario Land (World) (Rev 1).zip",
+      "movie": "movies/super-mario-land.rfm",
+      "tags": ["jump", "collision", "respawn"],
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 144,
+          "label": "Jump in World 1-1"
+        },
+        {
+          "frame": 504,
+          "label": "Restarted with one fewer life"
+        }
+      ]
+    },
+    {
+      "id": "pac-man",
+      "goal": "Pac-Man (USA): Explore the maze and score points",
+      "fast": false,
+      "content": "roms/Pac-Man (USA).zip",
+      "movie": "movies/pac-man.rfm",
+      "tags": ["maze", "score", "life-loss"],
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2048,
+          "label": "Score 640 after losing a life"
+        }
+      ]
+    },
+    {
+      "id": "kirbys-dream-land",
+      "goal": "Kirby's Dream Land (USA, Europe): Explore Green Greens",
+      "fast": false,
+      "content": "roms/Kirby's Dream Land (USA, Europe).zip",
+      "movie": "movies/kirbys-dream-land.rfm",
+      "tags": ["scrolling", "sprites"],
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 1408,
+          "label": "Flying above the IN doorway"
+        },
+        {
+          "frame": 2816,
+          "label": "Score 2000, stalled under a star"
+        }
+      ]
+    },
+    {
+      "id": "pokemon-red",
+      "goal": "Pokemon - Red Version (USA, Europe) (SGB Enhanced): Advance the story from a new game",
+      "fast": false,
+      "content": "roms/Pokemon - Red Version (USA, Europe) (SGB Enhanced).zip",
+      "movie": "movies/pokemon-red.rfm",
+      "tags": ["dialogue", "menus", "room-transition"],
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 5040,
+          "label": "SNES interaction"
+        },
+        {
+          "frame": 7500,
+          "label": "Downstairs room"
+        }
+      ]
+    },
+    {
+      "id": "catrap",
+      "goal": "Catrap (USA): Clear the first two rounds",
+      "fast": false,
+      "content": "roms/Catrap (USA).zip",
+      "movie": "movies/catrap.rfm",
+      "tags": ["ladder", "puzzle", "round-clear"],
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 1920,
+          "label": "ROUND 2 CLEAR banner"
+        },
+        {
+          "frame": 2080,
+          "label": "PLAY 3 menu"
+        }
+      ]
+    }
+  ]
+}
