@@ -1,5 +1,7 @@
 //! Durations crossing the scheduler boundary. Absolute time stays in u64
-//! base dots. Only the CPU, divider and serial port change rate on KEY1.
+//! base dots. KEY1 changes how many CPU ticks fit in a dot: the timer,
+//! serial port and OAM DMA follow the CPU, while LCD and cartridge clocks
+//! keep their base-dot rate.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Dots(pub u32);

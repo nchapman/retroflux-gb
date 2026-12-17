@@ -34,6 +34,10 @@ use bank::BANK;
 const TAPS: usize = 32;
 pub(super) const PHASES: u64 = BANK.len() as u64;
 
+/// Each change in DAC input contributes to the next `TAPS` output samples.
+/// Keep that window contiguous by sliding through double-sized buffers and
+/// compacting after `TAPS` emissions. Only the live window affects future
+/// output, so equality and snapshots ignore its physical offset.
 #[derive(Clone, Debug, Eq)]
 pub(super) struct Sinc {
     last: [i16; 2],

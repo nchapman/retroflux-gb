@@ -3,6 +3,11 @@
 //! a fixed order, so a host can allocate the size once and buffers of any
 //! other length are rejected. Battery RAM is not part of the image; hosts
 //! persist it through their own channel.
+//!
+//! When changing a section, update its byte count, writer and reader together.
+//! Decoders must reject values that would break device invariants before the
+//! staged machine becomes live. Derived caches can be rebuilt; state that
+//! changes future output (such as a partially fetched tile) must survive.
 
 use std::fmt;
 
@@ -13,11 +18,17 @@ pub const VERSION: u16 = 8;
 /// Magic, version, the cartridge identity and the remaining CGB switch wait in M-cycles.
 pub const HEADER_BYTES: usize = MAGIC.len() + u16::SIZE + blake3::OUT_LEN + 2;
 
-/// Why a save state could not be restored. The machine is left untouched.
+/// Why writing or restoring a snapshot failed. A rejected restore leaves
+/// the live machine untouched.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StateError {
     /// The buffer is not the fixed image size.
-    WrongSize { expected: usize, actual: usize },
+    WrongSize {
+        /// Required number of bytes for the current format.
+        expected: usize,
+        /// Number of bytes supplied by the caller.
+        actual: usize,
+    },
     /// The leading bytes are not the format marker.
     BadMagic,
     /// Written by a different layout version.

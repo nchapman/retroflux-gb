@@ -18,6 +18,10 @@
 //   59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 //
 
+//! Power-on data for physical work RAM banks. Build the repeated patterns
+//! first, then patch individual bytes by physical offset. CPU bank selection
+//! and echo addresses belong to the bus, not this initialization pass.
+
 mod corrections;
 
 use super::{WRAM_BANK_SIZE, WRAM_BANKS};

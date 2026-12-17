@@ -1,17 +1,18 @@
 //! Console model selection. The cartridge header decides unless the user
 //! overrides it through the `retroflux_gb_model` core option.
 
-/// Which console the machine behaves as. SGB and AGB differences are not
-/// modelled yet; SGB-enhanced cartridges run as DMG.
+/// Console hardware to emulate. SGB palette choices do not select a
+/// different machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Model {
+    /// Original Game Boy.
     Dmg,
+    /// Game Boy Color, including CPU speed switching.
     Cgb,
 }
 
 impl Model {
-    /// The CPU clock in T-cycles per second is the same for both models; CGB
-    /// doubles its effective speed through KEY1 rather than a new rate.
+    /// Whether Color hardware is selected, regardless of current CPU speed.
     pub fn is_cgb(self) -> bool {
         self == Self::Cgb
     }
@@ -22,15 +23,21 @@ impl Model {
 pub enum ModelPreference {
     /// CGB when the header asks for it (`$143 = $80` or `$C0`), else DMG.
     Auto,
+    /// Override the header, even for a cartridge that requests Color hardware.
     Force(Model),
 }
 
 impl ModelPreference {
+    /// SDK option value for [`Self::Auto`].
     pub const AUTO_KEY: &'static str = "Auto";
+    /// SDK option value for forcing [`Model::Dmg`].
     pub const DMG_KEY: &'static str = "DMG";
+    /// SDK option value for forcing [`Model::Cgb`].
     pub const CGB_KEY: &'static str = "CGB";
+    /// Accepted values of [`crate::MODEL_OPTION`], default first.
     pub const CHOICES: &'static [&'static str] = &[Self::AUTO_KEY, Self::DMG_KEY, Self::CGB_KEY];
 
+    /// Parse a case-sensitive SDK option value. Unknown values return `None`.
     pub fn parse(key: &str) -> Option<Self> {
         match key {
             Self::AUTO_KEY => Some(Self::Auto),

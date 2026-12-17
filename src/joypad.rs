@@ -17,7 +17,17 @@ pub const UP: u8 = 1 << 2;
 pub const DOWN: u8 = 1 << 3;
 
 /// Two active-high masks. Bits 0 through 3 in each row follow the order
-/// listed on that field. Use [`Buttons::EMPTY`] to release every button.
+/// listed on that field. Leave the upper four bits clear. Unlike the
+/// active-low guest register, a set bit here means pressed.
+///
+/// ```
+/// use retroflux_gb::Buttons;
+///
+/// let start_and_right = Buttons { actions: 1 << 3, directions: 1 << 0 };
+/// # assert_ne!(start_and_right, Buttons::EMPTY);
+/// ```
+///
+/// Use [`Buttons::EMPTY`] to release every button.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Buttons {
     /// Action row: A, B, Select, Start.
@@ -27,6 +37,7 @@ pub struct Buttons {
 }
 
 impl Buttons {
+    /// All actions and directions released.
     pub const EMPTY: Self = Self {
         actions: 0,
         directions: 0,

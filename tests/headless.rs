@@ -1,3 +1,7 @@
+//! Public API and SDK integration using generated cartridges. Drive the
+//! guest through the host when testing presentation or persistent storage;
+//! raw cycle budgets do not perform those host operations.
+
 use retroflux_gb::{DMG_SHADES, DOTS_PER_FRAME, GameBoy, Model, ModelPreference, StateError};
 use retroflux_sdk::{Content, Step};
 use retroflux_test_host::TestHost;

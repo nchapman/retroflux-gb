@@ -1,4 +1,14 @@
-//! Native SM83 traces. Only the diagnostic build instruments the CPU bus.
+//! Native SM83 instruction and bus recordings (feature `trace`).
+//!
+//! Use instruction records to compare registers *before* each opcode.
+//! Bus records instead describe individual CPU fetches, reads and writes.
+//! For example, a CB-prefixed instruction produces two fetches but only
+//! one instruction record. Interrupt entry can write to the stack without
+//! a fetch when waking from HALT.
+//!
+//! Timestamps count CPU T-cycles from the first fetch, not base-clock dots.
+//! A movie adds one-based frontend step numbers. Starting the trace late
+//! does not rebase time or bypass earlier input.
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
@@ -100,7 +110,15 @@ impl Probe {
     }
 }
 
-/// Open a verified recording for a native trace, including input before `first`.
+/// Open a recording using the same eight joypad buttons as the SDK adapter.
+///
+/// `first` is the first step to **record**, counting from one. Playback still
+/// starts at step one. The ROM must be the exact image used by the movie.
+///
+/// # Errors
+///
+/// Returns an I/O error for an unreadable or invalid recording, mismatched
+/// content or a starting step outside the movie.
 pub fn open_movie(path: &std::path::Path, rom: &[u8], first: u32) -> io::Result<Movie> {
     Movie::open_with_mapper(path, rom, first, |mask| {
         let buttons = Buttons::from(retroflux_sdk::Joypad(mask));
@@ -108,10 +126,18 @@ pub fn open_movie(path: &std::path::Path, rom: &[u8], first: u32) -> io::Result<
     })
 }
 
-/// Stream exactly `count` records or return an error. The caller should
-/// discard the output on failure (e.g. a short movie or permanent HALT).
-/// Use [`open_movie`] for native input semantics. The default [`Movie::open`]
-/// maps turbo buttons and opposing directions as Gambatte does.
+/// Start a fresh machine in the requested model and stream exactly `count`
+/// records, including a trace header before the first record.
+///
+/// With no movie, input is neutral. Use [`open_movie`] for native input
+/// semantics. The default [`Movie::open`] maps turbo buttons and opposing
+/// directions as Gambatte does.
+///
+/// # Errors
+///
+/// The count must be in `1..=10_000_000`. Invalid ROMs, mismatched movies,
+/// write errors, an exhausted movie or a timeout can all prevent completion.
+/// Discard the output on error: it may contain a header and partial records.
 pub fn capture<W: Write>(
     out: W,
     rom: &[u8],

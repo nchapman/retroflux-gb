@@ -1,3 +1,6 @@
+//! Decode the emitted recording rather than inspecting the probe's buffers.
+//! The tuples below are in CPU ticks, including idle time and DMA stalls.
+
 use super::*;
 use Kind::{Fetch, Read, Write};
 use retroflux_trace::sm83::TraceReader;

@@ -1,6 +1,11 @@
 //! LCD-local scheduling. Advance only to the bus horizon. Within that
-//! span choose the largest safe unit (quiet interval, scan, tile or dot)
-//! without changing the state visible at the next access.
+//! span choose the largest safe unit (line, quiet interval, scan, tile or
+//! dot) without changing the state visible at the next access.
+//!
+//! A whole-line path resumes at the start of the next line, including the
+//! updated interrupt and window latches. A partial-line path can resume
+//! in the middle of drawing: it must also leave the fetchers and pixel
+//! queues ready for a single dot, a register write or a snapshot.
 
 use super::render::{
     ATTR_BANK, ATTR_DMG_PALETTE, ATTR_FLIP_X, ATTR_FLIP_Y, ATTR_PALETTE, ATTR_PRIORITY, Fetcher,

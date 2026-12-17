@@ -6,9 +6,8 @@
 //! reset time rather than to the moment a transfer starts: a byte takes
 //! between 7 and 8 bit periods depending on where `SC` was written.
 //!
-//! Transmitted bytes are kept for the test harness, which uses them as
-//! Mooneye's reporting channel. They are observed when a transfer *starts*,
-//! like a sniffer on the cable: test ROMs write `SC=$83` and move on after a
+//! The diagnostic history samples SB when an internal transfer *starts*,
+//! not on completion. Some test ROMs write `SC=$83` and move on after a
 //! short timeout, so on a DMG, where one byte takes up to 4096 dots, the byte
 //! in flight would otherwise be overwritten by the next before it completed.
 //! Writing `SC` without both the start and internal-clock bits abandons the
@@ -48,7 +47,8 @@ pub struct Serial {
     remaining_edges: u8,
     /// Period of the running transfer's bit clock in T-cycles.
     period: u32,
-    /// Transmitted bytes, oldest first, capped at [`HISTORY`].
+    /// Transfer starts, oldest first. Unlike the shift state, this bounded
+    /// history belongs to the observer and is not serialized.
     transmitted: VecDeque<u8>,
 }
 
@@ -131,7 +131,7 @@ impl Serial {
         self.transmitted.push_back(byte);
     }
 
-    /// Bytes transmitted so far, oldest first.
+    /// Recent transfer starts, oldest first.
     pub fn transmitted(&self) -> impl Iterator<Item = u8> + '_ {
         self.transmitted.iter().copied()
     }

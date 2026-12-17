@@ -1,4 +1,13 @@
 //! Retroflux adapter: metadata, input, host persistence and presentation.
+//!
+//! The host can replace save RAM or clock cells between calls. Import both
+//! before executing a frame, then publish the guest's updates on success.
+//! Loading a snapshot changes the machine, never those host cells. This is
+//! why a restored mapper clock can be replaced on the very next frame.
+//!
+//! System and video RAM are read-only observations of physical banks, not
+//! save storage. Their lengths are pinned together on first observation so
+//! a live model change cannot resize a view already exposed to the host.
 
 use crate::{
     Buttons, DOTS_PER_FRAME, DOTS_PER_SECOND, GameBoy, HEIGHT, ModelPreference, SAMPLE_RATE, WIDTH,
@@ -13,6 +22,8 @@ use retroflux_sdk::{
 pub const COLORIZATION_OPTION: &str = "retroflux_gb_colorization";
 /// Manual palette and fallback for unrecognized titles in Auto mode.
 pub const PALETTE_OPTION: &str = "retroflux_gb_palette";
+/// Console selection key. See [`ModelPreference::CHOICES`] for accepted values.
+/// Changing the resolved model rebuilds the machine at cartridge entry.
 pub const MODEL_OPTION: &str = "retroflux_gb_model";
 const MODEL_OPTION_DEFAULT: &str = ModelPreference::AUTO_KEY;
 const MODEL_INFO: &str = "Auto follows the cartridge header; DMG and CGB force a console model.";
@@ -25,7 +36,7 @@ impl GameBoy {
         self.bus.ppu.set_dmg_palette(colors);
     }
 
-    /// Copy battery RAM and clock between the cartridge and the host's cells.
+    /// Import the host's current bytes, including changes since a restore.
     fn pull_persistence(&mut self, frame: &FrameContext<'_>) {
         for (cell, byte) in frame
             .save_ram()

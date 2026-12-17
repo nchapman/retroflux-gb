@@ -101,9 +101,11 @@ visible even when a performance change preserves every native digest.
 
 ### Regression gates
 
-1. `mise run check`: format, Clippy and Rustdoc including optional tracing,
-   build, ordinary tests and synthetic trace tests. No external cartridges or
-   C++ build. For native coverage, install `cargo-llvm-cov` and the toolchain's
+1. `mise run check`: format, Clippy, all-feature Rustdoc with public documentation
+   required, build, ordinary tests, doctests and synthetic trace tests. No external
+   cartridges or C++ build. To browse the implementation notes as well as the
+   public API, run `cargo doc --locked --all-features --no-deps --document-private-items --open`.
+   For native coverage, install `cargo-llvm-cov` and the toolchain's
    `llvm-tools-preview` component, then run `mise run coverage`. This includes
    inline tests and the trace feature, not the export or ignored ROM workloads.
 2. `mise run compare`: strict self-replays and cross-core comparisons on

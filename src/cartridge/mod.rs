@@ -29,13 +29,26 @@ pub struct Header {
     pub ram_size_code: u8,
 }
 
+/// Why [`GameBoy::new`](crate::GameBoy::new) rejected the cartridge image.
+/// Offsets refer to the uncompressed ROM, not a banked CPU address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeaderError {
+    /// The image ends before the full header at `0x014f`.
     TooShort,
+    /// Image length in bytes is not a multiple of the 16 KiB ROM bank size.
     PartialRomBank(usize),
-    Checksum { computed: u8, stored: u8 },
+    /// The header checksum differs from the one stored in the cartridge.
+    Checksum {
+        /// Checksum calculated over bytes `0x0134..=0x014c`.
+        computed: u8,
+        /// Byte at `0x014d` in the supplied image.
+        stored: u8,
+    },
+    /// Unrecognized cartridge type byte at `0x0147`.
     UnsupportedMapper(u8),
+    /// Unrecognized ROM size code at `0x0148`.
     UnsupportedRomSize(u8),
+    /// Unrecognized RAM size code at `0x0149`.
     UnsupportedRamSize(u8),
 }
 
@@ -62,12 +75,19 @@ impl std::error::Error for HeaderError {}
 /// Cartridge types the core implements. Anything else is rejected at load.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapperKind {
+    /// ROM only, with no switchable banks.
     None,
+    /// MBC1, with mode-dependent mapping of the lower ROM and RAM windows.
     Mbc1,
+    /// MBC2, with 512 four-bit cells of internal RAM.
     Mbc2,
+    /// MBC3, with a clock on cartridge types `0x0f` and `0x10` only.
     Mbc3,
+    /// MBC5, with a nine-bit ROM bank number.
     Mbc5,
+    /// Hudson HuC1, with a shared RAM and infrared window.
     HuC1,
+    /// Hudson HuC3, with a command interface to the cartridge clock.
     HuC3,
 }
 

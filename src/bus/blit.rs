@@ -18,8 +18,9 @@
 //   59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 //
 
-// Presentation deadlines are separate from STAT and the VBlank interrupt.
-// In particular, Gambatte keeps scheduling blits while the LCD is off.
+//! Presentation deadlines are separate from STAT and the VBlank interrupt.
+//! Gambatte keeps scheduling blits while the LCD is off. Track the absolute
+//! next deadline and blanking decision across instructions and snapshots.
 use crate::ppu::{DOTS_PER_LINE, VISIBLE_LINES};
 use crate::{DOTS_PER_FRAME, Model};
 

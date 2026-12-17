@@ -18,6 +18,10 @@
 //   59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 //
 
+//! Register timing and memory contents at cartridge entry without firmware.
+//! Keep model-specific startup data here; device constructors apply it on
+//! initial load and reset. This is not a boot ROM interpreter.
+
 use crate::Model;
 
 /// LCD phase at the first opcode fetch (initstate.cpp, videoCycles).

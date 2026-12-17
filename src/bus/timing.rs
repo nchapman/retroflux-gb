@@ -71,9 +71,10 @@ impl Bus {
         }
     }
 
-    /// A ROM fetch or plain RAM access cannot observe an intermediate
-    /// device state. I/O, VRAM, OAM and cartridge data accesses always can,
-    /// except `STAT` and `LY` reads inside a provably constant PPU span.
+    /// Charge the access before deciding whether devices must catch up.
+    /// Inside the predicted window, [`Access::needs_barrier`] classifies
+    /// ordinary accesses. STAT and LY polls also need a runtime proof that
+    /// the register stayed constant through the end of this cycle.
     #[inline]
     pub(super) fn cpu_cycle(&mut self, access: Access) -> Dots {
         let elapsed = self.m_cycle_dots();
@@ -195,6 +196,8 @@ impl Bus {
             self.work.synchronizations += 1;
             self.window.invalidated = false;
         }
+        // An HBlank request below can re-enter device advancement through
+        // pass_dots. Mark this span consumed before charging that stall.
         self.window.through = self.dots;
         let ticks = elapsed.cpu_ticks(self.double_speed);
         debug_assert!(ticks.0.is_multiple_of(CpuTicks::M_CYCLE.0));

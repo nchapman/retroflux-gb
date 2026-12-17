@@ -24,19 +24,32 @@ pub(crate) const MAX_STEP_WITH_OVERRUN: u64 = MAX_STEP_DOTS + 16_384;
 /// CPU registers and execution status at an instruction boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CpuState {
+    /// Accumulator.
     pub a: u8,
+    /// Zero, subtract, half-carry and carry in bits 7 through 4. Low bits are zero.
     pub f: u8,
+    /// Register pair with B in the high byte and C in the low byte.
     pub bc: u16,
+    /// Register pair with D in the high byte and E in the low byte.
     pub de: u16,
+    /// Register pair used by indirect loads and stores through `(HL)`.
     pub hl: u16,
+    /// Stack pointer. Pushes grow toward lower addresses.
     pub sp: u16,
+    /// Program counter at this boundary, not the last opcode address.
     pub pc: u16,
+    /// Interrupt master enable. EI sets this before dispatch is allowed.
     pub ime: bool,
+    /// Waiting in HALT or a timed CGB speed switch. Devices still advance.
     pub halted: bool,
+    /// Instructions retired since reset. A snapshot restore rewinds this count.
     pub instructions: u64,
 }
 
-/// One loaded machine.
+/// A cartridge and its running console, including pending audio and LCD state.
+///
+/// Construct with [`Self::new`] for headless use. For host-managed frames
+/// the same machine implements [`retroflux_sdk::Emulator`].
 #[derive(Clone, Debug)]
 pub struct GameBoy {
     pub(crate) cpu: Cpu,
@@ -57,7 +70,15 @@ impl GameBoy {
     pub const SAVE_STATE_BYTES: usize =
         state::HEADER_BYTES + Cpu::STATE_BYTES + Bus::STATE_BYTES + i64::SIZE;
 
-    /// Write the machine snapshot: header, CPU, bus, then the frame pacing.
+    /// Write a fixed-size snapshot, including pending device work and frame pacing.
+    ///
+    /// The mapper includes its working clock, but cartridge RAM is not copied.
+    /// The SDK keeps persistent RAM and clock data in separate host storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::WrongSize`] without writing if the slice length
+    /// is not exactly [`Self::SAVE_STATE_BYTES`].
     pub fn save_state(&self, bytes: &mut [u8]) -> Result<(), StateError> {
         if bytes.len() != Self::SAVE_STATE_BYTES {
             return Err(StateError::WrongSize {
@@ -81,6 +102,15 @@ impl GameBoy {
     /// Restore a snapshot written by [`Self::save_state`]. The image is
     /// checked and decoded on a copy, so a rejected state leaves the
     /// machine exactly as it was.
+    ///
+    /// This restores the mapper clock for headless execution, not cartridge RAM.
+    /// In SDK playback the next frame imports the host's current RAM and clock
+    /// before running the guest. Restore those separately to replay an old save.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError`] for a wrong size, format, ROM identity or model,
+    /// or if decoding detects invalid device state.
     pub fn restore_state(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         if bytes.len() != Self::SAVE_STATE_BYTES {
             return Err(StateError::WrongSize {
@@ -123,7 +153,15 @@ impl GameBoy {
         Ok(())
     }
 
-    /// Load a cartridge image and resolve the console model.
+    /// Load an uncompressed cartridge image and start at the post-boot entry point.
+    ///
+    /// The machine owns a copy of the ROM. The model is chosen by `preference`,
+    /// independently of the filename.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HeaderError`] for incomplete banks, a malformed header or
+    /// an unsupported cartridge type or size code.
     pub fn new(bytes: &[u8], preference: ModelPreference) -> Result<Self, HeaderError> {
         let cartridge = Cartridge::parse(bytes)?;
         let model = preference.resolve(cartridge.header.cgb_flag);
@@ -138,6 +176,7 @@ impl GameBoy {
         })
     }
 
+    /// The active console model after resolving the cartridge and host preference.
     pub fn model(&self) -> Model {
         self.model
     }
@@ -165,7 +204,8 @@ impl GameBoy {
         }
     }
 
-    /// Base-clock dots since reset.
+    /// Position on the base-clock timeline, in dots. A soft reset keeps
+    /// this counter; restoring a snapshot restores its saved position.
     pub fn dots(&self) -> u64 {
         self.bus.dots()
     }
@@ -192,8 +232,10 @@ impl GameBoy {
         self.bus.cartridge.mapper()
     }
 
-    /// Bytes shifted out of the serial port, oldest first. Mooneye tests
-    /// report their verdict through this channel.
+    /// Up to 64 recent internal-clock transfer starts, oldest first, without draining.
+    /// Each entry is the data byte at the start, even if the transfer was
+    /// subsequently cancelled. This diagnostic history is not rewound by
+    /// a snapshot restore.
     pub fn serial_output(&self) -> Vec<u8> {
         self.bus.serial.transmitted().collect()
     }
@@ -201,6 +243,8 @@ impl GameBoy {
     /// Advance at least `dots` base-clock dots, finishing the current
     /// instruction. Double speed changes CPU throughput, not the dot rate.
     /// This does not present frames or synchronize host persistence.
+    /// Use the difference in [`Self::dots`] to measure elapsed time: an
+    /// instruction, interrupt entry or DMA stall can overrun the budget.
     pub fn run_cycles(&mut self, dots: u32) {
         let limit = self.bus.dots() + u64::from(dots);
         while self.bus.dots() < limit {
@@ -252,7 +296,8 @@ impl GameBoy {
         }
     }
 
-    /// Present buttons to the joypad port.
+    /// Replace both joypad rows until the next input update. This does not
+    /// advance time. Pass [`Buttons::EMPTY`] to release all buttons.
     pub fn set_buttons(&mut self, buttons: Buttons) {
         self.bus.set_buttons(buttons);
     }
@@ -292,7 +337,9 @@ impl GameBoy {
         Some(self.dots())
     }
 
-    /// Run a single unit for movie tracing.
+    /// Run a single unit for movie tracing. Match the presentation test and
+    /// pacing update in `advance_frame`, but yield after each instruction or
+    /// wait so the trace can associate bus events with their input step.
     #[cfg(feature = "trace")]
     pub(crate) fn run_frame_unit(&mut self, start: u64) -> bool {
         let presented = self.run_one(start + MAX_STEP_DOTS);
@@ -306,6 +353,9 @@ impl GameBoy {
         true
     }
 
+    /// Run to presentation, not a fixed cycle count. A long step borrows
+    /// time from future steps; [`Self::begin_frame`] repays whole frames
+    /// without advancing the guest twice.
     pub(crate) fn advance_frame(&mut self, buttons: Buttons) {
         let Some(start) = self.begin_frame(buttons) else {
             return;

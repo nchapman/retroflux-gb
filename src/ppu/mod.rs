@@ -2,8 +2,9 @@
 //! resolves one base-clock dot. Each of the 144 visible lines scans OAM,
 //! fetches tiles into FIFOs and mixes sprites over the background.
 //!
-//! Timing constants are named so they can be checked against Mooneye's
-//! `ppu/*timing*` tests rather than buried in the loop.
+//! The renderer, the mode reported by STAT and the gates on memory access
+//! need not change on the same dot. Keep them separate: a CPU poll or DMA
+//! transfer can observe a boundary before the pixel pipeline drains.
 
 pub(crate) mod palette;
 mod render;
@@ -16,7 +17,9 @@ use crate::state::{Reader, StateError, StateValue, Writer};
 pub(crate) use render::TILE_PIXELS;
 use render::{Fetcher, Fifo, OAM_X_OFFSET, Sprite, SpriteFetcher, SpritePixel, TileLayout};
 
+/// Pixels per row in [`GameBoy::frame`](crate::GameBoy::frame).
 pub const WIDTH: usize = 160;
+/// Visible rows per frame, excluding the vertical blanking interval.
 pub const HEIGHT: usize = 144;
 pub const DOTS_PER_LINE: u16 = 456;
 pub const VISIBLE_LINES: u8 = 144;

@@ -1,18 +1,17 @@
 //! OAM DMA (`$FF46`). Writing a source page schedules a 160-byte copy into
 
 //! OAM at one byte per M-cycle. The copy begins two M-cycles after the write,
-//! so the instruction after the write still sees OAM, and from then until the
-//! cycle after the last byte the CPU is locked out of everything except
-//! `$FF00-$FFFE`: reads return `$FF` and writes are ignored.
+//! leaving one intervening M-cycle before the first byte contends with
+//! CPU accesses. Contention lasts through the cycle copying the final byte.
 //!
 //! Writing again during a transfer does not stop it; the running copy goes on
 //! until the new one begins. The register reads back the last value written.
 //!
 //! The CPU is not halted: it keeps fetching and executing, and OAM reads
-//! return `$FF` while the copy runs. Only the memory the transfer is reading
-//! from is contended, and a CPU access there returns the byte the transfer is
-//! copying (a ROM-, SRAM- or WRAM-sourced copy contends everything below
-//! `$FE00` except VRAM; a VRAM-sourced one contends only VRAM).
+//! return `$FF` while the copy runs. A VRAM source contends only VRAM;
+//! a ROM, cartridge RAM or WRAM source contends addresses below `$FE00`
+//! except VRAM. A conflicting read sees the current OAM byte. A conflicting
+//! write replaces that byte instead of reaching its addressed destination.
 
 use crate::state::{Reader, StateError, StateValue, Writer};
 
@@ -54,7 +53,7 @@ impl OamDma {
         }
     }
 
-    /// Whether CPU accesses outside `$FF00-$FFFE` are blocked right now.
+    /// Whether the bus must check OAM restrictions and [`Self::conflicts_with`].
     pub fn is_blocking(&self) -> bool {
         self.running
     }

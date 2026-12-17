@@ -1,5 +1,10 @@
 //! Per-machine work counts, not wall time. Only built with `--features stats`.
 //! Counters never participate in scheduling, emulation or serialization.
+//!
+//! Use [`GameBoy::measure_frames`] on the same workload before and after a
+//! scheduling change. For example, compare [`LcdWork::batched_pixels`] with
+//! [`LcdWork::detailed_pixels`] to see which path rendered the image. Measure
+//! throughput in a separate build without counters.
 
 use crate::{Buttons, GameBoy};
 
@@ -24,6 +29,8 @@ pub struct BusWork {
     pub early_lcd_reads: u64,
 }
 
+/// LCD work split between whole tiles and the dot-by-dot pipeline.
+/// Tile and pixel counts measure rendering; dot counts also include stalls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LcdWork {
     /// Tiles emitted by the whole-tile path.
@@ -49,12 +56,18 @@ pub struct AudioWork {
     pub mix_changes: u64,
 }
 
+/// Work performed by one call to [`GameBoy::measure_frames`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExecutionStats {
+    /// Actual emulated time in base dots, not the nominal frame budget.
     pub elapsed_dots: u64,
+    /// Retired instructions, excluding time spent waiting in HALT or STOP.
     pub instructions: u64,
+    /// Device synchronization, stalls and deadline predictions.
     pub bus: BusWork,
+    /// Rendering and LCD timing work.
     pub lcd: LcdWork,
+    /// Mixer and resampler input work.
     pub audio: AudioWork,
 }
 

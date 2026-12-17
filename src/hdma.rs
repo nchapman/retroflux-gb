@@ -2,14 +2,15 @@
 //!
 //! General-purpose DMA copies everything at once while the CPU waits. HBlank
 //! DMA copies one 16-byte block at the start of each HBlank on a visible
-//! line, resuming between blocks. A block takes eight M-cycles of the base
-//! clock in either CPU speed.
+//! line, resuming between blocks. Each block costs 32 base dots. Add one
+//! CPU M-cycle per request: once for the entire general-purpose copy or
+//! once per HBlank block. Only that final cycle depends on CPU speed.
 
 use crate::bus::Bus;
 use crate::state::{Reader, StateError, StateValue, Writer};
 
 const BLOCK: usize = 16;
-/// Base-clock T-cycles one block takes.
+/// Base dots per block, excluding the request's completion cycle.
 const BLOCK_DOTS: u32 = 32;
 /// HDMA5 value once nothing is pending: length $7F, bit 7 set.
 const IDLE: u8 = 0xFF;

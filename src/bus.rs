@@ -1,5 +1,10 @@
 //! Timed memory access and address decoding. The bus owns the base-dot
 //! timeline; timing coordinates device deadlines and synchronization.
+//!
+//! CPU execution uses timed fetch/read/write operations. Inspection uses
+//! `peek` (with OAM DMA contention) or `peek_raw` (without it). Neither
+//! inspection path charges cycles, and neither bypasses bank selection.
+//! The SDK's physical memory views are separate from all three paths.
 
 mod blit;
 mod timing;
@@ -636,6 +641,8 @@ impl Bus {
         writer.put_slice(&self.hram);
         writer.put(self.double_speed);
         writer.put(self.speed_switch_armed);
+        // Encode audio at the same instant as the bus without advancing
+        // the live mixer or changing when the next register access flushes it.
         if self.dots > self.apu_through {
             let mut apu = self.apu.clone();
             defer_apu_span(&mut apu, self.dots - self.apu_through);

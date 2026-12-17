@@ -1,11 +1,63 @@
 //! A Game Boy and Game Boy Color emulator for Retroflux.
 //!
-//! [`GameBoy`] owns the whole machine. Use [`GameBoy::run_cycles`] for
-//! headless execution or [`retroflux_sdk::Emulator`] for host-managed frames,
-//! audio, input and persistent saves. Neither path requires boot firmware.
+//! [`GameBoy`] starts at cartridge entry without boot firmware. Use
+//! [`GameBoy::run_cycles`] for headless execution and [`GameBoy::cpu`],
+//! [`GameBoy::peek`] or [`GameBoy::frame`] to inspect the result. For playback,
+//! [`retroflux_sdk::Emulator`] handles input, presentation, audio and saves.
 //!
-//! Snapshots are fixed-size and tied to the model and full cartridge image.
-//! Keep battery-backed RAM separately; restoring a snapshot won't rewind it.
+//! # Run a generated cartridge
+//!
+//! This 32 KiB ROM loops at the entry point. The rest of the header is zero:
+//! ROM only, no external RAM, original Game Boy.
+//!
+//! ```
+//! use retroflux_gb::{GameBoy, ModelPreference};
+//!
+//! let mut rom = vec![0_u8; 32 * 1024];
+//! rom[0x100..0x102].copy_from_slice(&[0x18, 0xfe]); // JR -2
+//! rom[0x14d] = 0xe7; // Header checksum for 25 zero bytes.
+//! let mut gb = GameBoy::new(&rom, ModelPreference::Auto)?;
+//!
+//! gb.run_cycles(1); // Even a one-dot budget finishes the instruction.
+//! assert_eq!(gb.dots(), 12);
+//! assert_eq!(gb.cpu().pc, 0x100);
+//!
+//! let mut state = vec![0; GameBoy::SAVE_STATE_BYTES];
+//! gb.save_state(&mut state)?;
+//! let checkpoint = gb.cpu();
+//! gb.run_cycles(100);
+//! gb.restore_state(&state)?;
+//! assert_eq!(gb.cpu(), checkpoint);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! # Playback and diagnostics
+//!
+//! A nominal frame is [`DOTS_PER_FRAME`] base-clock dots. Running that budget
+//! is **not** a frontend step: presentation follows LCD events and carries
+//! timing differences across steps. For exact replay, pair the machine
+//! snapshot with the host's save RAM and clock data from the same step.
+//!
+//! To exercise the SDK boundary in a test, use the workspace's
+//! `retroflux-test-host` development dependency:
+//!
+//! ```
+//! use retroflux_gb::GameBoy;
+//! use retroflux_sdk::Content;
+//! use retroflux_test_host::TestHost;
+//!
+//! let mut rom = vec![0_u8; 32 * 1024];
+//! rom[0x100] = 0x76; // HALT: the LCD and sound hardware keep running.
+//! rom[0x14d] = 0xe7;
+//! let mut host = TestHost::<GameBoy>::load(Content::Bytes(&rom))?;
+//! host.run_frames(2)?;
+//! assert_eq!(host.video.presentations(), 2);
+//! assert!(!host.audio.samples().is_empty());
+//! # Ok::<(), retroflux_sdk::CoreError>(())
+//! ```
+//!
+//! Enable `trace` for SM83 instruction and CPU bus recordings, or `stats`
+//! for per-machine work counters. Neither feature is needed for playback.
 
 mod apu;
 mod bus;
@@ -39,5 +91,7 @@ pub use state::StateError;
 
 /// Base-clock dots per second, independent of CGB CPU speed.
 pub const DOTS_PER_SECOND: usize = 4_194_304;
+/// Nominal frame duration in base-clock dots, including vertical blanking.
 pub const DOTS_PER_FRAME: usize = ppu::DOTS_PER_LINE as usize * ppu::LINE_COUNT as usize;
+/// Stereo sample pairs per second at the SDK output.
 pub const SAMPLE_RATE: usize = 32_768;

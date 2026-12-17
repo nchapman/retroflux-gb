@@ -1,7 +1,12 @@
-//! cargo run --release --features trace --example rft -- --model dmg
+//! Write a native SM83 recording for comparison with Retroflux Lab.
+//!
+//! ```sh
+//! cargo run --release --features trace --example rft -- --model dmg \
 //!     --instructions 100000 --output candidate.rft game.gb
-//! Use --bus-events instead for accesses. For movies, add
-//! --replay-input route.rfm [--from-frame 600]. See ../retroflux/docs/traces.md.
+//! ```
+//!
+//! Use `--bus-events` instead for CPU accesses. For movie input, add
+//! `--replay-input route.rfm --from-frame 600`. Earlier steps still execute.
 
 use retroflux_trace::sm83::{Format, Model};
 use std::{

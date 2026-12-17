@@ -1,5 +1,11 @@
+//! Exercise presentation boundaries with instruction sequences rather than
+//! changing the device clocks directly. The CPU can overrun a deadline by
+//! one instruction, so the next step and a restored step must agree too.
+
 use super::*;
 
+// Two delay loops, then disable and immediately re-enable the LCD. The
+// short off interval reschedules presentation without a full blank frame.
 const QUICK_TOGGLE: &[u8] = &[
     6, 0, 5, 0x20, 0xfd, 6, 0, 5, 0x20, 0xfd, 0xaf, 0xe0, 0x40, 0x3e, 0x91, 0xe0, 0x40, 0, 0x18,
     0xfd,

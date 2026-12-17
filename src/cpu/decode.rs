@@ -1,6 +1,11 @@
 //! Instruction decode and execution, following the opcode map's layout:
 //! columns repeat every 8 and rows every 0x40, so most of the map is handled
 //! by index arithmetic rather than 256 literal arms.
+//!
+//! In the register groups, selector 6 means memory at HL. Reading or
+//! writing that operand charges a bus cycle; register operands do not.
+//! Keep operand evaluation in bus order even when the final register
+//! result would be the same.
 
 use super::{
     Cpu, FLAG_C, FLAG_H, FLAG_N, FLAG_Z, add_half_words, add_offset, add_with_carry, flags,
@@ -242,8 +247,8 @@ impl Cpu {
                 self.ei_defer = false;
             }
             0xFB => {
-                // IME is set now, but the check right after this EI (and,
-                // if IME was already set, only that one) is what gets skipped.
+                // A second EI must not postpone dispatch again when
+                // the first EI has already enabled interrupts.
                 if !self.ime {
                     self.ei_defer = true;
                 }

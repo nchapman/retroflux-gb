@@ -1,8 +1,8 @@
 //! SM83 CPU core.
 //!
-//! Instruction timing is not a table: every bus access advances one M-cycle
-//! (4 T-cycles), so an instruction costs exactly what its fetches, reads,
-//! writes and internal idle cycles add up to on hardware.
+//! Fetches, operand accesses and explicit idle cycles drive the bus. Each
+//! M-cycle costs four CPU ticks, but the number of LCD dots per cycle depends
+//! on the current speed. DMA can stall the CPU beyond the instruction cost.
 
 mod decode;
 
@@ -15,7 +15,7 @@ pub const FLAG_N: u8 = 0x40;
 pub const FLAG_H: u8 = 0x20;
 pub const FLAG_C: u8 = 0x10;
 
-/// Register pairs selected by bits 4-5 of an opcode: BC, DE, HL, SP.
+/// Registers and execution latches shared by single steps and frame playback.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cpu {
     pub a: u8,
@@ -29,11 +29,10 @@ pub struct Cpu {
     pub l: u8,
     pub sp: u16,
     pub pc: u16,
-    /// Interrupt master enable. Set one instruction after EI, cleared by DI
-    /// and by accepting an interrupt.
+    /// Interrupt master enable. DI and interrupt entry clear this latch.
     pub ime: bool,
-    /// EI executed; `ime` is raised once the following instruction completes.
-    /// Set by EI: the interrupt check after the next instruction is skipped.
+    /// When EI raises IME, skip dispatch at the end of EI itself. Both
+    /// execution loops consume this flag before the following instruction.
     pub ei_defer: bool,
     pub halted: bool,
     /// Remaining M-cycles of a timed CGB halt. Zero for ordinary HALT.
@@ -120,6 +119,8 @@ impl Cpu {
         self.l = value as u8;
     }
 
+    /// Bits 4–5 select BC, DE, HL or SP. Stack opcodes use AF instead
+    /// of SP and decode their final pair separately.
     fn pair(&self, index: usize) -> u16 {
         match index {
             0 => self.bc(),
@@ -246,8 +247,9 @@ impl Cpu {
 
     /// Run instructions until HALT, `limit`, or the next blit deadline.
     ///
-    /// Keeps instruction dispatch and interrupt acknowledgement in a single
-    /// loop so `Machine::run_until` only re-enters on HALT or frame boundaries.
+    /// The playback loop mirrors [`Self::step`] plus the machine's interrupt
+    /// check. Dispatch precedes the deadline test: a return address pushed
+    /// at presentation must already be visible in that step's RAM.
     pub fn run_until(&mut self, bus: &mut Bus, limit: u64) {
         loop {
             self.instructions += 1;
