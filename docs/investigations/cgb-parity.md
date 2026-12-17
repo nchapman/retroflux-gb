@@ -1,5 +1,10 @@
 # Correctness vs performance: Color replay
 
+This is a chronological investigation, not a list of open failures. Results
+belong to the builds described in each section. See the [final gameplay result](#pokémon-pinball-stat-polls),
+[restore contract](#tetris-dx-what-does-restore-include) and [current release gates](../../ROADMAP.md).
+Run commands from the repository root.
+
 **Decision: keep LCD batching, bus deadlines and APU event stepping.** None of the three slower builds changed any of the six observed channels on the five frozen Color routes. These experiments do not establish hardware accuracy. No experimental switch is retained in the core.
 
 ## What changed
@@ -10,9 +15,9 @@ Start from `128ab81` on macOS ARM64. Build each variant independently with `carg
 - **Dot:** in `Ppu::advance` after the LCD-enabled check, call `self.tick(interrupts)` once per requested dot and return before any batching. Keep bus deadlines unchanged.
 - **Cycle:** instead of the dot change, cap `dots` at `self.m_cycle_dots().0` in the final expression of `Bus::next_deadline`. Leave the existing OAM DMA path intact. This also shortens HALT spans and limits opportunities to batch LCD work; it does not replace the APU's own scheduler.
 
-- **APU:** expose the test-only [two-dot clock](src/apu/differential.rs) to its parent and call `reference_tick` once per tick in `Apu::tick` after collecting pending ticks, instead of the optimized loop. Leave deferred synchronization, the mixer and filter shared.
+- **APU:** expose the test-only [two-dot clock](../../src/apu/differential.rs) to its parent and call `reference_tick` once per tick in `Apu::tick` after collecting pending ticks, instead of the optimized loop. Leave deferred synchronization, the mixer and filter shared.
 
-The sibling source checkout was dirty at `88ade7d`; the existing release Lab binary's SHA-256 was `1d4ae2e020cfe0916c610071a295a211cf9dd53a994f1c8ab5fced33852147d0`. Use the [pinned oracle](PLAN.md#pin-the-experiment) and [private inputs](suites/gameplay/README.md#install-the-private-corpus). Lab reported these candidate BLAKE3 hashes:
+The sibling source checkout was dirty at `88ade7d`; the existing release Lab binary's SHA-256 was `1d4ae2e020cfe0916c610071a295a211cf9dd53a994f1c8ab5fced33852147d0`. Use the [pinned oracle](../../PLAN.md#pin-the-experiment) and [private inputs](../../suites/gameplay/README.md#install-the-private-corpus). Lab reported these candidate BLAKE3 hashes:
 
 ```text
 base  da0aedeada915e4986b41b032b05be1d087d10dd1de437d549c99a6d81647e8a
@@ -23,7 +28,7 @@ cycle a1e274d6c82ce4aa76e177b09387f8ff770449d38687b00bbc9590095d44c3ab
 
 ## Same output, different cost
 
-For each route, Lab `diff` compared each variant with base from power-on through the end of the movie. All three comparisons matched **18,944/18,944 frames** for `video,audio,av,system,vram,save`. These are port-to-port comparisons, not snapshot or bus trace comparisons. The strict cycle vs Gambatte run still failed all five cases at the [same first differences](suites/gameplay/README.md#cgb-baseline).
+For each route, Lab `diff` compared each variant with base from power-on through the end of the movie. All three comparisons matched **18,944/18,944 frames** for `video,audio,av,system,vram,save`. These are port-to-port comparisons, not snapshot or bus trace comparisons. The strict cycle vs Gambatte run still failed all five cases at the [same first differences](../../suites/gameplay/README.md#cgb-baseline).
 
 Separate `suite bench` runs paired each build with Gambatte for three trials (56,832 frames per core per run). Values are pooled µs/frame. The ratios are descriptive, not a controlled estimate of tiny differences; baseline and experiments were timed in separate runs.
 
@@ -47,7 +52,7 @@ Both base and dot failed the **state-only** test at frame 1,794 (video) after re
 | `$AF80` only (`05` → `03`) | 1,794 |
 | `$AF82`, `$AF85` or `$AF89` individually | 1,794 |
 
-These are sufficient causes for a difference at the same step, not proof of identical pixels or a unique cause. The [synthetic MBC1 test](tests/headless.rs) changes one banked byte feeding a tile. State-only restore preserves that byte and produces different video; supplying checkpoint RAM before restoring the same state reproduces the expected frame. This is separate from the upstream audio difference at frame 899.
+These are sufficient causes for a difference at the same step, not proof of identical pixels or a unique cause. The [synthetic MBC1 test](../../tests/headless.rs) changes one banked byte feeding a tile. State-only restore preserves that byte and produces different video; supplying checkpoint RAM before restoring the same state reproduces the expected frame. This is separate from the upstream audio difference at frame 899.
 
 **Resolution: test two different promises.** The SDK leaves persistent memory
 with the host. Loading machine state at 1,792 must preserve newer saves;
@@ -90,7 +95,7 @@ done
 
 ## Zelda DX: why frame 2 has one fewer sample
 
-**The first divergence is a speed switch, not a filter calculation.** To reproduce, use the [movie trace procedure](PLAN.md#narrow-a-mismatch) with the unpacked `zelda-dx` cartridge, its frozen movie, `--model cgb` and `--instructions 25000`. Repeat with `--bus-events 95000`. Compare movie step labels at instruction boundaries and reads of LY (`$FF44`) before the LCDC (`$FF40`) write. The numbers below are CPU ticks from power-on, not LCD dots.
+**The first divergence is a speed switch, not a filter calculation.** To reproduce, use the [movie trace procedure](../../PLAN.md#narrow-a-mismatch) with the unpacked `zelda-dx` cartridge, its frozen movie, `--model cgb` and `--instructions 25000`. Repeat with `--bus-events 95000`. Compare movie step labels at instruction boundaries and reads of LY (`$FF44`) before the LCDC (`$FF40`) write. The numbers below are CPU ticks from power-on, not LCD dots.
 
 | Event | Gambatte | Port |
 | --- | ---: | ---: |
@@ -125,11 +130,11 @@ In a disposable build from `94e6375`, arm a deadline after STOP (65,536 dots int
 | Mario Deluxe audio | 9 | 98 |
 | Zelda DX audio | 2 | 15 |
 
-All other first channel outcomes stayed as in the [frozen baseline](suites/gameplay/README.md#cgb-baseline), including exact Zelda DX video and WRAM across 5,120 steps. Use **all four** `reference_options` from `cgb-v1.json` for `diff --first-per-channel`; default color correction changes the first pixel. Strict result still **0/5**. Three paired Color trials measured 52.48 vs 63.16 µs/frame (control rerun 61.68 vs 62.98). Different guest execution means this is not a speedup claim. Experimental BLAKE3: `46c3d44d4801810dfeb40d9cc2661e1a24ab398f7905c32911779cea177e7075`.
+All other first channel outcomes stayed as in the [frozen baseline](../../suites/gameplay/README.md#cgb-baseline), including exact Zelda DX video and WRAM across 5,120 steps. Use **all four** `reference_options` from `cgb-v1.json` for `diff --first-per-channel`; default color correction changes the first pixel. Strict result still **0/5**. Three paired Color trials measured 52.48 vs 63.16 µs/frame (control rerun 61.68 vs 62.98). Different guest execution means this is not a speedup claim. Experimental BLAKE3: `46c3d44d4801810dfeb40d9cc2661e1a24ab398f7905c32911779cea177e7075`.
 
 ### Reproduce without a game
 
-With the [trace writers](PLAN.md#narrow-a-mismatch) and release Lab built, run from the repository root:
+With the [trace writers](../../PLAN.md#narrow-a-mismatch) and release Lab built, run from the repository root:
 
 ```sh
 cargo build --locked --release --features trace --example rft

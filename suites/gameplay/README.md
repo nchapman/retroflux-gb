@@ -1,9 +1,8 @@
 # Game Boy gameplay parity
 
-At `780b833` (sibling checkout `171b8ff`), **DMG matched 6/6; CGB differed
-on 5/5**. Neither suite was blocked. Both used the same macOS ARM64 export
-(BLAKE3 `2bd13b890c6b4acfad6cd18a423bb67dbc3d5f5e316942330780d3cedecb563a`).
-See the [retrospective](../../retro.md) for how we chose routes and diagnosed failures.
+Both frozen suites [now match](../../ROADMAP.md#what-weve-demonstrated).
+The baseline sections below preserve the original failures for diagnosis.
+For another system, see [how to choose and verify routes](../../docs/porting.md#start-before-the-port-can-boot).
 
 [Install the private corpus](#install-the-private-corpus), then run from the
 `retroflux-gb` root with `GB_SUITE` unset for DMG:
@@ -25,6 +24,10 @@ Gambatte for acceptance. `verify` includes shorter generated oracle probes;
 
 ## CGB baseline
 
+At `780b833` (sibling checkout `171b8ff`), DMG matched 6/6 and CGB differed
+on 5/5. Neither suite was blocked. Both used the same macOS ARM64 export
+(BLAKE3 `2bd13b890c6b4acfad6cd18a423bb67dbc3d5f5e316942330780d3cedecb563a`).
+
 Set `GB_SUITE=cgb-v1` for the separate [Color plan](cgb-v1.json):
 
 ```sh
@@ -43,7 +46,7 @@ For both suites, rebuild sibling Retroflux Lab at `7cfdf34` or later.
 preserve current save RAM and RTC, while exact playback uses the checkpoint's
 storage in a separate worker. Check individual probe results: no storage or
 no change during the replay window means **skip**, not proof against rollback.
-See [Tetris DX](../../SPIKE.md#tetris-dx-what-does-restore-include) for the
+See [Tetris DX](../../docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include) for the
 original state-only playback comparison and why it still differs.
 
 The `qwen4-35b-a3b` decision player chose all inputs from power-on on
@@ -74,7 +77,7 @@ each row. These are reference → port values, not new full per-channel runs:
 - **Pokémon Pinball, 194:** WRAM offset `$1FEF`, `42` → `3A`.
 - **Tetris DX, 899:** left sample 116, 1 → 0.
 
-[Transition probes](../../../retroflux/docs/suites.md#check-lifecycle-transitions)
+[Transition probes](https://github.com/nchapman/retroflux/blob/main/docs/suites.md#check-lifecycle-transitions)
 run separately. The rerun at `780b833` reproduced the original outcomes.
 All five changed battery RAM and passed cold transfer. Four
 passed same-core state replay; Tetris DX video differed at step 1,794 after
@@ -86,7 +89,7 @@ The original three paired release `suite bench` trials averaged 160.95 µs/frame
 port vs 67.76 for Gambatte on macOS ARM64. This measures different output,
 not equivalent work. Candidate BLAKE3:
 `a95a6c98bb9d576ed068688f6c9ed33352f7cc3cc058f63a70f9de6b435aad52`.
-See [Color results](../../TIMING.md#color-results) for timings after optimization.
+See [Color results](../../docs/timing.md#color-results) for timings after optimization.
 
 ## DMG first measurement
 
@@ -133,7 +136,7 @@ The first differing output wasn't always the first timing error:
   lookups, not pixels already queued. **Pokémon Red** exposed a window moved
   behind the beam at frame 2,534 and a palette write at 6,541.
 
-These are [timing regressions](../../TIMING.md), not title-specific rules.
+These are [timing regressions](../../docs/timing.md), not title-specific rules.
 The movies establish agreement on these DMG routes, not hardware accuracy
 or CGB gameplay parity. Keep the lock and all four comparisons intact.
 
@@ -176,7 +179,7 @@ Use a fresh `cgb-` suite name. This selects [CGB presets](cgb-presets.json)
 and the `Nintendo - Game Boy Color` collection under `RETROFLUX_GB_ROMS`
 (default `~/Desktop`). Generation requires the model player; there is no
 fallback to novelty or scripted inputs. Set `DECISION_URL` to the full
-trusted decision endpoint as described in the [playtester guide](../../../retroflux/docs/playtest.md).
+trusted decision endpoint as described in the [playtester guide](https://github.com/nchapman/retroflux/blob/main/docs/playtest.md).
 Only goals, recent actions and screen previews go to the player, not ROMs
 or save states.
 
@@ -216,7 +219,7 @@ explicit `GB_PLAYER=model` uses `DECISION_URL` and sends goals and previews
 to the trusted decision server. Each case uses a fresh power-on session.
 
 Watch the recordings with the same options and empty system directory as
-[the suite](../../../retroflux/docs/suites.md#review-then-freeze). In
+[the suite](https://github.com/nchapman/retroflux/blob/main/docs/suites.md#review-then-freeze). In
 `.retroflux/gameplay/<name>/plan.json`, retain useful cases, label actual
 milestones with one-based frame numbers, and add coverage tags and required
 tags. A failed attempt can still exercise a useful transition. With the same

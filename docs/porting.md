@@ -1,8 +1,36 @@
-# What we'd repeat on the next emulator port
+# Starting a Retroflux emulator port
+
+Start a new repository with the [blank handoff](templates/PLAN.md) as its
+`PLAN.md`. Use this repository as a worked example, not a source tree to
+rename. The reusable parts are the boundaries between crates, the questions
+the tests answer and the way results are recorded. The machine, pins and
+results belong to one system.
+
+## Repository layout
+
+| Location | Responsibility | What changes for a new port |
+| --- | --- | --- |
+| [Root crate](../Cargo.toml) and [src/](../src/) | One native machine, usable without a frontend | Choose the new package name and machine type. Pin a public Retroflux revision once per dependency in the workspace. Keep only the dependencies the port uses. |
+| [src/sdk.rs](../src/sdk.rs) | Bridge the machine to the host | Define media, options, controllers, pixel format, audio and persistence for this system. |
+| [libretro/](../libretro/) | Thin shared-library export with a local dependency on the root crate | Export the same machine. Test parity in [libretro/tests/](../libretro/tests/), not in a second implementation. |
+| [tests/](../tests/) | Integration tests against the public native API | Start with a generated fixture. Keep device-level tests beside the device they exercise. |
+| [examples/](../examples/) | Runnable Rust diagnostics and benchmarks | Replace cartridge generators, CPU tracing and workloads. Keep optional instrumentation out of normal playback. |
+| [mise.toml](../mise.toml) and [tools/](../tools/) | Task names and orchestration | Keep `check` free of private assets. Adapt `compare`, `verify` and `suite:*` to the new reference, platform, inputs and channels. |
+| [suites/gameplay/](../suites/gameplay/) | Reviewed plans, expected hashes and setup instructions | Create new presets and locks. Never reuse GB reference hashes or treat a player goal as a reached event. |
+| [Design notes](architecture.md) | Design, timing and investigations | Describe the new machine's ownership and deadlines. Put dated or revision-specific experiments under `investigations/`. |
+
+Keep the root README for users, PLAN for reproducible verification and
+[ROADMAP](../ROADMAP.md#milestones-for-this-and-future-ports) for release
+criteria. Start the new port at L0, not GB's current level. Choose the
+license from the upstream and any code you reuse, retaining required notices.
+Keep local recordings, locks and saves under `.retroflux/` and generated
+outputs under `target/`. Adapt [ignore rules](../.gitignore) to the new media.
+
+## What to prove first
 
 The most useful thing we built on the Game Boy port was a way to ask **when did the two machines first disagree?** A screenshot told us Catrap had a bad pixel. A movie let us reproduce it. A trace and a small test told us which tile a scroll write was allowed to change. Only the last two gave us a rule we could safely apply to every game.
 
-If you're starting another port, use the [Retroflux verification guide](../retroflux/docs/port-verification.md) to set up the experiment. This is what we'd do differently after running it. The [GB handoff](PLAN.md) has the pins and scope; the [gameplay log](suites/gameplay/README.md) has the measurements.
+If you're starting another port, use the [Retroflux verification guide](https://github.com/nchapman/retroflux/blob/main/docs/port-verification.md) to set up the experiment. The [GB handoff](../PLAN.md) has the pins and scope; the [gameplay log](../suites/gameplay/README.md) has the measurements.
 
 ## Start before the port can boot
 
@@ -37,11 +65,11 @@ First replay each side against itself with fresh storage. Then run the combined 
 | Catrap showed a stale pixel after a scroll write | Identify what the fetcher had already latched. Apply new register values to future reads, not the whole line. |
 | Instruction traces agreed but bus traces did not | Check which accesses the reference actually performs. Gambatte can skip reading an untaken branch operand. Keep the event in the port's trace. |
 
-Reduce the divergence to a synthetic test at the hardware boundary, confirm it fails, fix one cause, then rerun the original route and the other channels. Record the next mismatch if the first one was hiding another. The [trace recipe](PLAN.md#narrow-a-mismatch) shows both levels of observation.
+Reduce the divergence to a synthetic test at the hardware boundary, confirm it fails, fix one cause, then rerun the original route and the other channels. Record the next mismatch if the first one was hiding another. The [trace recipe](../PLAN.md#narrow-a-mismatch) shows both levels of observation.
 
 ## Make time and state test each other
 
-Keep a simple clock in tests. Give the optimized machine one long budget and the simple one many short budgets ending at the same instruction boundary. Compare pending interrupts **before** a forced synchronization can hide a late request. Then compare serialized state, resume both and compare their next outputs. See the [bus](src/bus/tests/timing.rs), [audio](src/apu/differential.rs) and [LCD](src/ppu/tests/timing.rs) tests.
+Keep a simple clock in tests. Give the optimized machine one long budget and the simple one many short budgets ending at the same instruction boundary. Compare pending interrupts **before** a forced synchronization can hide a late request. Then compare serialized state, resume both and compare their next outputs. See the [bus](../src/bus/tests/timing.rs), [audio](../src/apu/differential.rs) and [LCD](../src/ppu/tests/timing.rs) tests.
 
 - **Batch only until the next observer.** A predicted deadline may be early, never late. A CPU interrupt, a DMA read and a display register poll can observe different edges. A silent oscillator can still determine the phase heard after the next write.
 - **Treat a snapshot as a demanding observer.** A direct scanline renderer gave us the right picture but the wrong intermediate state. We had to reconstruct the FIFO slots and partial fetch, not just advance X. For every cache, name the source of truth, invalidating writes and restore path. Compare state bytes within one format, never across unrelated emulators.
@@ -51,20 +79,11 @@ Keep a simple clock in tests. Give the optimized machine one long budget and the
 
 Time the same frozen inputs in release builds without tracing. Alternate core order. Rank routes by **frame count × time gap**, then inspect slow windows separately. Count work in an untimed run and profile each core alone. On Pac-Man we cut roughly 18,262 mix spans per frame to 643 while retaining 13 mix changes. The six-route mean only moved from 176.4 to 172.9 µs/frame. That was the signal to look at LCD and bus work, not keep tuning the mixer.
 
-Keep the fast path's eligibility check next to its fallback. Comment why no observer can intervene, which state survives and where execution resumes. Recheck the release build after refactoring. A digest catches drift cheaply; it cannot tell you that every intermediate frame agreed. See [timing and measurement](TIMING.md#proving-a-fast-path).
+Keep the fast path's eligibility check next to its fallback. Comment why no observer can intervene, which state survives and where execution resumes. Recheck the release build after refactoring. A digest catches drift cheaply; it cannot tell you that every intermediate frame agreed. See [timing and measurement](timing.md#proving-a-fast-path).
 
 ## Handoff template
 
-Copy this into the next port's first milestone. Fill in unknowns explicitly.
-
-```text
-Reference: revision / binary hash / platform / license and notices
-Start: model / firmware / options / storage / clock / input mapping
-Step: time unit / stop event / overshoot / duplicate output / audio phase
-Route: input and content hashes / reached event and step / replay command
-Evidence: self-replay / native-export / upstream channels / lifecycle / blocked observations
-Gap: last match / first differing step, tick and value / blocked observations
-Lifecycle: reset / restore / battery transfer / disk / rejected state
-Performance: build / host / trials / weighting / worst window / output parity
-Next test: smallest reproducer / expected result / source of that expectation
-```
+Use the [copyable Markdown template](templates/PLAN.md) for the next port.
+Compare it with the [GB handoff](../PLAN.md) and a [worked investigation](investigations/cgb-parity.md)
+to see how much evidence to preserve. A good handoff lets someone else run
+the first failing case without a private conversation or an unrecorded setting.

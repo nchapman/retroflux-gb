@@ -7,22 +7,22 @@ and our first emulator port, so it sets the pattern for the ports that follow.
 If an SDK constraint gets in the way, bring back a small example and a suggested
 change rather than hiding the problem in the wrapper.
 
-Starting another system? Read [the port retrospective](retro.md) for the
+Starting another system? Read [the porting guide](docs/porting.md) for the
 first experiments to run and a handoff template. For this core, start with the
 [release roadmap](ROADMAP.md), [current results](#where-it-stands) and
-[open investigations](#oracle-first-backlog).
+[open investigations](#deferred-investigations).
 
 ## What a port is
 
 Retroflux, the frontend, is a clean-room libretro-compatible host, and
-[`../retroflux/docs/clean-room.md`](../retroflux/docs/clean-room.md) governs
+[Retroflux’s clean-room policy](https://github.com/nchapman/retroflux/blob/main/docs/clean-room.md) governs
 frontend work only. **The emulators are not clean-room.** Each is a port of an
 existing open-source emulator, released under that project's license with its
 notices preserved. This crate is `GPL-2.0-only` because Gambatte is; see
 `LICENSE` and [Upstream](#upstream-gambatte).
 
-Follow the [Retroflux design principles](../retroflux/docs/design.md) and
-[Gambatte handoff](../retroflux/docs/gambatte.md). **Match one pinned upstream
+Follow the [Retroflux design principles](https://github.com/nchapman/retroflux/blob/main/docs/design.md) and
+[Gambatte handoff](https://github.com/nchapman/retroflux/blob/main/docs/gambatte.md). **Match one pinned upstream
 configuration first.** The specification is its observable behaviour, including
 quirks, not every option, implementation detail or C++ class. Ship one
 implementation per job, not an accuracy toggle. Keep instrumentation and
@@ -77,9 +77,9 @@ GB_SUITE=cgb-v1 mise run suite:transitions # reset, restore and battery probes
 
 The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
 same Rust implementation. Neither depends on C++ or a frontend device.
-See [How the Game Boy advances time](TIMING.md) for the scheduler, clock
+See [How the Game Boy advances time](docs/timing.md) for the scheduler, clock
 domains, synchronization rules and differential tests.
-After the [Pokémon Pinball STAT fixes](SPIKE.md#pokémon-pinball-stat-polls) on macOS ARM64:
+After the [Pokémon Pinball STAT fixes](docs/investigations/cgb-parity.md#pokémon-pinball-stat-polls) on macOS ARM64:
 
 | Diagnostic | Result | Scope |
 | --- | --- | --- |
@@ -87,7 +87,7 @@ After the [Pokémon Pinball STAT fixes](SPIKE.md#pokémon-pinball-stat-polls) on
 | `suite:full` (CGB) | 5/5 match | 18,944 steps, all four channels |
 | `suite:transitions` (DMG + CGB) | 11/11 cases pass | All resets and full-context replays match; Tetris DX and Pokémon Red exercise save ownership |
 
-Lab `7cfdf34` or later is required for the [host-owned save checks](SPIKE.md#tetris-dx-what-does-restore-include).
+Lab `7cfdf34` or later is required for the [host-owned save checks](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include).
 Five routes lack persistent storage and four leave it unchanged during the
 60-step window. Those nine ownership probes skip; they do not prove rollback
 protection. The original state-only playback comparison still differs at
@@ -95,7 +95,7 @@ step 1,794 in Tetris DX with newer saves.
 
 The [integration gates](#regression-gates) include short oracle comparisons,
 not the private gameplay suites. Both full locks must match for acceptance.
-The [Color benchmark](TIMING.md#color-results) measures throughput, not
+The [Color benchmark](docs/timing.md#color-results) measures throughput, not
 equivalent output. Keep [first differences](suites/gameplay/README.md#cgb-baseline)
 visible even when a performance change preserves every native digest.
 
@@ -126,88 +126,16 @@ binaries out of Git.
 
 ### Decisions worth knowing
 
-- **Model handoff.** No firmware. We model the LCD phase at cartridge entry
-  from `initstate.cpp`, accounting for the bus advancing before an access.
-  Use Gambatte's no-firmware CPU registers, not another CGB boot revision.
-  Initialize WRAM, VRAM, OAM, HRAM, wave RAM and CGB palettes from the pinned
-  `initstate.cpp` on load and soft reset. No boot firmware is required.
-- **Game Boy palette.** The live SDK/libretro option `retroflux_gb_palette`
-  defaults to `GB - DMG`. For example, pass
-  `--set-option 'retroflux_gb_palette=GBC - Blue'` to `retroflux run`.
-  Choose from Gambatte's 3 GB, 12 GBC, 32 SGB and 4 Special presets.
-  These colorize DMG games only; they don't change the model, emulate
-  Super Game Boy hardware or override native CGB colors. Background and
-  both sprite palettes are distinct. Reset and restore keep the selection.
-- **Game-specific colors.** `retroflux_gb_colorization` defaults to `Manual`
-  (the palette above). Pass `--set-option retroflux_gb_colorization=Auto`
-  to use Gambatte's title preferences, falling back to your manual palette.
-  For example, Auto picks GBC Orange for `TETRIS` and SGB 1E for `ZELDA`.
-  `GBC` and `SGB` restrict lookup to one table and fall back to GBC Dark
-  Green and SGB 1A respectively. Matching uses the original cartridge
-  title, not the filename: up to 16 bytes from `$0134`, stopping at NUL,
-  with case and spaces preserved. The 38 additional GBC palettes are
-  title-only; the manual menu still has 51 choices.
-- **Frontend steps.** Playback and movie tracing stop at the first instruction
-  boundary at or after a blit. The initial deadlines are T=65724 (DMG) and
-  T=70060 (CGB). After four lines off, the next scan is blank; a quicker
-  off/on skips a scan instead. Advance from the scheduled dot, not the
-  instruction's end. A CGB speed switch replaces the deadline with the
-  next mode-1 edge, or a frame of old-speed CPU ticks if the LCD is off.
-  Carry elapsed base dots against 70,224 per step.
-  A full frame ahead means consume the next controller snapshot but repeat
-  the picture without guest execution or audio. Raw `run_cycles` still
-  advances an explicit budget. A guest that prevents all blits by constantly
-  toggling LCDC gets a bounded return after four frame budgets rather than
-  hanging the host; this is a safety limit, not an observed Gambatte match.
-- **Interrupt entry at presentation.** The LCDC write cycle separates
-  VBlank entry and exit interrupts from the readable mode changes. Keep
-  the line-144 OAM pulse with the VBlank and mode-1 STAT requests. Regular OAM requests also
-  lead the readable mode on both models, but only CGB adds an M-cycle
-  of HALT wake time. A VBlank dispatch due at presentation must
-  push the return address in this step, before the next handler fetch.
-- **Double speed.** The PPU and HDMA stay on the base clock (the bus steps in
-  4-dot units normally, 2 at double speed) while the CPU, timer, serial and
-  OAM DMA run at the CPU rate.
-- **HDMA.** 32 dots per block plus one CPU M-cycle per request.
-  HBlank DMA runs one block per visible line
-  through a PPU request flag. Audit the remainder on LCD-off and wrap.
-- **HuC3.** Modelled from MAME's mailbox protocol (also in Pandocs), including
-  the handshake Robopon waits for at boot; Gambatte's HuC3 lacks it. This is a
-  known gap, not proof of parity. Reduce it against the oracle before changing it.
-- **MBC1.** The two-bit register feeds ROM bits 5–6 in both modes; RAM and
-  `$0000-$3FFF` follow the mode and re-evaluate immediately.
-- **Audio.** The APU translates Gambatte's `src/sound/` onto a register file
-  in two-dot ticks: the eight-step frame sequencer, the DMG's length-counter
-  and trigger quirks (a length write during the channel's length clock, the
-  envelope clock skipped after a trigger in step 6, the sequencer phase after
-  power-on), the sweep's shadow register and overflow disable, and the wave
-  RAM read/write rules while playing. A register access reaches the APU at
-  the start of its M-cycle and the APU ticks after it, Gambatte's convention,
-  so its hardware-measured delays carry over unchanged. Reads return each
-  register with its mask, and `$FF` where hardware has nothing. The APU
-  ticks on the base clock like the LCD, so it keeps its pitch at double
-  speed. A powered DAC contributes a signed level even at digital zero
-  (−7680 per terminal at handoff). Mix before clocking each two-dot tick.
-  Apply changes through the pinned 64-phase, 32-tap integer Blipper sinc
-  bank and leaky integrator. The host drains newly available stereo samples
-  at each blit: ceil(total ticks / 64) cumulatively, not per step. No
-  padding or trimming. Phase, DAC history and filter tail cross steps.
-- **Save states.** Version 8 stores the DMG palette source and shade of each
-  pixel, not the selected display colors. It retains the resampler and noise
-  divider alongside the next blit, blanking flag, signed pacing carry,
-  CGB memory at `$FEA0–$FEFF` and pending stereo samples. It identifies the
-  cartridge by the BLAKE3 digest of the entire ROM. The fixed-size image
-  must match the console model; older snapshots are incompatible.
-  Battery RAM is excluded because the SDK owns it as a separate channel.
-  A rejected image never touches the machine.
-  This is deliberate: unlike Gambatte, loading a snapshot must not roll back
-  newer battery saves. Test with fresh, isolated storage.
+See [Game Boy architecture](docs/architecture.md) for the source and test map,
+startup model, palette options, step boundaries, device clocks, cartridge
+behavior and snapshot format. [Timing](docs/timing.md) explains how device
+deadlines and batching preserve observable behavior.
 
 ## Comparing with Gambatte
 
 ### Pin the experiment
 
-For [frame comparison](../retroflux/docs/diff.md) use the macOS ARM64
+For [frame comparison](https://github.com/nchapman/retroflux/blob/main/docs/diff.md) use the macOS ARM64
 **libretro** oracle at the revision below, SHA-256
 `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
 Set `RETROFLUX_CLI` to select an isolated playback executable for `compare` and
@@ -252,7 +180,7 @@ recorded frames with exact video, stereo audio, WRAM and AV metadata. These
 comparisons run separately from `check` and `verify`. Both full locks are
 required for acceptance.
 
-For additional interactive coverage, record a [movie](../retroflux/docs/movies.md)
+For additional interactive coverage, record a [movie](https://github.com/nchapman/retroflux/blob/main/docs/movies.md)
 without `--headless` on a game you can use. Replay the same file on both sides
 with the same per-side options. Movies don't store those options. Include
 presses, holds and releases across gameplay transitions. Keep temporary saves
@@ -284,12 +212,12 @@ use the same per-side options and uncompressed content, comparing
 
 **Localizing audio differences.** Check counts before waveform. Trace the
 presentation boundary and the writes that set it, then compare signed
-two-dot mixes before filtering. See the [Zelda DX investigation](SPIKE.md#zelda-dx-why-frame-2-has-one-fewer-sample).
+two-dot mixes before filtering. See the [Zelda DX investigation](docs/investigations/cgb-parity.md#zelda-dx-why-frame-2-has-one-fewer-sample).
 
 ### Narrow a mismatch
 
 Use the directory printed by `compare` and fresh output paths. The example
-writes binary [SM83 traces](../retroflux/docs/traces.md); `examples/trace.rs`
+writes binary [SM83 traces](https://github.com/nchapman/retroflux/blob/main/docs/traces.md); `examples/trace.rs`
 is a different, text-only diagnostic.
 
 ```sh
@@ -329,22 +257,12 @@ The pinned Gambatte libretro build lacks VRAM: `--compare vram` reports
 unavailable on the reference (exit 2), not a match. Check VRAM against our
 own export, not as part of the upstream comparison.
 
-## Oracle-first backlog
+## Regression policy
 
-- [x] Pin the oracle and options, check self-replays and measure the neutral
-  baseline independently by channel. Guard native/export RAM and input.
-- [x] Replay the six frozen DMG movies and record matching durations for
-  every channel. Retain the original first differences for diagnosis.
-- [x] Add [CGB routes and battery RAM transitions](suites/gameplay/README.md#cgb-baseline)
-  in a separate suite. Track hashes, inputs, reached checkpoints and agreement **per channel**.
-- [x] Match all five frozen Color routes on video, audio, AV and system RAM.
-- [x] Resolve the [Tetris DX state-only replay mismatch](SPIKE.md#tetris-dx-what-does-restore-include) without rewinding host saves.
-  The 15-game smoke gate and neutral movies do not establish gameplay parity.
-- [x] Match initial physical WRAM and localize its next differences to step boundaries.
-- [x] Match Gambatte's [CGB STOP wake and presentation](SPIKE.md#which-stop-behavior-should-we-trust)
-  with a resumable wait. Test save/load and reset during a switch.
-- [ ] Re-run affected cases, both full locks and integration gates after each
-  isolated fix. Never drop a failing channel or change a lock to hide a mismatch.
+After each isolated fix, rerun the affected cases, both full locks and
+integration gates. Never drop a failing channel or change a lock to hide a
+mismatch. Track release work in the [roadmap](ROADMAP.md) and record
+diagnoses with their [reproduction steps](docs/investigations/cgb-parity.md).
 
 ### Deferred investigations
 

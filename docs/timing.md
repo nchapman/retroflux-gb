@@ -3,14 +3,14 @@
 A component can defer work until another component could observe its result.
 The observable result includes **when** it happened. A fast path must leave the
 same state as detailed execution, even in the middle of a line or a transfer.
-There is no accuracy switch. Playback runs [CPU instructions](src/cpu/mod.rs)
-in a loop; [movie tracing](src/machine.rs) advances one unit at a time so it
+There is no accuracy switch. Playback runs [CPU instructions](../src/cpu/mod.rs)
+in a loop; [movie tracing](../src/machine.rs) advances one unit at a time so it
 can record each event. Both must agree on guest time and presentation.
-See the [retrospective](retro.md) for how to apply this rule to another port.
+See the [retrospective](porting.md) for how to apply this rule to another port.
 
 ## One timeline, two kinds of deadline
 
-[`Bus::dots`](src/bus.rs) counts base-clock dots (4,194,304 per second).
+[`Bus::dots`](../src/bus.rs) counts base-clock dots (4,194,304 per second).
 An SM83 machine cycle is four CPU T-cycles: four dots normally or two in
 CGB double speed. The bus settles pending work at the old rate before STOP
 changes it. CPU-side devices keep their own sub-cycle phases; e.g. a timer
@@ -18,7 +18,7 @@ edge can fall between dots in double speed. We round **up** only to find the
 first CPU observation, not to update the timer itself.
 
 - **Machine deadlines** bound how far the CPU can run without synchronizing.
-  [`Window`](src/bus/timing.rs) caches just the earliest possible interaction:
+  [`Window`](../src/bus/timing.rs) caches just the earliest possible interaction:
   timer reload, serial completion, LCD edge, DMA step or presentation. There
   are few sources, so recompute the minimum from the devices instead of
   maintaining a queue of callbacks. A prediction may be early, never late.
@@ -59,8 +59,8 @@ combining that boundary with window and fine-scroll delays. CGB still
 fetches sprites when LCDC hides them. On line 153 only normal speed
 reports one last M-cycle of mode 0 before the next scan.
 
-[Bus-edge tests](src/ppu/tests/timing.rs) also pin the distinct VRAM and OAM
-read/write permissions around LCD enable. [Raster tests](src/ppu/tests/raster.rs)
+[Bus-edge tests](../src/ppu/tests/timing.rs) also pin the distinct VRAM and OAM
+read/write permissions around LCD enable. [Raster tests](../src/ppu/tests/raster.rs)
 exercise writes between tile fetches: a change to SCX cannot retroactively
 replace a latched map address or restart the left-edge discard, and a window
 moved behind the output column misses the line.
@@ -69,7 +69,7 @@ moved behind the output column misses the line.
 
 An absolute timestamp such as `write_dot` or `Window::deadline` is a `u64`
 on the base-dot timeline. A duration handed to a device is [`Dots` or
-`CpuTicks`](src/clock.rs). In particular, four CPU ticks are one M-cycle,
+`CpuTicks`](../src/clock.rs). In particular, four CPU ticks are one M-cycle,
 **not** always four dots. Only the divider/timer, serial port and CPU trace
 receive CPU ticks from the bus. Cartridge clocks, LCD and audio receive dots.
 One APU tick is two dots at either CPU speed. `GameBoy::run_cycles` takes a
@@ -82,7 +82,7 @@ Use register names for control bits and shared addresses. Literal addresses
 in the memory map and independently measured expected values in tests are
 useful; don't derive an expected edge from the prediction being tested.
 
-The CPU requests an access, the [bus](src/bus.rs) decides when it can happen,
+The CPU requests an access, the [bus](../src/bus.rs) decides when it can happen,
 and the device supplies the value. `Access::needs_barrier` answers only the
 timing question. It doesn't grant access to locked memory.
 
@@ -96,7 +96,7 @@ timing question. It doesn't grant access to locked memory.
 
 ## Where ordering matters
 
-1. [`GameBoy::advance_frame`](src/machine.rs) delegates to `Cpu::run_until`
+1. [`GameBoy::advance_frame`](../src/machine.rs) delegates to `Cpu::run_until`
    until HALT, the blit deadline or the step limit. HALT
    advances to the earlier of the next interaction and the caller's limit,
    sampling requests after at least one M-cycle. DMA stalls run to completion.
@@ -115,14 +115,14 @@ timing question. It doesn't grant access to locked memory.
    DMA limits the window to one M-cycle. Active HDMA instead switches the LCD
    prediction from `dots_to_interrupt` to `dots_to_event`: even a masked
    HBlank can start a transfer. Don't merge those deadlines.
-3. The [APU](src/apu.rs) also applies a register access
+3. The [APU](../src/apu.rs) also applies a register access
    **before** charging that M-cycle to audio. It catches up on register access
    and sample drain. Between channel, sequencer, sweep and output edges it
    skips repeated equal inputs to the sinc filter, not output samples.
-   The [SDK adapter](src/sdk.rs) submits the queue's two borrowed slices in
+   The [SDK adapter](../src/sdk.rs) submits the queue's two borrowed slices in
    order, then clears it even on a write error so the next step can't resend it.
 4. Interrupt arbitration, including EI deferral and CGB wake time, precedes
-   presentation. The [blit clock](src/bus/blit.rs) is not the VBlank flag.
+   presentation. The [blit clock](../src/bus/blit.rs) is not the VBlank flag.
    A deadline inside an instruction doesn't split it into two host steps.
 5. `run_cycles` and frame execution settle the bus before returning. Immutable
    audio inspection and snapshots materialize pending audio on a copy when
@@ -148,11 +148,11 @@ and the separate persistent save regions aren't scheduler state.
 | RGB565 lookup | Palette RAM words. Refresh on byte writes and rebuild on load. |
 | OAM line masks | Sprite Y bytes and height. CPU and DMA Y writes dirty the masks; a height change or restore also forces a rebuild before reuse. |
 | CGB object pixels | Already fetched FIFO entries and their OAM indices. Reset the count on a new line or restore; reconstruct missing entries from the FIFO, **not** current VRAM. |
-| Sinc buffer position | Only the next 32 contributions per side matter. The [double-length buffer](src/apu/sinc.rs) keeps them contiguous and compacts once per 32 outputs; save the live window, not the head. |
+| Sinc buffer position | Only the next 32 contributions per side matter. The [double-length buffer](../src/apu/sinc.rs) keeps them contiguous and compacts once per 32 outputs; save the live window, not the head. |
 
 ## Proving a fast path
 
-The [LCD scheduler](src/ppu/timing.rs) chooses the largest safe span:
+The [LCD scheduler](../src/ppu/timing.rs) chooses the largest safe span:
 
 - **Whole line:** start at dot zero with a full line left in the budget.
   The visible-line shortcut excludes LCD startup, the last visible line and
@@ -171,12 +171,12 @@ The [LCD scheduler](src/ppu/timing.rs) chooses the largest safe span:
   order of pops before and after a push. Fall back to dots when a boundary
   intervenes. Mode 0 alone doesn't mean a late sprite fetch has drained.
 
-The [cartridge](src/cartridge/mod.rs) resolves both ROM windows on mapper
+The [cartridge](../src/cartridge/mod.rs) resolves both ROM windows on mapper
 writes, reset and restore. The ROM fast path still charges the fetch cycle. When DMA
 is already blocking, `Bus::fetch` delegates to `Bus::read`, which checks
 contention after advancing the cycle.
 
-The [APU](src/apu.rs) can span multiple duty advances, wave fetches or
+The [APU](../src/apu.rs) can span multiple duty advances, wave fetches or
 noise shifts when they cannot change either terminal's mix. A stopped
 pulse can still advance its duty position, and a powered DAC still
 contributes its constant level. Count reloads from the current countdown
@@ -192,22 +192,22 @@ When changing a deadline or adding a peripheral:
 - Identify who can observe it and at which phase. Include writes, DMA, clock
   switches, interrupts, host inspection and restore, not only CPU reads.
 - Test both sides of the predicted edge and compare **state**, not just the
-  final picture. See the [LCD dot tests](src/ppu/tests/timing.rs), [two-dot
-  audio oracle](src/apu/differential.rs), [timer circuit](src/timer.rs) and
-  [execution horizon test](src/machine/tests.rs). A large run must agree with
+  final picture. See the [LCD dot tests](../src/ppu/tests/timing.rs), [two-dot
+  audio oracle](../src/apu/differential.rs), [timer circuit](../src/timer.rs) and
+  [execution horizon test](../src/machine/tests.rs). A large run must agree with
   repeated short runs stopping at the same instruction boundary.
-- Check that deadlines aren't late. The [bus tests](src/bus/tests/timing.rs)
+- Check that deadlines aren't late. The [bus tests](../src/bus/tests/timing.rs)
   synchronize a reference machine every M-cycle. They compare interrupt flags
   **before** settling the batched machine, then compare snapshots at the
   same boundary.
-- Run `mise run verify` and the [separate upstream diagnostic](PLAN.md).
+- Run `mise run verify` and the [separate upstream diagnostic](../PLAN.md).
   Matching the old implementation isn't proof of agreement with Gambatte.
 - Run `mise run bench` or `mise run bench -- game.gb game.gbc` (raw local
   files, no input). Compare the same machine, profile and digests. The native
   benchmark times SDK frame execution and A/V recording, not loading or
   hashing. Its digest covers final state, last picture and recorded audio;
   it does not replace a frame-by-frame differential or measure host pacing.
-- With the [private corpora](suites/gameplay/README.md) and `jq`, run
+- With the [private corpora](../suites/gameplay/README.md) and `jq`, run
   `mise run bench:gameplay` or `GB_SUITE=cgb-v1 mise run bench:gameplay`. The benchmark checks the pinned plan and lock,
   movie checksums and cartridge identities. It queues player one's inputs
   before timing each replay from power-on. The overall time is the sum of
@@ -293,7 +293,7 @@ candidate hash in both reports. A comparison failure is still a failure;
 `suite bench` times the complete inputs even when the cores diverge.
 
 At `780b833`, three paired release trials on macOS ARM64 used the
-[same export as the strict rerun](suites/gameplay/README.md). Times below
+[same export as the strict rerun](../suites/gameplay/README.md). Times below
 are pooled µs/frame over 56,832 steps per core, not averages of route means.
 
 | Route | Port | Gambatte |
@@ -306,17 +306,17 @@ are pooled µs/frame over 56,832 steps per core, not averages of route means.
 | **Frame-weighted mean** | **64.56** | **66.58** |
 
 The port took less time on average but more at p95 (132.71 vs 101.62 µs).
-Mario Golf is the largest remaining cost. The [five Color differences at the time](suites/gameplay/README.md#cgb-baseline)
+Mario Golf is the largest remaining cost. The [five Color differences at the time](../suites/gameplay/README.md#cgb-baseline)
 mean this historical run did not compare identical output. Separately, native SDK
 five-replay medians weighted by route length gave 61.72 µs/frame for Color
 and 41.95 for DMG. Don't compare those numbers directly with libretro trials.
 
 ## Counting work separately from wall time
 
-`mise run stats` uses the pinned local [game sample](tests/smoke-games.txt)
+`mise run stats` uses the pinned local [game sample](../tests/smoke-games.txt)
 and the same ROM directory as `verify`. It prints tab-separated totals for
 480 presentation steps after 120 warm-up steps with no input. The optional
-[`stats` feature](src/stats.rs) instruments the normal frame path, not a
+[`stats` feature](../src/stats.rs) instruments the normal frame path, not a
 timed benchmark. No counters or hooks are compiled into default builds.
 
 - Divide `halted_dots` by `dots` for time asleep. `syncs` counts nonempty

@@ -1,6 +1,8 @@
 /target/
 /.pi/
 mise.local.toml
+.env
+.env.local
 .DS_Store
 
 # Local cartridges, firmware, archives and saves never belong in the tree.
@@ -9,8 +11,10 @@ mise.local.toml
 *.bin
 *.rom
 *.zip
+*.sav
 *.srm
 *.rtc
 *.rfm
+*.rft
 *.state*
 .retroflux/

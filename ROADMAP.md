@@ -2,7 +2,7 @@
 
 **L4 — equivalent on the frozen gameplay corpus.** All 11 routes match Gambatte across 37,792 steps. The next milestone is L5: show that the core holds up across more games, longer sessions and the weakest supported handheld.
 
-**v1.0 means a trustworthy replacement for the pinned Gambatte configuration within a reviewed scope.** It does not mean perfect hardware simulation. `v1` and `cgb-v1` are input suite versions, not releases. See [the handoff](PLAN.md) for setup and pins, [gameplay](suites/gameplay/README.md) for first differences, [timing](TIMING.md) for measurement methods and [the retrospective](retro.md) for lessons to carry into other ports.
+**v1.0 means a trustworthy replacement for the pinned Gambatte configuration within a reviewed scope.** It does not mean perfect hardware simulation. `v1` and `cgb-v1` are input suite versions, not releases. See [the handoff](PLAN.md) for setup and pins, [gameplay](suites/gameplay/README.md) for first differences, [timing](docs/timing.md) for measurement methods and [the retrospective](docs/porting.md) for lessons to carry into other ports.
 
 ## Milestones for this and future ports
 
@@ -30,7 +30,7 @@ The [recorded results](PLAN.md#where-it-stands) are from macOS ARM64. They estab
 | Cold battery transfer | 6 passed, 5 skipped | All six games with battery RAM transferred changed bytes to a fresh worker |
 | Save ownership | 2 passed, 9 skipped | Tetris DX and Pokémon Red preserved newer saves across state-only restore |
 
-Five routes have no persistent storage and four left it unchanged during the replay window. Those nine skips do not demonstrate rollback protection. [Tetris DX](SPIKE.md#tetris-dx-what-does-restore-include) still produces different video at step 1,794 if the host supplies newer battery data. Reproducing the old output requires the old data; loading machine state must not silently rewind saves.
+Five routes have no persistent storage and four left it unchanged during the replay window. Those nine skips do not demonstrate rollback protection. [Tetris DX](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include) still produces different video at step 1,794 if the host supplies newer battery data. Reproducing the old output requires the old data; loading machine state must not silently rewind saves.
 
 The frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. After the [Git dependency switch](Cargo.toml) at `f364178`, the standalone build and all four `mise run verify` gates passed: project checks, generated Gambatte comparisons, the 15-game smoke sample and native/export integration. The private gameplay and transition suites run separately.
 
@@ -38,7 +38,7 @@ The frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. After the [Git de
 
 ### P0 · Preserve the matching baseline
 
-- [x] Match [CGB speed-switch timing](SPIKE.md#resumable-switch-results), including waits that cross presentation and save/load boundaries.
+- [x] Match [CGB speed-switch timing](docs/investigations/cgb-parity.md#resumable-switch-results), including waits that cross presentation and save/load boundaries.
 - [x] Resolve all five [original Color differences](suites/gameplay/README.md#cgb-baseline) and replay both frozen suites to their endpoints without relaxing comparisons.
 - [x] Separate save ownership from deterministic checkpoint replay. Cover the difference with a [synthetic guest](tests/headless.rs) and frozen gameplay.
 - [ ] Reproduce the baseline from a clean checkout with Git-pinned dependencies. Run `mise run verify`, then `suite:full` and `suite:transitions` for both locks. Record revisions, hashes, results and skips.
@@ -48,13 +48,13 @@ The frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. After the [Git de
 
 - [ ] Smoke-test the available lawful collection for load failures, hangs, crashes and blank output. Publish aggregate counts by model and mapper, including unsupported and blocked cases. Keep ROMs, saves, movies and individual reports private.
 - [ ] Keep the four fast routes for iteration and both frozen locks unchanged for acceptance. Add a separate reviewed set targeting 25–50 games across engines, mappers, model selection, speed changes, raster effects, sound and saves. Record events actually reached.
-- [ ] Investigate [HuC3 behavior and HDMA edge cases](PLAN.md#where-it-stands) against pinned Gambatte. For each confirmed mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and both locks after the fix.
+- [ ] Investigate [HuC3 behavior](docs/architecture.md#cartridges) and [HDMA edge cases](docs/architecture.md#step-boundaries-and-interrupts) against pinned Gambatte. For each confirmed mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and both locks after the fix.
 - [ ] Run longer sessions on 5–10 representative games across both models. Exercise repeated reset and capture/restore at multiple checkpoints, native/export cross-restore, rejection without mutation and preservation of newer saves.
 - [ ] Test fresh-process disk saves, interrupted writes, RTC progression and in-game resume separately from cold memory transfer.
 
 ### P2 · Qualify the release
 
-- [ ] Repeat paired release benchmarks on matching outputs. Report frame-weighted means, tail latency and slow windows, especially Mario Golf. Earlier [desktop timings](TIMING.md) do not establish handheld performance.
+- [ ] Repeat paired release benchmarks on matching outputs. Report frame-weighted means, tail latency and slow windows, especially Mario Golf. Earlier [desktop timings](docs/timing.md) do not establish handheld performance.
 - [ ] Choose the weakest supported device and set pacing, audio and power budgets **before** testing. Demonstrate sustained full-speed playback there without host-induced slowdown.
 - [ ] Finalize the supported models, mappers, peripherals, firmware and options. Independently review architecture, correctness, exclusions, licenses and notices.
 - [ ] Reproduce the release gates from a clean checkout, record hashes and results, retain the acceptance locks and tag `v1.0.0`.
@@ -63,4 +63,4 @@ The frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. After the [Git de
 
 Proposed exclusions for review: link play, printer, infrared, Super Game Boy hardware, boot firmware execution, obscure unsupported mappers, every hardware revision, analog quirks, every optional Gambatte configuration and Gambatte binary state compatibility. Revisit an exclusion if it blocks an agreed use case. Winning every benchmark is not required.
 
-Other ports can start now. Reuse the [handoff template](retro.md#handoff-template), not the Game Boy's clock assumptions or its specific exclusions.
+Other ports can start now. Reuse the [handoff template](docs/templates/PLAN.md), not the Game Boy's clock assumptions or its specific exclusions.

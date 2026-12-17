@@ -26,7 +26,7 @@ The benchmark prints four rows of frame timings and output digests, including a 
 cargo build --locked --release -p retroflux-gb-libretro
 ```
 
-**Save states and battery saves are separate.** Loading an older snapshot preserves the host’s current battery RAM and real-time clock data. To reproduce a checkpoint exactly, restore its persistent data before loading machine state. [Tetris DX shows why this matters](SPIKE.md#tetris-dx-what-does-restore-include).
+**Save states and battery saves are separate.** Loading an older snapshot preserves the host’s current battery RAM and real-time clock data. To reproduce a checkpoint exactly, restore its persistent data before loading machine state. [Tetris DX shows why this matters](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include).
 
 ## What’s verified
 
@@ -39,7 +39,13 @@ On macOS ARM64, all 11 recorded gameplay routes matched the pinned reference on 
 
 Reset and full-checkpoint replay passed on all 11 routes. Two routes changed battery data during the replay window and demonstrated that loading state preserved newer saves. The other nine skipped that specific check.
 
-These results cover the recorded inputs, not every game, hardware revision or peripheral. The [gameplay suites](suites/gameplay/README.md) use private ROMs and recordings. See the [verification guide](PLAN.md#where-it-stands) for prerequisites and commands, the [release roadmap](ROADMAP.md) for remaining work, and [timing notes](TIMING.md) for performance measurements.
+These results cover the recorded inputs, not every game, hardware revision or peripheral. The [gameplay suites](suites/gameplay/README.md) use private ROMs and recordings. See the [verification guide](PLAN.md#where-it-stands) for prerequisites and commands.
+
+## Working on the core
+
+- **Starting another emulator?** Follow the [porting guide](docs/porting.md) and copy the [blank handoff](docs/templates/PLAN.md) into the new repository.
+- **Changing GB behavior?** Start with the [source and test map](docs/architecture.md), [timing model](docs/timing.md) and [trace workflow](PLAN.md#narrow-a-mismatch).
+- **Planning a release?** The [roadmap](ROADMAP.md) separates demonstrated results from remaining checks.
 
 ## License
 
