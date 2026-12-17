@@ -8,8 +8,9 @@ If an SDK constraint gets in the way, bring back a small example and a suggested
 change rather than hiding the problem in the wrapper.
 
 Starting another system? Read [the port retrospective](retro.md) for the
-first experiments to run and a handoff template. For this core, start with
-[the current results](#where-it-stands) and [open work](#oracle-first-backlog).
+first experiments to run and a handoff template. For this core, start with the
+[release roadmap](ROADMAP.md), [current results](#where-it-stands) and
+[open investigations](#oracle-first-backlog).
 
 ## What a port is
 
