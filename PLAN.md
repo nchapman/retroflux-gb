@@ -7,6 +7,10 @@ and our first emulator port, so it sets the pattern for the ports that follow.
 If an SDK constraint gets in the way, bring back a small example and a suggested
 change rather than hiding the problem in the wrapper.
 
+Starting another system? Read [the port retrospective](retro.md) for the
+first experiments to run and a handoff template. For this core, start with
+[the current results](#where-it-stands) and [open work](#oracle-first-backlog).
+
 ## What a port is
 
 Retroflux, the frontend, is a clean-room libretro-compatible host, and
@@ -51,6 +55,12 @@ complexity. Preserve guest slowdown; don't introduce host slowdown.
 
 ## Where it stands
 
+Check out `../retroflux` alongside this repository first: even the ROM-free
+[workspace](Cargo.toml) uses its SDK, trace and test-host crates by path.
+For `verify` also provision the [reference source and ROMs](#regression-inputs),
+the local sample and the sibling playback executable. The [gameplay
+setup](suites/gameplay/README.md#install-the-private-corpus) is separate.
+
 ```sh
 mise trust
 mise install
@@ -61,16 +71,28 @@ mise run stats     # untimed hardware work counts; needs local 15-game sample
 mise run verify    # regression gates; needs sibling source, frontend and local sample
 mise run compare   # separate strict differential on acid2 and a battery ROM
 mise run suite:fast # two reviewed gameplay movies; requires private corpus
-mise run suite:full # all gameplay movies; separate strict parity diagnostic
+mise run suite:full # all six DMG routes by default
+GB_SUITE=cgb-v1 mise run suite:full        # five Color routes; known differences
+GB_SUITE=cgb-v1 mise run suite:transitions # reset, restore and battery probes
 ```
 
 The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
 same Rust implementation. Neither depends on C++ or a frontend device.
 See [How the Game Boy advances time](TIMING.md) for the scheduler, clock
 domains, synchronization rules and differential tests.
-The six recorded DMG routes and the shorter neutral comparisons now match.
-That is not a claim of general upstream equivalence. Run `verify`, `compare`
-and `suite:full` separately; none implies that the others pass.
+At `780b833` with sibling checkout `171b8ff` on macOS ARM64:
+
+| Diagnostic | Result | Scope |
+| --- | --- | --- |
+| `compare` | 3/3 match | 300 neutral steps each, plus self-replays |
+| `suite:full` (DMG) | 6/6 match | 18,848 steps, all four channels |
+| `suite:full` (CGB) | 0/5 match | First differences at steps 2–899; none blocked |
+| `suite:transitions` (CGB) | 1/5 passes all probes | 5 cold transfers pass; Tetris DX diverges after restore; 3 reset prefixes differ |
+
+The [five regression gates](#regression-gates) pass independently of those
+diagnostics. The [Color benchmark](TIMING.md#color-results) measures throughput,
+not equivalent output. Keep the [first differences](suites/gameplay/README.md#cgb-baseline)
+visible even when a performance change preserves every native digest.
 
 ### Regression gates
 
@@ -193,7 +215,7 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
 For [frame comparison](../retroflux/docs/diff.md) use the macOS ARM64
 **libretro** oracle at the revision below, SHA-256
 `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
-The frame measurements use the handoff from `8cbc8a3` plus the event-based
+The original neutral frame measurements used the handoff from `8cbc8a3` plus the event-based
 scheduler described above, and a CLI built from Retroflux `eb5095b`.
 Set `RETROFLUX_CLI` to select an isolated playback executable for `compare` and
 `verify` (default `../retroflux/target/debug/retroflux`), and `RETROFLUX_LAB`
@@ -456,12 +478,12 @@ inputs as in `../retroflux/apps/retroflux/tests/pulse.rs`. The frontend's
 `mise run compatibility` probes existing external binaries, not this crate.
 The MBC3 probe and the pulse parity pattern are now covered by
 `tests/headless.rs` and `libretro/tests/parity.rs`; `mise run verify` runs
-them with the sample. To watch a game through the exporter by hand:
+them with the sample. To run the exporter headlessly on macOS with `ROM` set to a local cartridge path:
 
 ```sh
-cargo build --release
+cargo build --locked --release -p retroflux-gb-libretro
 ../retroflux/target/debug/retroflux run --headless --frames 600 --no-save-ram \
-  --core target/release/libretroflux_gb_libretro.dylib <rom>
+  --core target/release/libretroflux_gb_libretro.dylib "$ROM"
 ```
 
 This checks transport, not the DAA instruction. Keep the native core independent

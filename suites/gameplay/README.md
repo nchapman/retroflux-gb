@@ -1,6 +1,12 @@
 # Game Boy gameplay parity
 
-Run from the `retroflux-gb` root on macOS ARM64. With the local corpus installed:
+At `780b833` (sibling checkout `171b8ff`), **DMG matched 6/6; CGB differed
+on 5/5**. Neither suite was blocked. Both used the same macOS ARM64 export
+(BLAKE3 `2bd13b890c6b4acfad6cd18a423bb67dbc3d5f5e316942330780d3cedecb563a`).
+See the [retrospective](../../retro.md) for how we chose routes and diagnosed failures.
+
+[Install the private corpus](#install-the-private-corpus), then run from the
+`retroflux-gb` root with `GB_SUITE` unset for DMG:
 
 ```sh
 mise run suite:fast                    # Tetris and Super Mario Land
@@ -10,7 +16,7 @@ mise run suite:full -- --json > target/gameplay.json
 ```
 
 Each replay task builds the release export under `target/aarch64-apple-darwin/`
-(regardless of `CARGO_TARGET_DIR`) and invokes the sibling Retroflux CLI.
+(regardless of `CARGO_TARGET_DIR`) and invokes the sibling `retroflux-lab` CLI.
 No player, network, firmware, user saves or checkpoints are needed to replay.
 Exit **0** means the selected cases matched, **1** means a difference, **2**
 means blocked or invalid. Only `full` measures the whole suite. These are
@@ -50,17 +56,28 @@ using the same options and movies follow. AV metadata matched throughout.
 | `mario-golf` | 4,096 | 40 | 3 | 3 | Character creation and Director’s Office, no tee shot |
 | `pokemon-pinball` | 3,072 | 416 | 404 | 194 | Ball saved and end-of-ball bonus |
 
+The combined rerun at `780b833` stopped at the same earliest step in
+each row. These are reference → port values, not new full per-channel runs:
+
+- **Zelda DX, 2:** 567 → 566 stereo pairs. Start with the step boundary.
+- **Mario Golf, 3:** left sample 575, −109 → −108; WRAM offset `$04C0`, `00` → `80`.
+- **Mario Deluxe, 9:** left sample 274, 3 → 2.
+- **Pokémon Pinball, 194:** WRAM offset `$1FEF`, `42` → `3A`.
+- **Tetris DX, 899:** left sample 116, 1 → 0.
+
 [Transition probes](../../../retroflux/docs/suites.md#check-lifecycle-transitions)
-run separately. All five changed battery RAM and passed cold transfer. Four
+run separately. The rerun at `780b833` reproduced the original outcomes.
+All five changed battery RAM and passed cold transfer. Four
 passed same-core state replay; Tetris DX video differed at step 1,794 after
 restoring at 1,792. Tetris DX and Pinball passed reset. The other three
 differed in audio **before** reset, so their post-reset behavior is untested.
 These are not disk persistence or cross-core state compatibility checks.
 
-Three paired release `suite bench` trials averaged 160.95 µs/frame for the
+The original three paired release `suite bench` trials averaged 160.95 µs/frame for the
 port vs 67.76 for Gambatte on macOS ARM64. This measures different output,
 not equivalent work. Candidate BLAKE3:
 `a95a6c98bb9d576ed068688f6c9ed33352f7cc3cc058f63a70f9de6b435aad52`.
+See [Color results](../../TIMING.md#color-results) for timings after optimization.
 
 ## DMG first measurement
 

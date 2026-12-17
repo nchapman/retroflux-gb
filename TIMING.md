@@ -3,7 +3,10 @@
 A component can defer work until another component could observe its result.
 The observable result includes **when** it happened. A fast path must leave the
 same state as detailed execution, even in the middle of a line or a transfer.
-There is no accuracy switch and tracing uses the same execution path.
+There is no accuracy switch. Playback runs [CPU instructions](src/cpu/mod.rs)
+in a loop; [movie tracing](src/machine.rs) advances one unit at a time so it
+can record each event. Both must agree on guest time and presentation.
+See the [retrospective](retro.md) for how to apply this rule to another port.
 
 ## One timeline, two kinds of deadline
 
@@ -84,21 +87,28 @@ timing question. It doesn't grant access to locked memory.
 
 ## Where ordering matters
 
-1. [`GameBoy`](src/machine.rs) executes an instruction or waits in HALT. HALT
+1. [`GameBoy::advance_frame`](src/machine.rs) delegates to `Cpu::run_until`
+   until HALT, the blit deadline or the step limit. HALT
    advances to the earlier of the next interaction and the caller's limit,
    sampling requests after at least one M-cycle. A DMA or STOP stall, unlike
    HALT, runs to completion even when an interrupt becomes pending.
 2. Each CPU access charges an M-cycle. Plain ROM fetches, work/high RAM and
-   internal cycles can run ahead inside the window. VRAM, OAM, I/O and external
-   RAM accesses, mapper writes and reaching the deadline force synchronization.
-   The LCD, timer, serial and cartridge clocks catch up before OAM DMA copies
-   a byte and HBlank DMA consumes the LCD request. Pending OAM DMA and active
-   HBlank DMA restrict the window to one M-cycle to preserve contention and
-   stalls. I/O writes invalidate predictions before the next cycle.
+   internal cycles can run ahead inside the window. VRAM and OAM accesses
+   synchronize; mapper writes and external RAM need a barrier for clocked
+   cartridges. Joypad, audio and selected passive register accesses can avoid
+   a global catch-up. STAT and LY polls can do so only if the read stays
+   constant over **all** dots since the last synchronization.
+   At the deadline the LCD, timer, serial and cartridge clocks catch up before
+   OAM DMA copies a byte and HBlank DMA consumes the LCD request. Pending OAM
+   DMA limits the window to one M-cycle. Active HDMA instead switches the LCD
+   prediction from `dots_to_interrupt` to `dots_to_event`: even a masked
+   HBlank can start a transfer. Don't merge those deadlines.
 3. The [APU](src/apu.rs) also applies a register access
    **before** charging that M-cycle to audio. It catches up on register access
    and sample drain. Between channel, sequencer, sweep and output edges it
    skips repeated equal inputs to the sinc filter, not output samples.
+   The [SDK adapter](src/sdk.rs) submits the queue's two borrowed slices in
+   order, then clears it even on a write error so the next step can't resend it.
 4. Interrupt arbitration, including EI deferral and CGB wake time, precedes
    presentation. The [blit clock](src/bus/blit.rs) is not the VBlank flag.
    A deadline inside an instruction doesn't split it into two host steps.
@@ -121,21 +131,38 @@ after load. Test that dropping it at a settled boundary changes neither the
 next observation nor the next snapshot. Host palette choices, diagnostics
 and the separate persistent save regions aren't scheduler state.
 
+| Derived data | Source of truth and recovery |
+| --- | --- |
+| RGB565 lookup | Palette RAM words. Refresh on byte writes and rebuild on load. |
+| OAM line masks | Sprite Y bytes and height. CPU and DMA Y writes dirty the masks; a height change or restore also forces a rebuild before reuse. |
+| CGB object pixels | Already fetched FIFO entries and their OAM indices. Reset the count on a new line or restore; reconstruct missing entries from the FIFO, **not** current VRAM. |
+| Sinc buffer position | Only the next 32 contributions per side matter. The [double-length buffer](src/apu/sinc.rs) keeps them contiguous and compacts once per 32 outputs; save the live window, not the head. |
+
 ## Proving a fast path
 
-The [LCD](src/ppu/timing.rs) can skip quiet dots, scan pairs of dots or draw
-an eight-dot tile. A full fetch needs room before the next observation and
-no intervening sprite, clipping, window or mode transition. With an empty
-queue only the last dot emits a pixel. With seven queued pixels, pushing
-eight before the pops fits the FIFO and preserves its head and backing
-slots. Map and store all eight together, including the DMG palette indices
-used by snapshots. Resume after an object only once its last pixel has
-passed and the next object is outside fetch range. Otherwise advance one
-dot at a time. Never substitute a scanline rendered from final registers.
+The [LCD scheduler](src/ppu/timing.rs) chooses the largest safe span:
+
+- **Whole line:** start at dot zero with a full line left in the budget.
+  The visible-line shortcut excludes LCD startup, the last visible line and
+  enabled HBlank STAT. It still accounts for the window, coincidence and
+  next line. Never redraw an observed prefix from end-of-line registers.
+- **Drawing only:** a sprite-free CGB background can render directly if the
+  window cannot start and the budget reaches the HBlank request. Unlike a
+  whole line, this leaves the pipeline observable. Rebuild both FIFO halves
+  and the partial fetch determined by fine scroll.
+- **Tile run:** an empty FIFO emits only on the last fetch dot. In steady
+  state seven pixels are queued; the last two tiles determine the saved
+  backing slots. Stop before a new sprite fetch or window transition. DMG
+  waits until fetched objects have passed; CGB can mix cached pixels, with
+  lower OAM index winning even when fetched later.
+- **Partial fetch or dot:** finish only the reads still due. Preserve the
+  order of pops before and after a push. Fall back to dots when a boundary
+  intervenes. Mode 0 alone doesn't mean a late sprite fetch has drained.
 
 The [cartridge](src/cartridge/mod.rs) resolves both ROM windows on mapper
-writes, reset and restore. The CPU still charges the fetch cycle and checks
-DMA contention **after** advancing.
+writes, reset and restore. The ROM fast path still charges the fetch cycle. When DMA
+is already blocking, `Bus::fetch` delegates to `Bus::read`, which checks
+contention after advancing the cycle.
 
 The [APU](src/apu.rs) can span multiple duty advances, wave fetches or
 noise shifts when they cannot change either terminal's mix. A stopped
@@ -143,8 +170,10 @@ pulse can still advance its duty position, and a powered DAC still
 contributes its constant level. Count reloads from the current countdown
 (not necessarily the current period), retain the final duty latch and
 wave byte, and timestamp the last fetch for DMG wave RAM access. Still
-clock the noise shifter and stop at writes, sequencer and sweep edges,
-and output samples.
+clock the noise shifter when enabled. Audible noise edges strictly inside a
+sample span update the incremental stereo mix without advancing every other
+channel. Leave an edge at the endpoint to normal event ordering. When the
+shifter is unclocked, fold the free-running divider once at the end instead.
 
 When changing a deadline or adding a peripheral:
 
@@ -166,8 +195,8 @@ When changing a deadline or adding a peripheral:
   benchmark times SDK frame execution and A/V recording, not loading or
   hashing. Its digest covers final state, last picture and recorded audio;
   it does not replace a frame-by-frame differential or measure host pacing.
-- With the [private v1 corpus](suites/gameplay/README.md) and `jq`, run
-  `mise run bench:gameplay`. The benchmark checks the pinned plan and lock,
+- With the [private corpora](suites/gameplay/README.md) and `jq`, run
+  `mise run bench:gameplay` or `GB_SUITE=cgb-v1 mise run bench:gameplay`. The benchmark checks the pinned plan and lock,
   movie checksums and cartridge identities. It queues player one's inputs
   before timing each replay from power-on. The overall time is the sum of
   five-run medians per route, divided by the total frame count for µs/frame.
@@ -186,7 +215,7 @@ throughput measurements, not thresholds or handheld pacing results.
 
 ### Measuring the v1 exports with Retroflux
 
-Use a release Retroflux CLI with `suite bench`. After `mise run suite:full`
+Use a release Retroflux Lab CLI with `suite bench`. After `mise run suite:full`
 builds and verifies the export, time those same libraries separately:
 
 ```sh
@@ -243,6 +272,32 @@ pooled mean fell to **55.78 µs/frame** (median 53.79) versus **63.28
 six routes) with exact parity on all 18,848 frames. Unlike the earlier
 local host, these means include every measured frame of every trial;
 pre-roll is untimed.
+
+### Color results
+
+For Color, run `GB_SUITE=cgb-v1 mise run suite:full` and use
+`.retroflux/gameplay/cgb-v1/lock.json` in the Lab command above. Check the
+candidate hash in both reports. A comparison failure is still a failure;
+`suite bench` times the complete inputs even when the cores diverge.
+
+At `780b833`, three paired release trials on macOS ARM64 used the
+[same export as the strict rerun](suites/gameplay/README.md). Times below
+are pooled µs/frame over 56,832 steps per core, not averages of route means.
+
+| Route | Port | Gambatte |
+| --- | ---: | ---: |
+| Mario Deluxe | 41.63 | 60.72 |
+| Tetris DX | 35.14 | 56.77 |
+| Zelda DX | 45.94 | 60.93 |
+| Mario Golf | 116.45 | 72.76 |
+| Pokémon Pinball | 83.64 | 85.06 |
+| **Frame-weighted mean** | **64.56** | **66.58** |
+
+The port took less time on average but more at p95 (132.71 vs 101.62 µs).
+Mario Golf is the largest remaining cost. The [five Color differences](suites/gameplay/README.md#cgb-baseline)
+mean this is not a comparison of identical output. Separately, native SDK
+five-replay medians weighted by route length gave 61.72 µs/frame for Color
+and 41.95 for DMG. Don't compare those numbers directly with libretro trials.
 
 ## Counting work separately from wall time
 
