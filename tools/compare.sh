@@ -4,10 +4,11 @@
 set -eu
 cd "$(dirname "$0")/.."
 rf=${RETROFLUX_CLI:-../retroflux/target/debug/retroflux}
+lab=${RETROFLUX_LAB:-../retroflux/target/debug/retroflux-lab}
 ref=../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
 port=target/release/libretroflux_gb_libretro.dylib
 pin=89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7
-if ! test -x "$rf" || ! printf '%s  %s\n' "$pin" "$ref" | shasum -a 256 -c -; then
+if ! test -x "$rf" || ! test -x "$lab" || ! printf '%s  %s\n' "$pin" "$ref" | shasum -a 256 -c -; then
     echo 'Build Retroflux and run mise run gambatte:fetch in ../retroflux first' >&2
     exit 2
 fi
@@ -16,7 +17,7 @@ dir=$(mktemp -d target/comparison.XXXXXXXX) || exit 2
 echo "Local movies: $dir"
 git describe --always --dirty
 echo "Sibling source: $(git -C ../retroflux describe --always --dirty)"
-shasum -a 256 "$rf" "$port"
+shasum -a 256 "$rf" "$lab" "$port"
 
 # The adapter uses Auto with no firmware. These three presentation choices
 # do not affect CPU execution. The port uses them by default.
@@ -24,7 +25,7 @@ color=gambatte_gb_colorization=internal
 palette='gambatte_gb_internal_palette=GB - DMG'
 raw=gambatte_gbc_color_correction=disabled
 upstream() {
-    "$rf" diff --reference "$ref" --reference-option "$color" \
+    "$lab" diff --reference "$ref" --reference-option "$color" \
         --reference-option "$palette" --reference-option "$raw" \
         --replay-input "$movie" "$rom" "$@"
 }
@@ -39,7 +40,7 @@ for rom in target/acid2/dmg-acid2.gb target/acid2/cgb-acid2.gbc target/blargg/dm
     shasum -a 256 "$rom" "$movie"
     upstream --candidate "$ref" --compare "$channels" --candidate-option "$color" \
         --candidate-option "$palette" --candidate-option "$raw" || exit 2
-    "$rf" diff --reference "$port" --candidate "$port" --compare "$channels" --replay-input "$movie" "$rom" || exit 2
+    "$lab" diff --reference "$port" --candidate "$port" --compare "$channels" --replay-input "$movie" "$rom" || exit 2
     # Always run the strict comparison. Split channels only to find what
     # the first difference masked; a partial match does not clear a failure.
     if upstream --candidate "$port" --compare "$channels"; then continue; else code=$?; fi

@@ -1187,6 +1187,9 @@ dependencies = [
 [[package]]
 name = "retroflux-core"
 version = "0.1.0"
+dependencies = [
+ "bytemuck",
+]
 
 [[package]]
 name = "retroflux-gb"
@@ -1252,6 +1255,15 @@ name = "retroflux-libretro-sys"
 version = "0.1.0"
 
 [[package]]
+name = "retroflux-movie"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "retroflux-core",
+ "tempfile",
+]
+
+[[package]]
 name = "retroflux-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1286,6 +1298,7 @@ name = "retroflux-trace"
 version = "0.1.0"
 dependencies = [
  "blake3",
+ "retroflux-movie",
 ]
 
 [[package]]

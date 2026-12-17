@@ -6,7 +6,7 @@ use crate::{
 };
 use retroflux_sdk::{
     AvInfo, Button, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
-    InputDescriptor, Joypad, Pixels, Step, StereoSample,
+    InputDescriptor, Joypad, Pixels, Step,
 };
 
 /// Choose a manual or title-specific palette for DMG games.
@@ -168,7 +168,7 @@ impl Emulator for GameBoy {
         // Redraw even for a duplicate: the host's last image may belong
         // to a different timeline after restoring a snapshot.
         frame.present(Pixels::Rgb565(self.frame()));
-        self.write_audio(frame)?;
+        frame.write_audio_pairs(&self.frame_audio())?;
         self.push_persistence(frame);
         Ok(Step::Continue)
     }
@@ -253,18 +253,4 @@ impl From<Joypad> for Buttons {
 
 fn button(pad: Joypad, button: Button, bit: u8) -> u8 {
     if pad.pressed(button) { bit } else { 0 }
-}
-
-impl GameBoy {
-    fn write_audio(&mut self, frame: &mut FrameContext<'_>) -> Result<(), CoreError> {
-        let samples = self.frame_audio();
-        let stereo: Vec<StereoSample> = samples
-            .iter()
-            .map(|[left, right]| StereoSample {
-                left: *left,
-                right: *right,
-            })
-            .collect();
-        frame.write_audio(&stereo)
-    }
 }

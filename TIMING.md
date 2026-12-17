@@ -191,7 +191,7 @@ builds and verifies the export, time those same libraries separately:
 
 ```sh
 bench() {
-    ../retroflux/target/release/retroflux suite bench .retroflux/gameplay/v1/lock.json \
+    ../retroflux/target/release/retroflux-lab suite bench .retroflux/gameplay/v1/lock.json \
         --reference ../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib \
         --candidate target/aarch64-apple-darwin/release/libretroflux_gb_libretro.dylib "$@"
 }
@@ -204,7 +204,7 @@ well as checking the slowest 60-frame windows. Profile **one** core at a
 time, widening the interval for enough samples. For example:
 
 ```sh
-../retroflux/target/release/retroflux suite bench .retroflux/gameplay/v1/lock.json \
+../retroflux/target/release/retroflux-lab suite bench .retroflux/gameplay/v1/lock.json \
     --candidate target/aarch64-apple-darwin/release/libretroflux_gb_libretro.dylib \
     --case pokemon-red --wait-for-profiler
 ```

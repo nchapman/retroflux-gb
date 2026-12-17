@@ -23,12 +23,12 @@ dir=.retroflux/gameplay/$name
 echo "Gameplay suite: $name" >&2
 plan=$dir/plan.json
 lock=$dir/lock.json
-rf=${RETROFLUX_CLI:-../retroflux/target/debug/retroflux}
+lab=${RETROFLUX_LAB:-../retroflux/target/debug/retroflux-lab}
 ref=../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
 triple=aarch64-apple-darwin
 port=target/$triple/release/libretroflux_gb_libretro.dylib
 pin=89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7
-[ -x "$rf" ] || fail 'Build the sibling Retroflux CLI first (mise run build)'
+[ -x "$lab" ] || fail 'Build the sibling Retroflux Lab CLI first (mise run build)'
 printf '%s  %s\n' "$pin" "$ref" | shasum -a 256 -c - >&2 || fail 'Run mise run gambatte:fetch in ../retroflux'
 
 # Keep new runs separate from the reviewed movies and their labels. A local
@@ -60,7 +60,7 @@ case $action in
             set -- "$@" --endpoint "${DECISION_URL:?Set the trusted decision endpoint}"
         fi
         prepare "$presets"
-        exec "$rf" suite generate "$plan" --reference "$ref" --player "$player" "$@"
+        exec "$lab" suite generate "$plan" --reference "$ref" --player "$player" "$@"
         ;;
     inspect)
         [ "$#" = 0 ] || fail 'inspect takes no arguments'
@@ -68,7 +68,7 @@ case $action in
         prepare "$reviewed.json"
         tmp=$(mktemp "$dir/inspection.XXXXXXXX") || exit 2
         trap 'rm -f "$tmp"' EXIT
-        if ! "$rf" suite inspect "$plan" --reference "$ref" --json > "$tmp"; then
+        if ! "$lab" suite inspect "$plan" --reference "$ref" --json > "$tmp"; then
             cat "$tmp" >&2
             exit 2
         fi
@@ -80,7 +80,7 @@ case $action in
         [ "$#" = 0 ] || fail 'freeze takes no arguments'
         [ -f "$dir/review.json" ] || fail 'Inspect and review the recordings first'
         if [ -n "$reviewed" ]; then prepare "$reviewed.json"; fi
-        "$rf" suite freeze "$plan" --reference "$ref" --review "$dir/review.json" --output "$lock" || exit 2
+        "$lab" suite freeze "$plan" --reference "$ref" --review "$dir/review.json" --output "$lock" || exit 2
         if [ -n "$reviewed" ]; then shasum -a 256 -c "$reviewed.sha256" >&2 || exit 2; fi
         ;;
     fast|full|case|transitions)
@@ -109,7 +109,7 @@ case $action in
         if [ "$action" = case ]; then set -- "--case=$id" "$@"; fi
         # Cargo configuration must not redirect the build away from $port.
         cargo build --locked --release --target-dir target --target "$triple" -p retroflux-gb-libretro || exit 2
-        exec "$rf" suite "$command" "$lock" --reference "$ref" --candidate "$port" "$@"
+        exec "$lab" suite "$command" "$lock" --reference "$ref" --candidate "$port" "$@"
         ;;
     *) fail "Unknown suite action: $action" ;;
 esac

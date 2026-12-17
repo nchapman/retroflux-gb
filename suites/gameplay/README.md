@@ -121,8 +121,8 @@ reviewed suite.
 
 1. Build the CLI and provision the [pinned Gambatte library](../../PLAN.md#pin-the-experiment):
    `(cd ../retroflux && mise run build && mise run gambatte:fetch)`. Use a
-   trusted CLI with `suite` support (default `../retroflux/target/debug/retroflux`,
-   override `RETROFLUX_CLI`). Workers use Auto, no firmware, the internal
+   trusted Lab CLI with `suite` support (default `../retroflux/target/debug/retroflux-lab`,
+   override `RETROFLUX_LAB`). Workers use Auto, no firmware, the internal
    GB - DMG palette, disabled CGB correction and sinc audio. Port defaults.
 2. Obtain the six reviewed `.rfm` files from the local corpus owner. Put
    them in `.retroflux/gameplay/v1/movies/` using the IDs in [v1.json](v1.json),

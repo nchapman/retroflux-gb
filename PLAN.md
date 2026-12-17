@@ -195,8 +195,9 @@ For [frame comparison](../retroflux/docs/diff.md) use the macOS ARM64
 `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
 The frame measurements use the handoff from `8cbc8a3` plus the event-based
 scheduler described above, and a CLI built from Retroflux `eb5095b`.
-Set `RETROFLUX_CLI` to select an isolated executable for `compare` and
-`verify`; both default to `../retroflux/target/debug/retroflux`.
+Set `RETROFLUX_CLI` to select an isolated playback executable for `compare` and
+`verify` (default `../retroflux/target/debug/retroflux`), and `RETROFLUX_LAB`
+for Lab `diff` and `suite` commands (default `../retroflux/target/debug/retroflux-lab`).
 Model Auto, no firmware,
 `gambatte_gb_colorization=internal`, `gambatte_gb_internal_palette=GB - DMG`,
 `gambatte_gbc_color_correction=disabled`, other options at pinned defaults
@@ -301,13 +302,13 @@ is a different, text-only diagnostic.
 
 ```sh
 cargo build --locked --release --features trace --example rft
-rf=../retroflux/target/debug/retroflux
+lab=../retroflux/target/debug/retroflux-lab
 dir=target/comparison.XXXXXXXX  # replace with this run's directory
 rom=target/acid2/dmg-acid2.gb
 set -- --model dmg --instructions 50000 --replay-input "$dir/dmg-acid2.gb.rfm" "$rom"
-"$rf" trace --adapter ../retroflux/target/gambatte-trace --output "$dir/ref.rft" "$@"
+"$lab" trace --adapter ../retroflux/target/gambatte-trace --output "$dir/ref.rft" "$@"
 target/release/examples/rft --output "$dir/port.rft" "$@"
-"$rf" diff-trace --reference "$dir/ref.rft" --candidate "$dir/port.rft" --history 3
+"$lab" diff-trace --reference "$dir/ref.rft" --candidate "$dir/port.rft" --history 3
 ```
 
 Repeat with `--bus-events` instead of `--instructions`. For CGB change the model,
