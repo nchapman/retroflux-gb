@@ -214,6 +214,50 @@ impl Noise {
             }
         }
     }
+
+    #[inline(always)]
+    fn digital_level(&self) -> i16 {
+        i16::from(if self.lfsr & 1 == 0 { self.volume } else { 0 })
+    }
+}
+
+impl Pulse {
+    #[inline(always)]
+    fn digital_level(&self) -> i16 {
+        i16::from(if self.enabled && self.high {
+            self.volume
+        } else {
+            0
+        })
+    }
+}
+
+/// Apply one channel's digital-level change to the incremental stereo mix.
+/// Each DAC maps digital `[0..=15]` linearly to `[-15..=15]` (step 2), so
+/// a digital delta `d` shifts each routed side by `2 * d * side_volume`.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn apply_channel_delta(
+    cur: &mut i16,
+    next: i16,
+    routes: u8,
+    left_mask: u8,
+    right_mask: u8,
+    l_vol: i16,
+    r_vol: i16,
+    left: &mut i16,
+    right: &mut i16,
+) {
+    if next != *cur {
+        let delta = (next - *cur) * 2;
+        *cur = next;
+        if routes & left_mask != 0 {
+            *left += delta * l_vol;
+        }
+        if routes & right_mask != 0 {
+            *right += delta * r_vol;
+        }
+    }
 }
 
 /// The four channels, their registers and the sample stream.
@@ -1108,23 +1152,16 @@ impl Apu {
         };
 
         let mut wave_cur = wave_dig(&self.wave);
-        let mut sq1_cur = i16::from(if self.square1.enabled && self.square1.high {
-            self.square1.volume
-        } else {
-            0
-        });
-        let mut sq2_cur = i16::from(if self.square2.enabled && self.square2.high {
-            self.square2.volume
-        } else {
-            0
-        });
-        let mut noise_cur = i16::from(if self.noise.lfsr & 1 == 0 {
-            self.noise.volume
-        } else {
-            0
-        });
+        let mut sq1_cur = self.square1.digital_level();
+        let mut sq2_cur = self.square2.digital_level();
+        let mut noise_cur = self.noise.digital_level();
 
+        // Maintain the stereo mix incrementally across channel timer edges so
+        // `self.mix()` only recomputes on frame-sequencer state changes.
         let (mut left, mut right) = self.mix();
+        // While `noise.clocked` is false, the noise divider still free-runs
+        // modulo `noise_period` without shifting the LFSR; accumulate those
+        // ticks and fold them once after the loop.
         let mut unclocked_noise_ticks = 0u64;
 
         while ticks != 0 {
@@ -1156,57 +1193,19 @@ impl Apu {
                 self.samples.push_back(sample_out);
             }
 
-            // When only the noise channel fires before `span` ends (all within
-            // the current 64-tick sample), step noise in a tight inner loop so
-            // the other channels and sequencer update only once at `span`.
             let noise_elapsed = if noise_audible && noise_dac && self.noise.timer < u64::from(span)
             {
-                let mut noise_now = self.now;
-                let end_now = self.now + u64::from(span);
-                let mut nt = self.noise.timer;
-                let n_vol = i16::from(self.noise.volume);
-                let n_l = if routes & 0x80 != 0 {
-                    n_vol * 2 * l_vol
-                } else {
-                    0
-                };
-                let n_r = if routes & 0x08 != 0 {
-                    n_vol * 2 * r_vol
-                } else {
-                    0
-                };
-                while noise_now + nt < end_now {
-                    noise_now += nt;
-                    nt = noise_period;
-                    let old_low = self.noise.lfsr & 1;
-                    self.noise.shift(nr43);
-                    let new_low = self.noise.lfsr & 1;
-                    if new_low != old_low {
-                        if new_low == 0 {
-                            left += n_l;
-                            right += n_r;
-                            noise_cur = n_vol;
-                        } else {
-                            left -= n_l;
-                            right -= n_r;
-                            noise_cur = 0;
-                        }
-                        #[cfg(feature = "stats")]
-                        if let Some(work) = &mut self.work {
-                            work.mix_changes += u64::from(self.sinc.last_input() != [left, right]);
-                        }
-                        self.sinc.push_mid_sample(
-                            (noise_now & (sinc::PHASES - 1)) as usize,
-                            [left, right],
-                        );
-                    }
-                    #[cfg(feature = "stats")]
-                    if let Some(work) = &mut self.work {
-                        work.spans += 1;
-                    }
-                }
-                self.noise.timer = nt;
-                end_now - noise_now
+                self.step_noise_mid_sample(
+                    span,
+                    nr43,
+                    noise_period,
+                    routes,
+                    l_vol,
+                    r_vol,
+                    &mut left,
+                    &mut right,
+                    &mut noise_cur,
+                )
             } else {
                 u64::from(span)
             };
@@ -1225,17 +1224,17 @@ impl Apu {
                         self.registers[WAVE_RAM.start + usize::from(self.wave.position >> 1)];
                     self.wave.last_read = self.now - u64::from(wave_period - self.wave.timer);
                     if wave_dac {
-                        let next = wave_dig(&self.wave);
-                        if next != wave_cur {
-                            let d = (next - wave_cur) * 2;
-                            wave_cur = next;
-                            if routes & 0x40 != 0 {
-                                left += d * l_vol;
-                            }
-                            if routes & 0x04 != 0 {
-                                right += d * r_vol;
-                            }
-                        }
+                        apply_channel_delta(
+                            &mut wave_cur,
+                            wave_dig(&self.wave),
+                            routes,
+                            0x40,
+                            0x04,
+                            l_vol,
+                            r_vol,
+                            &mut left,
+                            &mut right,
+                        );
                     }
                 }
             }
@@ -1262,21 +1261,17 @@ impl Apu {
                         [usize::from(self.square1.duty_position)]
                         != 0;
                     if sq1_dac && !sequencer_changed {
-                        let next = i16::from(if self.square1.enabled && self.square1.high {
-                            self.square1.volume
-                        } else {
-                            0
-                        });
-                        if next != sq1_cur {
-                            let d = (next - sq1_cur) * 2;
-                            sq1_cur = next;
-                            if routes & 0x10 != 0 {
-                                left += d * l_vol;
-                            }
-                            if routes & 0x01 != 0 {
-                                right += d * r_vol;
-                            }
-                        }
+                        apply_channel_delta(
+                            &mut sq1_cur,
+                            self.square1.digital_level(),
+                            routes,
+                            0x10,
+                            0x01,
+                            l_vol,
+                            r_vol,
+                            &mut left,
+                            &mut right,
+                        );
                     }
                 }
             }
@@ -1291,21 +1286,17 @@ impl Apu {
                         [usize::from(self.square2.duty_position)]
                         != 0;
                     if sq2_dac && !sequencer_changed {
-                        let next = i16::from(if self.square2.enabled && self.square2.high {
-                            self.square2.volume
-                        } else {
-                            0
-                        });
-                        if next != sq2_cur {
-                            let d = (next - sq2_cur) * 2;
-                            sq2_cur = next;
-                            if routes & 0x20 != 0 {
-                                left += d * l_vol;
-                            }
-                            if routes & 0x02 != 0 {
-                                right += d * r_vol;
-                            }
-                        }
+                        apply_channel_delta(
+                            &mut sq2_cur,
+                            self.square2.digital_level(),
+                            routes,
+                            0x20,
+                            0x02,
+                            l_vol,
+                            r_vol,
+                            &mut left,
+                            &mut right,
+                        );
                     }
                 }
             }
@@ -1320,21 +1311,17 @@ impl Apu {
                     }
                     self.noise.timer -= noise_elapsed;
                     if noise_dac && !sequencer_changed {
-                        let next = i16::from(if self.noise.lfsr & 1 == 0 {
-                            self.noise.volume
-                        } else {
-                            0
-                        });
-                        if next != noise_cur {
-                            let d = (next - noise_cur) * 2;
-                            noise_cur = next;
-                            if routes & 0x80 != 0 {
-                                left += d * l_vol;
-                            }
-                            if routes & 0x08 != 0 {
-                                right += d * r_vol;
-                            }
-                        }
+                        apply_channel_delta(
+                            &mut noise_cur,
+                            self.noise.digital_level(),
+                            routes,
+                            0x80,
+                            0x08,
+                            l_vol,
+                            r_vol,
+                            &mut left,
+                            &mut right,
+                        );
                     }
                 }
             } else {
@@ -1362,21 +1349,9 @@ impl Apu {
                 noise_audible = self.noise.clocked && self.noise.volume != 0 && noise_routed;
                 if ticks != 0 {
                     wave_cur = wave_dig(&self.wave);
-                    sq1_cur = i16::from(if self.square1.enabled && self.square1.high {
-                        self.square1.volume
-                    } else {
-                        0
-                    });
-                    sq2_cur = i16::from(if self.square2.enabled && self.square2.high {
-                        self.square2.volume
-                    } else {
-                        0
-                    });
-                    noise_cur = i16::from(if self.noise.lfsr & 1 == 0 {
-                        self.noise.volume
-                    } else {
-                        0
-                    });
+                    sq1_cur = self.square1.digital_level();
+                    sq2_cur = self.square2.digital_level();
+                    noise_cur = self.noise.digital_level();
                     (left, right) = self.mix();
                 }
             }
@@ -1394,6 +1369,72 @@ impl Apu {
                 self.noise.timer = noise_period - rem;
             }
         }
+    }
+
+    /// Step high-frequency noise edges strictly inside `[self.now, self.now + span)`.
+    ///
+    /// Because `span <= sample`, every edge here has `phase != 0` (no output sample
+    /// can be emitted) and no other channel or sequencer event occurs until `end_now`,
+    /// so we can push deltas directly via `Sinc::push_mid_sample` and return the
+    /// remaining ticks to `end_now` for the final noise timer update.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn step_noise_mid_sample(
+        &mut self,
+        span: u32,
+        nr43: u8,
+        noise_period: u64,
+        routes: u8,
+        l_vol: i16,
+        r_vol: i16,
+        left: &mut i16,
+        right: &mut i16,
+        noise_cur: &mut i16,
+    ) -> u64 {
+        let mut noise_now = self.now;
+        let end_now = self.now + u64::from(span);
+        let mut nt = self.noise.timer;
+        let n_vol = i16::from(self.noise.volume);
+        let n_l = if routes & 0x80 != 0 {
+            n_vol * 2 * l_vol
+        } else {
+            0
+        };
+        let n_r = if routes & 0x08 != 0 {
+            n_vol * 2 * r_vol
+        } else {
+            0
+        };
+        while noise_now + nt < end_now {
+            noise_now += nt;
+            nt = noise_period;
+            let old_low = self.noise.lfsr & 1;
+            self.noise.shift(nr43);
+            let new_low = self.noise.lfsr & 1;
+            if new_low != old_low {
+                if new_low == 0 {
+                    *left += n_l;
+                    *right += n_r;
+                    *noise_cur = n_vol;
+                } else {
+                    *left -= n_l;
+                    *right -= n_r;
+                    *noise_cur = 0;
+                }
+                #[cfg(feature = "stats")]
+                if let Some(work) = &mut self.work {
+                    work.mix_changes += u64::from(self.sinc.last_input() != [*left, *right]);
+                }
+                self.sinc
+                    .push_mid_sample((noise_now & (sinc::PHASES - 1)) as usize, [*left, *right]);
+            }
+            #[cfg(feature = "stats")]
+            if let Some(work) = &mut self.work {
+                work.spans += 1;
+            }
+        }
+        self.noise.timer = nt;
+        end_now - noise_now
     }
 
     fn sequencer_step(&mut self) {

@@ -381,7 +381,7 @@ impl Fetcher {
         }
     }
 
-    /// Restore latches after a multi-tile DMG batch that bypassed `fetch_tile`.
+    /// Restore latches after a multi-tile batch that bypassed `fetch_tile`.
     #[inline(always)]
     pub fn finish_batch(&mut self, tile: u8, attributes: u8, low: u8, high: u8, next_column: u8) {
         self.step = None;
