@@ -1,6 +1,6 @@
 # Retroflux GB roadmap
 
-**L3 — integrated, working toward L4.** The native Rust core and libretro export are playable. DMG matches the frozen gameplay suite. Color does not. The next milestone is reproducible correctness, not another desktop speed record.
+**L4 — equivalent on the frozen gameplay corpus.** All 11 routes match Gambatte across 37,792 steps. The next milestone is L5: show that the core holds up across more games, longer sessions and the weakest supported handheld.
 
 **v1.0 means a trustworthy replacement for the pinned Gambatte configuration within a reviewed scope.** It does not mean perfect hardware simulation. `v1` and `cgb-v1` are input suite versions, not releases. See [the handoff](PLAN.md) for setup and pins, [gameplay](suites/gameplay/README.md) for first differences, [timing](TIMING.md) for measurement methods and [the retrospective](retro.md) for lessons to carry into other ports.
 
@@ -12,45 +12,52 @@
 | L1 · Booting | Execute synthetic programs and boot representative software. | Done |
 | L2 · Playable | Real games respond to input with video and audio. | Done |
 | L3 · Integrated | Automate oracle probes, persistence and native/export comparisons. | Done; coverage is bounded |
-| L4 · Equivalent | Match both full frozen gameplay suites on all agreed channels. | DMG matches; Color open |
+| L4 · Equivalent | Match both full frozen gameplay suites on all agreed channels. | Done for both frozen suites |
 | L5 · Production-ready | Close lifecycle, compatibility, target-device and release review gates below. | v1.0 finish line |
 
-**Gambatte defines correctness; L5 is done.** Match the pinned emulator's deterministic guest-visible behavior, quirks included. When in doubt, read the pinned implementation and confirm with a trace. Choose our own architecture and optimizations. Host safety, save integrity and the SDK contract remain our responsibility. A faster run or a different hardware interpretation never waives a mismatch. Missing evidence is **blocked**, not passed.
+**Gambatte defines guest-visible correctness.** Match the pinned emulator's deterministic guest-visible behavior, quirks included. When in doubt, read the pinned implementation and confirm with a trace. Choose our own architecture and optimizations. Host safety, save integrity and the SDK contract remain our responsibility. A faster run or a different hardware interpretation never waives a mismatch. Missing evidence is **blocked**, not passed.
 
 ## What we've demonstrated
 
-Baseline: core `780b833`, sibling checkout `171b8ff`, macOS ARM64. These are measured results, not promises about other games or devices.
+The [recorded results](PLAN.md#where-it-stands) are from macOS ARM64. They establish agreement on these inputs, not compatibility with every game or device.
 
-- **One machine:** safe Rust, no C++ runtime dependency, SDK and libretro export, deterministic input replay, instruction and bus traces, and versioned snapshots with separate persistent storage. No title-specific execution shortcuts.
-- **Integration:** `mise run verify` now runs four gates: project checks, three generated 300-step comparisons against Gambatte, the 15-game smoke sample and end-to-end export/persistence checks. The two full gameplay runs remain separate and required for L4.
-- **Gameplay:** DMG 6/6 exact over 18,848 frames. Color 0/5 exact on routes totaling 18,944 inputs. Combined comparisons stop at the first difference; they do not establish agreement on the remainder.
-- **Lifecycle:** Color cold battery transfer 5/5, state replay 4/5, reset 2/5 demonstrated. Three prefixes differed before reset, so their post-reset behavior is unknown.
-- **Throughput:** paired release means (port vs reference, µs/frame) were 55.78 vs 63.28 on an earlier DMG build and 64.56 vs 66.58 on Color at `780b833`. Color p95 was worse (132.71 vs 101.62), and output differed. Neither result measures handheld pacing.
+| Check | Result | What it establishes |
+| --- | --- | --- |
+| DMG gameplay (`v1`) | 6/6 routes | 18,848 steps match on video, stereo samples and counts, AV metadata and physical WRAM |
+| Color gameplay (`cgb-v1`) | 5/5 routes | 18,944 steps match on the same four channels |
+| Reset | 11/11 routes | Both cores match for 60 steps after reset |
+| Full checkpoint replay | 11/11 routes | The port reproduces 60 steps of video, audio and AV metadata with checkpoint storage restored |
+| Cold battery transfer | 6 passed, 5 skipped | All six games with battery RAM transferred changed bytes to a fresh worker |
+| Save ownership | 2 passed, 9 skipped | Tetris DX and Pokémon Red preserved newer saves across state-only restore |
+
+Five routes have no persistent storage and four left it unchanged during the replay window. Those nine skips do not demonstrate rollback protection. [Tetris DX](SPIKE.md#tetris-dx-what-does-restore-include) still produces different video at step 1,794 if the host supplies newer battery data. Reproducing the old output requires the old data; loading machine state must not silently rewind saves.
+
+The frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. After the [Git dependency switch](Cargo.toml) at `f364178`, the standalone build and all four `mise run verify` gates passed: project checks, generated Gambatte comparisons, the 15-game smoke sample and native/export integration. The private gameplay and transition suites run separately.
 
 ## Release checklist, in priority order
 
-### P0 · Establish equivalence and protect saves
+### P0 · Preserve the matching baseline
 
-- [x] [Reproduce Tetris DX's restore divergence](SPIKE.md). State-only replay fails at step 1,794 after restoring at 1,792; restoring checkpoint battery RAM too matches 60 steps. Neither smaller bus windows nor dot-by-dot LCD execution changed the frozen gameplay outputs.
-- [x] Isolate the first changed battery read (`$AC06`) and reproduce the frame 1,794 difference with only `$AF80` newer. Cover host-owned RAM and replay with a [synthetic guest](tests/headless.rs).
-- [x] Check that state-only restore preserves newer saves and that [full checkpoint replay](SPIKE.md#tetris-dx-what-does-restore-include) reproduces the original output.
-- [x] [Trace Zelda DX's missing sample](SPIKE.md#zelda-dx-why-frame-2-has-one-fewer-sample) to STOP wake timing and the guest's LCD-off write. A longer fixed stall did not achieve parity.
-- [x] [Trace Gambatte's STOP wake and Mario Golf's frame boundary](SPIKE.md#which-stop-behavior-should-we-trust).
-- [ ] Match the oracle's interruptible wait, timer phase and wake timing in both directions. Resume across presentation and save/load, clear on reset, and rerun the probes and full suites.
-- [ ] Resolve the Color first differences: Zelda DX (2, audio count), Mario Golf (3, audio and WRAM), Mario Deluxe (9, audio), Pokémon Pinball (194, WRAM), Tetris DX (899, audio). Reduce each cause to a failing test before fixing it; replay beyond the first failure.
-- [ ] From clean builds, rerun self-replays and both full locks from load through their endpoints. Require exact video, stereo samples and counts, AV metadata and physical WRAM. No tolerances, trimmed prefixes or dropped channels. Preserve all six DMG matches.
-- [ ] Reduce each remaining difference to a Gambatte-backed regression test and preserve the last matching revision, inputs and channels.
+- [x] Match [CGB speed-switch timing](SPIKE.md#resumable-switch-results), including waits that cross presentation and save/load boundaries.
+- [x] Resolve all five [original Color differences](suites/gameplay/README.md#cgb-baseline) and replay both frozen suites to their endpoints without relaxing comparisons.
+- [x] Separate save ownership from deterministic checkpoint replay. Cover the difference with a [synthetic guest](tests/headless.rs) and frozen gameplay.
+- [ ] Reproduce the baseline from a clean checkout with Git-pinned dependencies. Run `mise run verify`, then `suite:full` and `suite:transitions` for both locks. Record revisions, hashes, results and skips.
+- [ ] Automate the ROM-free `mise run check` in CI. Keep private inputs out of CI and the repository.
 
-### P1 · Exercise real sessions and broaden coverage
+### P1 · Broaden compatibility and exercise real sessions
 
-- [ ] Test reset, repeated capture/restore and long sessions on both models. Check native/export cross-restore, rejection without mutation, and preservation of newer battery data. Test fresh-process disk saves, RTC progression and in-game resume separately from cold RAM transfer.
-- [ ] Keep four fast routes (two per model) for iteration and all eleven frozen routes for acceptance. Add a separate reviewed set targeting 25–50 games across engines, mappers, model selection, speed changes, raster effects, sound and saves. Record reached events, not just player goals.
-- [ ] Smoke-test the available lawful collection for loading, hangs, crashes and blank output. Publish counts by model and mapper, including unsupported and blocked cases. Run longer sessions on 5–10 representative games. Resolve critical in-scope failures; classify the rest. Keep ROMs, saves, movies and reports private.
+- [ ] Smoke-test the available lawful collection for load failures, hangs, crashes and blank output. Publish aggregate counts by model and mapper, including unsupported and blocked cases. Keep ROMs, saves, movies and individual reports private.
+- [ ] Keep the four fast routes for iteration and both frozen locks unchanged for acceptance. Add a separate reviewed set targeting 25–50 games across engines, mappers, model selection, speed changes, raster effects, sound and saves. Record events actually reached.
+- [ ] Investigate [HuC3 behavior and HDMA edge cases](PLAN.md#where-it-stands) against pinned Gambatte. For each confirmed mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and both locks after the fix.
+- [ ] Run longer sessions on 5–10 representative games across both models. Exercise repeated reset and capture/restore at multiple checkpoints, native/export cross-restore, rejection without mutation and preservation of newer saves.
+- [ ] Test fresh-process disk saves, interrupted writes, RTC progression and in-game resume separately from cold memory transfer.
 
 ### P2 · Qualify the release
 
-- [ ] Repeat paired release benchmarks after correctness fixes. Report frame-weighted means, tail latency and slow windows, especially Mario Golf. Agree on the weakest supported device and pacing, audio and power budgets **before** testing. Demonstrate sustained full-speed playback there without host-induced slowdown. A desktop average alone cannot pass this gate.
-- [ ] Review the supported model, mapper, peripheral, firmware and option inventory. Independently review architecture, correctness, exclusions, licenses and notices. Reproduce gates from a clean checkout, record hashes and results, then tag `v1.0.0` and retain the acceptance locks for maintenance.
+- [ ] Repeat paired release benchmarks on matching outputs. Report frame-weighted means, tail latency and slow windows, especially Mario Golf. Earlier [desktop timings](TIMING.md) do not establish handheld performance.
+- [ ] Choose the weakest supported device and set pacing, audio and power budgets **before** testing. Demonstrate sustained full-speed playback there without host-induced slowdown.
+- [ ] Finalize the supported models, mappers, peripherals, firmware and options. Independently review architecture, correctness, exclusions, licenses and notices.
+- [ ] Reproduce the release gates from a clean checkout, record hashes and results, retain the acceptance locks and tag `v1.0.0`.
 
 ## Scope boundary
 
