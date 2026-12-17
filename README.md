@@ -1,0 +1,50 @@
+# Retroflux GB
+
+A Game Boy and Game Boy Color emulator core written in safe Rust. It runs natively in [Retroflux](https://github.com/nchapman/retroflux) and exports the same machine as a libretro core. It’s a port of [Gambatte](https://github.com/libretro/gambatte-libretro), not a standalone player.
+
+The compatibility target is the observable behavior of [one pinned Gambatte build](PLAN.md#upstream-gambatte), including its quirks. The core starts after boot and needs no boot ROM.
+
+## Run without a game ROM
+
+Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). The workspace depends on crates in a **sibling** `retroflux` checkout. Starting in this repository’s root, clone it if `../retroflux` doesn’t already exist:
+
+```sh
+git clone https://github.com/nchapman/retroflux.git ../retroflux
+```
+
+Run the tests, then exercise the native core with generated cartridges:
+
+```sh
+cargo test --locked --workspace
+cargo run --locked --release --example bench
+```
+
+The benchmark prints four rows of frame timings and output digests, including a double-speed Color workload. It checks that repeated runs produce the same output, not that the output matches Gambatte.
+
+## Use the core
+
+- **Native Rust:** [`GameBoy`](src/lib.rs) supports headless execution with `run_cycles`. Its [Retroflux SDK implementation](src/sdk.rs) handles frame stepping, input, audio, video and persistent storage. See the [headless tests](tests/headless.rs) for working examples.
+- **Libretro:** build the shared library below, then load it in a libretro frontend with your own `.gb` or `.gbc` cartridge image. On macOS the library is `target/release/libretroflux_gb_libretro.dylib`.
+
+```sh
+cargo build --locked --release -p retroflux-gb-libretro
+```
+
+**Save states and battery saves are separate.** Loading an older snapshot preserves the host’s current battery RAM and real-time clock data. To reproduce a checkpoint exactly, restore its persistent data before loading machine state. [Tetris DX shows why this matters](SPIKE.md#tetris-dx-what-does-restore-include).
+
+## What’s verified
+
+On macOS ARM64, all 11 recorded gameplay routes matched the pinned reference on every step for video, stereo audio, audio/video metadata and system RAM.
+
+| Model | Matching routes | Steps compared |
+| --- | ---: | ---: |
+| Game Boy (DMG) | 6/6 | 18,848 |
+| Game Boy Color (CGB) | 5/5 | 18,944 |
+
+Reset and full-checkpoint replay passed on all 11 routes. Two routes changed battery data during the replay window and demonstrated that loading state preserved newer saves. The other nine skipped that specific check.
+
+These results cover the recorded inputs, not every game, hardware revision or peripheral. The [gameplay suites](suites/gameplay/README.md) use private ROMs and recordings. See the [verification guide](PLAN.md#where-it-stands) for prerequisites and commands, the [release roadmap](ROADMAP.md) for remaining work, and [timing notes](TIMING.md) for performance measurements.
+
+## License
+
+[GPL-2.0-only](LICENSE), following Gambatte. See the [upstream notes](PLAN.md#upstream-gambatte) for provenance and attribution.
