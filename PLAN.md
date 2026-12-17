@@ -54,9 +54,9 @@ complexity. Preserve guest slowdown; don't introduce host slowdown.
 
 ## Where it stands
 
-Check out `../retroflux` alongside this repository first: even the ROM-free
-[workspace](Cargo.toml) uses its SDK, trace and test-host crates by path.
-For `verify` also provision the [oracle and CLIs](#pin-the-experiment)
+Cargo fetches the Retroflux crates from the Git revision pinned in the
+[workspace](Cargo.toml). Neither `check` nor `bench` needs a sibling checkout.
+For `verify`, use `../retroflux` to provision the [oracle and CLIs](#pin-the-experiment)
 and the [local sample](#regression-gates). The [gameplay
 setup](suites/gameplay/README.md#install-the-private-corpus) is separate.
 

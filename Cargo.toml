@@ -2,6 +2,18 @@
 members = ["libretro"]
 resolver = "3"
 
+[workspace.dependencies]
+retroflux-audio = { git = "https://github.com/nchapman/retroflux.git", rev = "88ade7d885339785d17d700e64a9b88f88ab8997" }
+retroflux-core = { git = "https://github.com/nchapman/retroflux.git", rev = "88ade7d885339785d17d700e64a9b88f88ab8997" }
+retroflux-input = { git = "https://github.com/nchapman/retroflux.git", rev = "88ade7d885339785d17d700e64a9b88f88ab8997" }
+retroflux-libretro = { git = "https://github.com/nchapman/retroflux.git", rev = "88ade7d885339785d17d700e64a9b88f88ab8997" }
+retroflux-libretro-export = { git = "https://github.com/nchapman/retroflux.git", rev = "88ade7d885339785d17d700e64a9b88f88ab8997" }
+retroflux-runtime = { git = "https://github.com/nchapman/retroflux.git", rev = "88ade7d885339785d17d700e64a9b88f88ab8997" }
+retroflux-sdk = { git = "https://github.com/nchapman/retroflux.git", rev = "88ade7d885339785d17d700e64a9b88f88ab8997" }
+retroflux-test-host = { git = "https://github.com/nchapman/retroflux.git", rev = "88ade7d885339785d17d700e64a9b88f88ab8997" }
+retroflux-trace = { git = "https://github.com/nchapman/retroflux.git", rev = "88ade7d885339785d17d700e64a9b88f88ab8997" }
+retroflux-video = { git = "https://github.com/nchapman/retroflux.git", rev = "88ade7d885339785d17d700e64a9b88f88ab8997" }
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
@@ -34,13 +46,13 @@ required-features = ["trace"]
 
 [dependencies]
 blake3 = "1.8"
-retroflux-trace = { path = "../retroflux/crates/retroflux-trace", optional = true }
-retroflux-sdk = { path = "../retroflux/crates/retroflux-sdk" }
+retroflux-trace = { workspace = true, optional = true }
+retroflux-sdk.workspace = true
 
 [dev-dependencies]
-retroflux-trace = { path = "../retroflux/crates/retroflux-trace" }
+retroflux-trace.workspace = true
 tempfile = "3"
-retroflux-test-host = { path = "../retroflux/crates/retroflux-test-host" }
+retroflux-test-host.workspace = true
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [lints.rust]

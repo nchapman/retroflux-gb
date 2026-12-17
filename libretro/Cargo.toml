@@ -10,17 +10,17 @@ crate-type = ["cdylib"]
 
 [dependencies]
 retroflux-gb = { path = ".." }
-retroflux-libretro-export = { path = "../../retroflux/crates/retroflux-libretro-export" }
+retroflux-libretro-export.workspace = true
 
 [dev-dependencies]
-retroflux-audio = { path = "../../retroflux/crates/retroflux-audio" }
-retroflux-core = { path = "../../retroflux/crates/retroflux-core" }
-retroflux-input = { path = "../../retroflux/crates/retroflux-input" }
-retroflux-libretro = { path = "../../retroflux/crates/retroflux-libretro" }
-retroflux-runtime = { path = "../../retroflux/crates/retroflux-runtime" }
-retroflux-sdk = { path = "../../retroflux/crates/retroflux-sdk" }
-retroflux-test-host = { path = "../../retroflux/crates/retroflux-test-host" }
-retroflux-video = { path = "../../retroflux/crates/retroflux-video" }
+retroflux-audio.workspace = true
+retroflux-core.workspace = true
+retroflux-input.workspace = true
+retroflux-libretro.workspace = true
+retroflux-runtime.workspace = true
+retroflux-sdk.workspace = true
+retroflux-test-host.workspace = true
+retroflux-video.workspace = true
 blake3 = "1.8"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

@@ -6,13 +6,9 @@ The compatibility target is the observable behavior of [one pinned Gambatte buil
 
 ## Run without a game ROM
 
-Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). The workspace depends on crates in a **sibling** `retroflux` checkout. Starting in this repository’s root, clone it if `../retroflux` doesn’t already exist:
+Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). Cargo fetches the Retroflux crates from GitHub at the revision pinned in [Cargo.toml](Cargo.toml). No separate checkout is needed to build or test the core.
 
-```sh
-git clone https://github.com/nchapman/retroflux.git ../retroflux
-```
-
-Run the tests, then exercise the native core with generated cartridges:
+From this repository’s root, run the tests and try the native core with generated cartridges:
 
 ```sh
 cargo test --locked --workspace
