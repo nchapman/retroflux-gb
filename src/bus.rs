@@ -31,8 +31,9 @@ const OAM_TAIL_BYTES: usize = 0x60;
 const HRAM_BYTES: usize = 0x7f;
 const WRAM_BANK_SIZE: usize = 0x1000;
 const WRAM_BANKS: usize = 8;
-/// STOP stalls for 2050 normal-speed M-cycles regardless of the new rate.
-const SPEED_SWITCH_DOTS: u32 = 2050 * CpuTicks::M_CYCLE.dots_ceil(false).0;
+// Memory::stop schedules unhalt 0x20000 CPU ticks after the switch, plus
+// eight ticks if the old clock was double speed.
+const SWITCH_M_CYCLES: u16 = 0x8000;
 
 /// The CPU may run ahead only if the access can't observe a device or
 /// change its deadline. DMA overrides both cases at the machine deadline.
@@ -171,7 +172,7 @@ impl Bus {
             // The boot ROM's VBlank wait leaves the flag raised.
             flagged: VBLANK,
         };
-        self.timer = Timer::post_boot();
+        self.timer = Timer::post_boot(self.model);
         self.serial = Serial::new(self.model.is_cgb());
         self.apu = Apu::post_boot(self.model);
     }
@@ -217,20 +218,37 @@ impl Bus {
         &mut self.interrupts
     }
 
-    /// STOP on CGB with KEY1 armed switches between normal and double speed.
-    pub fn speed_switch_requested(&mut self) {
-        if self.model.is_cgb() && self.speed_switch_armed {
-            // Settle elapsed CPU cycles at the old rate.
-            self.synchronize();
-            self.double_speed = !self.double_speed;
-            self.speed_switch_armed = false;
-            self.blit
-                .speed_changed(self.dots, self.ppu.lcd_enabled(), self.double_speed);
-            self.pass_dots(SPEED_SWITCH_DOTS);
+    /// Complete STOP at the old rate, returning the interruptible wait in
+    /// new-speed M-cycles. Gambatte skips the padding byte without a bus read.
+    pub fn stop(&mut self) -> u16 {
+        self.idle();
+        if !self.speed_switch_armed {
+            return 0;
         }
+        if self.double_speed {
+            self.idle();
+        }
+        self.synchronize();
+        self.double_speed = !self.double_speed;
+        self.speed_switch_armed = false;
+        self.blit
+            .speed_changed(self.dots, self.ppu.lcd_enabled(), self.double_speed);
+        self.window = Window::closed(self.dots);
+        if self.interrupts.pending() != 0 {
+            // Already pending: just the CGB wake cycle, not a HALT poll.
+            self.idle();
+            return 0;
+        }
+        self.switch_duration()
     }
 
-    // ----- CPU access ---------------------------------------------------------
+    fn switch_duration(&self) -> u16 {
+        SWITCH_M_CYCLES + if self.double_speed { 0 } else { 2 }
+    }
+
+    pub fn valid_switch_wait(&self, remaining: u16) -> bool {
+        self.model.is_cgb() && !self.speed_switch_armed && remaining <= self.switch_duration()
+    }
 
     #[inline(always)]
     pub(crate) fn sync_apu_to(&mut self, target: u64) {
@@ -515,7 +533,7 @@ impl Bus {
         match address {
             0xFF01 => self.serial.write_sb(value),
             0xFF02 => self.serial.write_sc(value),
-            0xFF04 => self.timer.write_div(&mut self.interrupts),
+            0xFF04 => self.timer.write_div(),
             0xFF05 => self.timer.write_tima(value),
             0xFF06 => self.timer.write_tma(value),
             0xFF07 => self.timer.write_tac(value, &mut self.interrupts),

@@ -109,7 +109,7 @@ fn timer_reload_and_serial_completion_are_visible_without_an_io_read() {
         let mut normal = bus(model);
         if double_speed {
             normal.write(KEY1, 1);
-            normal.speed_switch_requested();
+            normal.stop();
         }
         normal.write(IF, 0);
         normal.write(
@@ -157,8 +157,8 @@ fn speed_switch_settles_deferred_cycles_at_the_old_rate() {
             eager.idle();
             eager.synchronize();
         }
-        normal.speed_switch_requested();
-        eager.speed_switch_requested();
+        normal.stop();
+        eager.stop();
         assert_settled_eq(&mut normal, &mut eager);
         let before = normal.dots();
         normal.idle();

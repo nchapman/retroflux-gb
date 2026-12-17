@@ -130,6 +130,57 @@ fn execution_horizon_does_not_change_hardware_state() {
 }
 
 #[test]
+fn speed_switch_survives_presentation_and_restore_but_not_reset() {
+    // Let the first LCD-off event pass before switching. The next blit is
+    // 35,112 dots after the switch, before the 65,536-dot timeout.
+    // The first resumed instruction increments B.
+    let code = [
+        0xaf, 0xe0, 0x40, 6, 0, 5, 0x20, 0xfd, 0x3e, 1, 0xe0, 0x4d, 0x10, 0, 0x04, 0x18, 0xfe,
+    ];
+    let mut gb = guest(Model::Cgb, &code);
+    gb.advance_frame(Buttons::EMPTY);
+    assert_eq!(gb.dots(), 44 + 4100 + 35112);
+    assert!(gb.cpu().halted);
+    assert_eq!(gb.cpu().pc, 0x10e);
+    gb.frame_audio();
+    let mut bytes = vec![0; GameBoy::SAVE_STATE_BYTES];
+    gb.save_state(&mut bytes).unwrap();
+    let mut resumed = guest(Model::Cgb, &code);
+    resumed.restore_state(&bytes).unwrap();
+    resumed.run_cycles(65536 - 35112);
+    assert!(!resumed.cpu().halted);
+    assert_eq!(resumed.cpu().pc, 0x10e);
+    resumed.run_cycles(2);
+    assert_eq!(resumed.cpu().pc, 0x10f);
+    resumed.restore_state(&bytes).unwrap();
+    resumed.advance_frame(Buttons::EMPTY);
+    gb.advance_frame(Buttons::EMPTY);
+    assert_eq!(gb.cpu(), resumed.cpu());
+    assert_eq!(gb.frame_audio(), resumed.frame_audio());
+    gb.restore_state(&bytes).unwrap();
+    gb.reset_machine();
+    assert!(!gb.cpu().halted);
+    assert_eq!(gb.peek_raw(0xff4d), 0x7e);
+    gb.run_cycles(4);
+    assert_eq!(gb.cpu().pc, 0x101);
+}
+
+#[test]
+fn switch_countdown_must_fit_the_new_clock_and_a_sleeping_cpu() {
+    let mut gb = guest(Model::Cgb, &[0x3e, 1, 0xe0, 0x4d, 0x10, 0]);
+    let mut bytes = vec![0; GameBoy::SAVE_STATE_BYTES];
+    for (dots, invalid) in [(0, 1u16), (28, 0x8001)] {
+        gb.run_cycles(dots);
+        gb.save_state(&mut bytes).unwrap();
+        let before = bytes.clone();
+        bytes[state::HEADER_BYTES - 2..state::HEADER_BYTES].copy_from_slice(&invalid.to_le_bytes());
+        assert_eq!(gb.restore_state(&bytes), Err(StateError::Corrupt));
+        gb.save_state(&mut bytes).unwrap();
+        assert_eq!(bytes, before);
+    }
+}
+
+#[test]
 fn version_eight_restores_overlapping_dma_during_timer_reload() {
     let mut gb = guest(Model::Cgb, &[0x76]);
     gb.bus.write(0xc000, 0x5a);
@@ -140,20 +191,31 @@ fn version_eight_restores_overlapping_dma_during_timer_reload() {
     // Drive the bus directly while the CPU sleeps. Line zero begins at
     // 4400; both transfers are armed during drawing, before mode 0.
     gb.bus.write(0xff46, 0xc0);
-    // Reset DIV at dot 4516. Timer writes now land at cycle start,
-    // not cycle end; keep the exact v8 snapshot and both DMA phases.
+    // Reset DIV at dot 4516. The CGB timer clock now overflows at 4528,
+    // four dots before the old DIV-relative implementation.
     gb.bus.idle();
     gb.bus.write(0xff04, 0);
     gb.bus.write(0xff05, 0xff);
     gb.bus.write(0xff07, 5);
-    gb.run_cycles(4);
-    assert_eq!(gb.dots(), 4532);
+    assert_eq!(gb.dots(), 4528);
     assert_eq!(gb.peek(0xff05), 0);
     assert_eq!(gb.peek(0xff0f) & 4, 0);
 
     let mut bytes = vec![0; GameBoy::SAVE_STATE_BYTES];
     gb.save_state(&mut bytes).unwrap();
-    // Digests from 840d258, before deferred device synchronization.
+    let mut current = guest(Model::Cgb, &[0x76]);
+    current.restore_state(&bytes).unwrap();
+    current.run_cycles(4);
+    assert_eq!(current.peek(0xff0f) & 4, 4);
+
+    // Reconstitute the old v8 image at 4532: interrupt not yet requested,
+    // counter=16, TIMA=TMA=0, TAC=5, edge low, four ticks to reload.
+    // The historical digests from 840d258 guard both the fixture and replay.
+    current.save_state(&mut bytes).unwrap();
+    let timer = state::HEADER_BYTES + Cpu::STATE_BYTES + crate::interrupt::Interrupts::STATE_BYTES;
+    bytes[timer - 1] &= !crate::interrupt::TIMER;
+    bytes[timer..timer + crate::timer::Timer::STATE_BYTES]
+        .copy_from_slice(&[16, 0, 0, 0, 5, 0, 4, 0, 0, 0]);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
         "2c0aeff7e2742fe48ad6b217d6e97518af0d5ad3b01780d0be533d93c79ca21b"

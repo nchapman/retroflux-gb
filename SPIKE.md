@@ -108,7 +108,7 @@ Trace the first 150,000 bus events of `mario-golf`. LCDC is off; IE is cleared a
 
 In a disposable build from `94e6375`, arm a deadline after STOP (65,536 dots into double speed; 131,084 into normal speed), refresh the bus event prediction at the new rate, and enter HALT. Cap each wait by the deadline, next device event and caller horizon. Preserve the wait across presentations. Wake on a pending enabled request or expiry; charge the extra CGB wake cycle only for a request. Leave DIV and timer behavior unchanged. **Not state-safe:** the experimental deadline was not serialized. No production change or save format change was retained.
 
-| First mismatch vs pinned Gambatte | Production | Frame-aware experiment |
+| First mismatch vs pinned Gambatte | Before fix | Frame-aware experiment |
 | --- | ---: | ---: |
 | Mario Golf audio / WRAM | 3 / 3 | 5 / 5 |
 | Mario Golf video | 40 | 3,916 |
@@ -128,10 +128,36 @@ python3 tools/speed-switch.py
 
 The synthetic guest keeps IME clear, resets DIV, starts TIMA at `$FE` with TAC=4, sets IE/IF, arms KEY1 and executes `STOP 00` twice. It samples KEY1, DIV, TIMA, LY, STAT and IF sequentially, not simultaneously. Times are CPU ticks from STOP fetch to next opcode fetch, **normal→double / double→normal**. The probe describes emulator behavior; it is not a bootable hardware test or an assertion that the reference is right.
 
-| Timer IE / IF at setup | Gambatte | Production | Frame-aware experiment |
+| Timer IE / IF at setup | Gambatte | Before fix | Frame-aware experiment |
 | --- | ---: | ---: | ---: |
 | 0 / 0 (masked) | 131080 / 131092 | 16408 / 8208 | 131080 / 131092 |
 | 4 / 0 (overflow during wait) | 1232 / 1844 | 16408 / 8208 | 1948 / 1948 |
 | 4 / 4 (already pending) | 12 / 16 | 16408 / 8208 | 16 / 16 |
 
-Even matching the masked duration doesn't settle timer phase: the second masked TIMA read was `$7F` upstream vs `$7E` experimentally. Reusing the old-speed event prediction also caused a spurious 3,884-tick first armed wait before the deadline refresh. Next, isolate timer progression from wake timing with a non-timer interrupt and compare the resulting bus trace with Gambatte. Require deterministic mid-wait capture/restore and reset, plus the normal regression gates, before shipping a change.
+Even matching the masked duration doesn't settle timer phase: the second masked TIMA read was `$7F` upstream vs `$7E` experimentally. Reusing the old-speed event prediction also caused a spurious 3,884-tick first armed wait before the deadline refresh. The experiment did not serialize the wait.
+
+## Resumable switch results
+
+The implemented wait survives presentation and restore, and reset clears it.
+DIV writes now move only the displayed counter's origin. TIMA stays on
+Gambatte's CPU clock grid, starting at the model-specific boot phase. All
+three rows above now match the oracle in both directions, including all six
+register reads. With IE=1 and IF=0 the first wait times out at 131080; the
+second wakes on VBlank at 4272. This tests wakeup independently of TIMA.
+
+First differences on the unchanged Color lock (`—` means matched throughout):
+
+| Route | Audio | System | Video |
+| --- | ---: | ---: | ---: |
+| Mario Deluxe | 98 | 194 | 450 |
+| Tetris DX | — | — | — |
+| Zelda DX | 15 | — | — |
+| Mario Golf | 6 | 8 | 3917 |
+| Pokémon Pinball | 404 | 194 | 416 |
+
+AV metadata matches on every route. Tetris DX matches all 3,584 steps,
+but its [state-only replay](#tetris-dx-what-does-restore-include) still
+diverges at 1794. Zelda DX is now an audio-only investigation: step 15
+starts at CPU tick 1,996,976 in both traces, and the first differing pair
+is 72 (left −2115 vs −2116). Compare pulse retriggers and raw mixer output
+before attributing that difference to the resampler.

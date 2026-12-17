@@ -1,11 +1,11 @@
 //! DIV, TIMA, TMA and TAC ($FF04-$FF07).
 //!
-//! DIV is the upper byte of a free-running 16-bit counter that advances once
-//! per T-cycle. TIMA increments on the falling edge of one counter bit chosen
-//! by TAC, gated by the TAC enable bit — so writing DIV or toggling TAC can
-//! tick TIMA. On overflow TIMA reads as zero for four T-cycles, then reloads
-//! from TMA and requests a timer interrupt.
+//! Gambatte's Memory tracks the last DIV write separately from Tima's
+//! free-running CPU clock. TAC selects an edge on that clock, not on the
+//! visible DIV value. Overflow reloads TIMA and requests an interrupt four
+//! T-cycles later.
 
+use crate::Model;
 use crate::clock::CpuTicks;
 use crate::interrupt::{Interrupts, TIMER};
 use crate::state::{Reader, StateError, StateValue, Writer};
@@ -32,6 +32,7 @@ enum Reload {
 #[derive(Clone, Debug, Default)]
 pub struct Timer {
     counter: u16,
+    div_origin: u16,
     pub tima: u8,
     pub tma: u8,
     pub tac: u8,
@@ -40,24 +41,18 @@ pub struct Timer {
     reload: Reload,
 }
 
-/// Value of the free-running counter when the DMG boot ROM hands over to
-/// the cartridge. With register accesses at M-cycle start, Mooneye's
-/// boot_div-dmgABCmgb sees the old DIV at T=48 and the new one at T=52
-/// (modulo 256). Use the M-cycle-aligned edge, as in Gambatte.
-const DMG_BOOT_COUNTER: u16 = 0xabcc;
-
 impl Timer {
-    /// The counter as the boot ROM leaves it, so DIV and its phase match a
-    /// console that has just run the boot ROM.
-    pub fn post_boot() -> Self {
+    pub fn post_boot(model: Model) -> Self {
+        // initstate.cpp: DIV starts at $1C with divLastUpdate = 0.
+        // Adding $1C00 to cycleCounter preserves all four TAC phases.
         Self {
-            counter: DMG_BOOT_COUNTER,
+            counter: if model.is_cgb() { 0x1ea0 } else { 0xabcc },
             ..Self::default()
         }
     }
 
     pub fn read_div(&self) -> u8 {
-        (self.counter >> 8) as u8
+        (self.counter.wrapping_sub(self.div_origin) >> 8) as u8
     }
 
     pub fn read_tima(&self) -> u8 {
@@ -92,7 +87,7 @@ impl Timer {
     }
 
     /// Count falling edges arithmetically between overflows. Keep the
-    /// four-cycle reload window literal: a DIV/TAC write can put another
+    /// four-cycle reload window literal: a TAC write can put another
     /// falling edge inside it, even on the reload cycle itself.
     pub fn advance(&mut self, CpuTicks(mut ticks): CpuTicks, interrupts: &mut Interrupts) {
         while ticks != 0 {
@@ -129,9 +124,8 @@ impl Timer {
         }
     }
 
-    pub fn write_div(&mut self, interrupts: &mut Interrupts) {
-        self.counter = 0;
-        self.detect_edge(interrupts);
+    pub fn write_div(&mut self) {
+        self.div_origin = self.counter;
     }
 
     pub fn write_tima(&mut self, value: u8) {
@@ -179,10 +173,10 @@ impl Timer {
 }
 
 impl Timer {
-    // Keep the v8 countdown word: 0 is idle, 1..=4 are pending. The
-    // next unused code marks the boundary where writes still collide.
-    const RELOADING: u32 = RELOAD_DELAY_TICKS + 1;
-    pub const STATE_BYTES: usize = u16::SIZE + 3 * u8::SIZE + bool::SIZE + u32::SIZE;
+    // v8 used a u32 for reload values 0..=5. Its upper half was zero,
+    // exactly the origin needed to resume the old shared DIV/TIMA phase.
+    const RELOADING: u16 = RELOAD_DELAY_TICKS as u16 + 1;
+    pub const STATE_BYTES: usize = 3 * u16::SIZE + 3 * u8::SIZE + bool::SIZE;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
         writer.put(self.counter);
@@ -192,9 +186,10 @@ impl Timer {
         writer.put(self.edge_was_high);
         writer.put(match self.reload {
             Reload::Idle => 0,
-            Reload::Pending(ticks) => ticks,
+            Reload::Pending(ticks) => ticks as u16,
             Reload::Reloading => Self::RELOADING,
         });
+        writer.put(self.div_origin);
     }
 
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
@@ -203,12 +198,13 @@ impl Timer {
         self.tma = reader.get()?;
         self.tac = reader.get()?;
         self.edge_was_high = reader.get()?;
-        self.reload = match reader.get::<u32>()? {
+        self.reload = match reader.get::<u16>()? {
             0 => Reload::Idle,
-            ticks @ 1..=RELOAD_DELAY_TICKS => Reload::Pending(ticks),
+            ticks if u32::from(ticks) <= RELOAD_DELAY_TICKS => Reload::Pending(u32::from(ticks)),
             Self::RELOADING => Reload::Reloading,
             _ => return Err(StateError::Corrupt),
         };
+        self.div_origin = reader.get()?;
         if self.tac > TAC_MASK || self.edge_was_high != self.input_high() {
             return Err(StateError::Corrupt);
         }
@@ -224,7 +220,7 @@ mod tests {
     fn interrupt_prediction_includes_reload_even_when_tac_stops_the_clock() {
         for tac in 4..8 {
             let mut irq = Interrupts::default();
-            let mut timer = Timer::post_boot();
+            let mut timer = Timer::post_boot(Model::Dmg);
             timer.write_tac(tac, &mut irq);
             let deadline = timer.ticks_to_interrupt().0;
             timer.advance(CpuTicks(deadline - 1), &mut irq);
@@ -240,7 +236,7 @@ mod tests {
 
     #[test]
     fn arbitrary_spans_and_register_writes_match_the_t_cycle_circuit() {
-        let mut timer = Timer::post_boot();
+        let mut timer = Timer::post_boot(Model::Dmg);
         let mut reference = timer.clone();
         let mut seed = 123456789_u32;
         for i in 0..2048 {
@@ -250,7 +246,7 @@ mod tests {
             let mut expected_irq = irq.clone();
             for t in [&mut timer, &mut reference] {
                 match seed >> 16 & 3 {
-                    0 => t.write_div(&mut Interrupts::default()),
+                    0 => t.write_div(),
                     1 => t.write_tima(value),
                     2 => t.write_tma(value),
                     _ => t.write_tac(value, &mut Interrupts::default()),
@@ -355,16 +351,19 @@ mod tests {
     }
 
     #[test]
-    fn writing_div_resets_the_counter_and_can_tick_tima() {
+    fn writing_div_does_not_rephase_gambattes_tima() {
         let mut timer = Timer {
             tac: 0x04,
             ..timer_with_div(0x02)
         };
         let mut interrupts = Interrupts::default();
         timer.advance(CpuTicks(1), &mut interrupts); // bit 9 high: 0x0200 set
-        timer.write_div(&mut interrupts);
+        timer.write_div();
         assert_eq!(timer.read_div(), 0);
-        assert_eq!(timer.tima, 1, "falling edge from the reset ticks TIMA");
+        assert_eq!(timer.tima, 0);
+        timer.advance(CpuTicks(511), &mut interrupts);
+        assert_eq!(timer.tima, 1);
+        assert_eq!(timer.read_div(), 1);
     }
 
     #[test]

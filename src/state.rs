@@ -10,7 +10,7 @@ use std::fmt;
 pub const MAGIC: [u8; 4] = *b"RFGB";
 /// Bumped whenever the layout changes; older images are then refused.
 pub const VERSION: u16 = 8;
-/// Magic, version, the cartridge identity and two reserved zero bytes.
+/// Magic, version, the cartridge identity and the remaining CGB switch wait in M-cycles.
 pub const HEADER_BYTES: usize = MAGIC.len() + u16::SIZE + blake3::OUT_LEN + 2;
 
 /// Why a save state could not be restored. The machine is left untouched.

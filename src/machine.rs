@@ -18,7 +18,7 @@ use crate::{
 // A guest can keep rescheduling the LCD forever. Bound a frontend call
 // even when no blit is reachable. Normal off/on sequences can exceed two frames.
 const MAX_STEP_DOTS: u64 = 4 * DOTS_PER_FRAME as u64;
-/// Allow the last instruction to finish, including a speed switch or DMA stall.
+/// Allow the last instruction to finish, including a DMA stall.
 pub(crate) const MAX_STEP_WITH_OVERRUN: u64 = MAX_STEP_DOTS + 16_384;
 
 /// CPU registers and execution status at an instruction boundary.
@@ -69,7 +69,8 @@ impl GameBoy {
         writer.put_slice(&state::MAGIC);
         writer.put(state::VERSION);
         writer.put_slice(&self.bus.cartridge.identity());
-        writer.put_slice(&[0; 2]);
+        // The formerly reserved v8 word is zero for every untimed state.
+        writer.put(self.cpu.switch_wait);
         self.cpu.save(&mut writer);
         self.bus.save(&mut writer);
         writer.put(self.frame_lead);
@@ -98,13 +99,19 @@ impl GameBoy {
         if reader.get_slice(blake3::OUT_LEN)? != self.bus.cartridge.identity() {
             return Err(StateError::DifferentCartridge);
         }
-        if reader.get_slice(2)? != [0; 2] {
-            return Err(StateError::Corrupt);
-        }
+        let switch_wait = reader.get::<u16>()?;
 
         let mut restored = self.clone();
         restored.cpu.load(&mut reader)?;
         restored.bus.load(&mut reader)?;
+        if switch_wait != 0
+            && (!restored.cpu.halted
+                || restored.cpu.halt_bug
+                || !restored.bus.valid_switch_wait(switch_wait))
+        {
+            return Err(StateError::Corrupt);
+        }
+        restored.cpu.switch_wait = switch_wait;
         restored.frame_lead = reader.get()?;
         if !(-i64::MAX / 2..=MAX_STEP_WITH_OVERRUN as i64).contains(&restored.frame_lead) {
             return Err(StateError::Corrupt);
@@ -212,14 +219,22 @@ impl GameBoy {
 
     fn execute(&mut self, limit: u64) {
         if self.cpu.halted {
+            if self.cpu.switch_wait == 0 {
+                self.bus.halt_until(limit);
+            } else {
+                self.bus.wait_for_switch(limit, &mut self.cpu.switch_wait);
+                if self.cpu.switch_wait == 0 {
+                    self.cpu.halted = false;
+                }
+            }
             // HALT wakes on any pending interrupt, even with IME clear.
-            self.bus.halt_until(limit);
             if self.bus.interrupts().pending() != 0 {
                 // Gambatte charges one more CPU M-cycle to wake the CGB.
                 if self.model.is_cgb() {
                     self.bus.idle();
                 }
                 self.cpu.halted = false;
+                self.cpu.switch_wait = 0;
             }
         } else {
             self.cpu.step(&mut self.bus);
@@ -298,19 +313,7 @@ impl GameBoy {
         let limit = start + MAX_STEP_DOTS;
         loop {
             if self.cpu.halted {
-                self.bus.halt_until(limit);
-                if self.bus.interrupts().pending() != 0 {
-                    // Gambatte charges one more CPU M-cycle to wake the CGB.
-                    if self.model.is_cgb() {
-                        self.bus.idle();
-                    }
-                    self.cpu.halted = false;
-                    if self.cpu.ime
-                        && let Some(vector) = self.bus.interrupts_mut().acknowledge()
-                    {
-                        self.cpu.service_interrupt(&mut self.bus, vector);
-                    }
-                }
+                self.execute(limit);
             } else {
                 self.cpu.run_until(&mut self.bus, limit);
             }

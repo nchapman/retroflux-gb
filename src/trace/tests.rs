@@ -148,18 +148,67 @@ fn interrupt_pushes_have_idle_gaps_and_no_synthetic_fetch() {
 }
 
 #[test]
+fn speed_switch_fetch_gaps_match_gambatte_in_both_directions() {
+    // The pinned adapter skips the STOP padding byte. As in tools/speed-switch.py,
+    // IE & IF can wake a switch even with IME clear.
+    for (pending, expected) in [(0, [131080, 131092]), (4, [12, 16])] {
+        let program = [
+            0x3e, pending, 0xe0, 0xff, 0xe0, 0x0f, // IE and IF
+            0x3e, 1, 0xe0, 0x4d, 0x10, 0, // switch to double
+            0xe0, 0x4d, 0x10, 0, 0x18, 0xfe, // switch back and loop
+        ];
+        let events = accesses(&program, Model::Cgb, 32);
+        let fetches: Vec<_> = events.iter().filter(|e| e.1 == Fetch).collect();
+        let gaps: Vec<_> = fetches
+            .windows(2)
+            .filter(|p| p[0].3 == 0x10)
+            .map(|p| p[1].0 - p[0].0)
+            .collect();
+        assert_eq!(gaps, expected);
+    }
+}
+
+#[test]
+fn cgb_divider_starts_on_gambattes_color_phase() {
+    // JP $0103 followed by LDH A,(DIV); JR back. The first four reads
+    // from the pinned adapter are at T=24, 48, 72 and 96.
+    let events = accesses(&[0xc3, 3, 1, 0xf0, 4, 0x18, 0xfc], Model::Cgb, 23);
+    let div: Vec<_> = events
+        .iter()
+        .filter(|e| e.2 == 0xff04)
+        .map(|e| (e.0, e.3))
+        .collect();
+    assert_eq!(div, [(24, 0x1e), (48, 0x1e), (72, 0x1e), (96, 0x1f)]);
+}
+
+#[test]
+fn timer_overflow_wakes_the_switch_on_the_oracle_tick() {
+    // First half of the armed case in tools/speed-switch.py. Resetting DIV
+    // does not move the TIMA tick grid in Gambatte's Tima::setTac.
+    let program = [
+        0xc3, 3, 1, 0xf3, 0xaf, 0xe0, 7, 0xe0, 4, // jump; DI; TAC=DIV=0
+        0x3e, 0xfe, 0xe0, 5, 0x3e, 4, 0xe0, 7, // TIMA=$fe; TAC=4
+        0x3e, 4, 0xea, 0xff, 0xff, 0x3e, 0, 0xe0, 0x0f, // IE=4; IF=0
+        0x3e, 1, 0xe0, 0x4d, 0x10, 0, 0xf0, 0x4d, 0x18, 0xfe,
+    ];
+    let events = accesses(&program, Model::Cgb, 44);
+    assert!(events.contains(&(152, Fetch, 0x11e, 0x10)), "{events:?}");
+    assert!(events.contains(&(1384, Fetch, 0x120, 0xf0)), "{events:?}");
+}
+
+#[test]
 fn double_speed_and_dma_wait_use_cpu_ticks_not_dots() {
     // Arm KEY1; STOP; XOR A; start a one-block GDMA; NOP.
     let program = [0xe0, 0x4d, 0x10, 0, 0xaf, 0xe0, 0x55, 0];
-    let events = accesses(&program, Model::Cgb, 10);
+    let events = accesses(&program, Model::Cgb, 9);
     assert_eq!(
-        events[5..],
+        events[4..],
         [
-            (16420, Fetch, 0x104, 0xaf),
-            (16424, Fetch, 0x105, 0xe0),
-            (16428, Read, 0x106, 0x55),
-            (16432, Write, 0xff55, 0),
-            (16500, Fetch, 0x107, 0),
+            (131092, Fetch, 0x104, 0xaf),
+            (131096, Fetch, 0x105, 0xe0),
+            (131100, Read, 0x106, 0x55),
+            (131104, Write, 0xff55, 0),
+            (131172, Fetch, 0x107, 0),
         ]
     );
 }

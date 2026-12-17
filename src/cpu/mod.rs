@@ -36,6 +36,8 @@ pub struct Cpu {
     /// Set by EI: the interrupt check after the next instruction is skipped.
     pub ei_defer: bool,
     pub halted: bool,
+    /// Remaining M-cycles of a timed CGB halt. Zero for ordinary HALT.
+    pub switch_wait: u16,
     /// Instructions retired since reset; a liveness signal for hosts.
     pub instructions: u64,
     /// HALT executed with IME clear and an interrupt pending: the next
@@ -59,6 +61,7 @@ impl Default for Cpu {
             ime: false,
             ei_defer: false,
             halted: false,
+            switch_wait: 0,
             instructions: 0,
             halt_bug: false,
         }

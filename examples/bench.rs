@@ -240,5 +240,11 @@ fn synthetic_workloads_reach_their_steady_states() {
     assert_ne!(on.peek_raw(0xff40) & 0x80, 0);
     assert!(!busy.cpu().halted && !double.cpu().halted);
     assert_ne!(double.peek_raw(0xff4d) & 0x80, 0);
-    assert!(double.cpu().instructions > busy.cpu().instructions);
+    // Compare steady-state throughput, excluding the initial STOP wait.
+    let instructions = |mut gb: GameBoy| {
+        let before = gb.cpu().instructions;
+        gb.run_cycles(retroflux_gb::DOTS_PER_FRAME as u32);
+        gb.cpu().instructions - before
+    };
+    assert!(instructions(double) > instructions(busy));
 }

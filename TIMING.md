@@ -28,16 +28,18 @@ first CPU observation, not to update the timer itself.
   to the pixel pipeline, not the timer. Each device advances through those
   transitions locally when given a span of unobserved time.
 
-The timer predicts overflow from the divider phase, selected bit and current
+The timer predicts overflow from the free-running CPU phase, selected bit and current
 count, then adds four CPU ticks for reload. ROM fetches can proceed without
 ticking TIMA. For DIV through TAC the bus settles **before** the access, then
-charges its M-cycle. A read can sample zero and end with IF set. A DIV or TAC
-write can cause a falling edge and finish reloading before the next fetch.
+charges its M-cycle. A read can sample zero and end with IF set. A TAC write can
+cause a falling edge. As in Gambatte, a DIV write changes only the origin
+of the displayed counter; it does not reset the TIMA clock.
 
 A TIMA write during the zero interval cancels the reload. At the reload
 boundary the write is lost; a TMA write there updates both registers. The
-v8 timer word still encodes idle as 0 and a pending reload as 1–4 ticks.
-Code 5 records that collision boundary; older builds reject this new value.
+low half of the v8 timer word encodes idle as 0 and a pending reload as 1–4 ticks.
+Code 5 records the collision boundary. The high half records the DIV origin;
+old images have zero there, preserving their shared counter phase.
 
 ### LCD edges on DMG
 
@@ -90,8 +92,11 @@ timing question. It doesn't grant access to locked memory.
 1. [`GameBoy::advance_frame`](src/machine.rs) delegates to `Cpu::run_until`
    until HALT, the blit deadline or the step limit. HALT
    advances to the earlier of the next interaction and the caller's limit,
-   sampling requests after at least one M-cycle. A DMA or STOP stall, unlike
-   HALT, runs to completion even when an interrupt becomes pending.
+   sampling requests after at least one M-cycle. DMA stalls run to completion.
+   An armed CGB STOP instead waits up to 32,768 new-speed M-cycles (32,770
+   switching back to normal). An enabled interrupt wakes it with one extra
+   M-cycle, even if already pending at entry. The reserved v8 header word
+   holds the remaining M-cycles across presentations and restores.
 2. Each CPU access charges an M-cycle. Plain ROM fetches, work/high RAM and
    internal cycles can run ahead inside the window. VRAM and OAM accesses
    synchronize; mapper writes and external RAM need a barrier for clocked

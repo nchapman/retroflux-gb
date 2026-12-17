@@ -6,11 +6,11 @@ use crate::{Buttons, GameBoy};
 /// Nonempty catch-up spans, counted once even if several reasons coincide.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BusWork {
-    /// Base dots spent sleeping in HALT, excluding wake and DMA stalls.
+    /// Base dots spent sleeping in HALT or a speed switch, excluding wake and DMA stalls.
     pub halted_dots: u64,
     /// All catch-ups, including explicit host and speed-switch boundaries.
     pub synchronizations: u64,
-    /// Explicit STOP or VRAM DMA stall intervals, including nested stalls.
+    /// Explicit VRAM DMA stall intervals, including nested stalls.
     pub stall_spans: u64,
     /// Non-stall M-cycle steps with OAM DMA pending or HBlank DMA active.
     pub dma_steps: u64,

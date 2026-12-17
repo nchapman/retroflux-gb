@@ -42,7 +42,6 @@ def observations(trace):
         raise ValueError(f'incomplete speed-switch probe: {trace}')
     for start, end in zip(stops, [stops[1], COUNT]):
         window = events[start + 1:end]
-        # The adapters differ on whether to record the STOP padding byte.
         wake = next(t for t, _, _, kind in window if kind == 0)
         reads = [(addr, value) for _, addr, value, kind in window if kind == 1 and addr >= 0xFF00]
         if tuple(addr for addr, _ in reads) != REGISTERS:
@@ -59,7 +58,8 @@ def main():
     print('case     core    direction   ticks  KEY1 DIV TIMA LY STAT IF (hex)')
     with tempfile.TemporaryDirectory() as tmp:
         game = Path(tmp) / 'probe.gbc'
-        for case, ie, flags in [('masked', 0, 0), ('armed', 4, 0), ('pending', 4, 4)]:
+        for case, ie, flags in [('masked', 0, 0), ('armed', 4, 0), ('pending', 4, 4),
+                                ('vblank', 1, 0)]:
             game.write_bytes(cartridge(ie, flags))
             for core, writer in writers.items():
                 trace = Path(tmp) / f'{case}-{core}.rft'

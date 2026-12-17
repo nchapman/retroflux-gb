@@ -515,7 +515,7 @@ fn save_states_are_rejected_without_touching_the_machine() {
     let mut other_cartridge = state.clone();
     other_cartridge[6] ^= 0xFF;
     let mut reserved_set = state.clone();
-    reserved_set[39] = 1; // Final reserved byte of the header.
+    reserved_set[39] = 1; // A running CPU cannot have a timed STOP wait.
     let mut too_long = state.clone();
     too_long.push(0);
     let cases: Vec<(Vec<u8>, StateError)> = vec![
@@ -699,7 +699,7 @@ fn double_speed_runs_the_cpu_twice_per_base_clock_dot() {
     // CPU gets twice as many M-cycles out of it after the switch.
     let instructions = |switch: bool| {
         let mut gb = native(&speed_rom(switch), Model::Cgb);
-        // The first frame absorbs the 8200-dot stall of the switch itself.
+        // The first frame absorbs the 65,536-dot wait of the switch itself.
         gb.run_cycles(DOTS_PER_FRAME as u32);
         assert_eq!(gb.peek_raw(0xFF4D) & 0x80 != 0, switch, "KEY1 speed bit");
         let before = gb.cpu().instructions;

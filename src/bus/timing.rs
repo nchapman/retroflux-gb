@@ -129,7 +129,16 @@ impl Bus {
         self.synchronize();
     }
 
-    /// Uninterruptible elapsed time (STOP and DMA stalls). Unlike HALT,
+    /// A speed switch can outlast a blit or include DMA stalls. Charge all
+    /// elapsed cycles, not just the interval requested from the scheduler.
+    pub fn wait_for_switch(&mut self, limit: u64, remaining: &mut u16) {
+        let cycle = u64::from(self.m_cycle_dots().0);
+        let end = self.dots + u64::from(*remaining) * cycle;
+        self.halt_until(limit.min(end));
+        *remaining = (end.saturating_sub(self.dots) / cycle) as u16;
+    }
+
+    /// Uninterruptible elapsed time (DMA stalls). Unlike HALT,
     /// interrupts may accumulate but cannot end the stall. Only DMA can
     /// observe another device before the caller regains control.
     pub fn pass_dots(&mut self, dots: u32) {
