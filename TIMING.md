@@ -48,7 +48,7 @@ request is at dot 248. Mode 0 follows one dot later, so a CPU sampling every
 four dots first sees it at 252. Fine scroll delays both edges in **dots**:
 at dot 252 a STAT poll sees mode 0 for SCX 0–3 and mode 3 for 4–7.
 The next OAM request is at dot 452, before mode 2 at the line boundary.
-Moving just the mode read breaks the relative timing measured by Mooneye.
+Keep the request and the readable mode distinct when comparing bus traces.
 
 [Bus-edge tests](src/ppu/tests/timing.rs) also pin the distinct VRAM and OAM
 read/write permissions around LCD enable. [Raster tests](src/ppu/tests/raster.rs)
@@ -189,7 +189,7 @@ When changing a deadline or adding a peripheral:
   **before** settling the batched machine, then compare snapshots at the
   same boundary.
 - Run `mise run verify` and the [separate upstream diagnostic](PLAN.md).
-  Matching the old implementation isn't proof of hardware accuracy.
+  Matching the old implementation isn't proof of agreement with Gambatte.
 - Run `mise run bench` or `mise run bench -- game.gb game.gbc` (raw local
   files, no input). Compare the same machine, profile and digests. The native
   benchmark times SDK frame execution and A/V recording, not loading or

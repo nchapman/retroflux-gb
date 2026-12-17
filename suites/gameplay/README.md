@@ -19,8 +19,9 @@ Each replay task builds the release export under `target/aarch64-apple-darwin/`
 (regardless of `CARGO_TARGET_DIR`) and invokes the sibling `retroflux-lab` CLI.
 No player, network, firmware, user saves or checkpoints are needed to replay.
 Exit **0** means the selected cases matched, **1** means a difference, **2**
-means blocked or invalid. Only `full` measures the whole suite. These are
-strict diagnostics, separate from `check`, `verify` and hardware conformance.
+means blocked or invalid. Only `full` measures the whole suite. Both full locks must match pinned
+Gambatte for acceptance. `verify` includes shorter generated oracle probes;
+`check` needs neither external games nor the oracle.
 
 ## CGB baseline
 

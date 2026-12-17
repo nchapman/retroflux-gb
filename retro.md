@@ -2,7 +2,7 @@
 
 The most useful thing we built on the Game Boy port was a way to ask **when did the two machines first disagree?** A screenshot told us Catrap had a bad pixel. A movie let us reproduce it. A trace and a small test told us which tile a scroll write was allowed to change. Only the last two gave us a rule we could safely apply to every game.
 
-If you're starting another port, use the [Retroflux verification guide](../retroflux/docs/port-verification.md) to set up the experiment. This is what we'd do differently after running it. The [GB handoff](PLAN.md) has the pins and exceptions; the [gameplay log](suites/gameplay/README.md) has the measurements.
+If you're starting another port, use the [Retroflux verification guide](../retroflux/docs/port-verification.md) to set up the experiment. This is what we'd do differently after running it. The [GB handoff](PLAN.md) has the pins and scope; the [gameplay log](suites/gameplay/README.md) has the measurements.
 
 ## Start before the port can boot
 
@@ -13,18 +13,17 @@ If you're starting another port, use the [Retroflux verification guide](../retro
 
 Before implementing the second device, agree on the clock unit, who owns time, what ends a host step and what happens to overshoot. Sketch one instruction that crosses a presentation deadline. Mark the input sample, bus accesses, interrupt decision, video delivery and audio drain. If two people draw different step boundaries, write that test next.
 
-## Keep four results on the scoreboard
+## Separate correctness, integration and speed
 
 | Question | Evidence to keep | What it misses |
 | --- | --- | --- |
 | Does the wrapper preserve the machine? | Native vs export, identical inputs, memory views and cross-restore | A bug shared by both paths |
 | Does it reproduce the selected upstream build? | Self-replays, then strict comparisons from load through every step | Behavior outside those inputs and channels |
-| Does it agree with hardware? | Independent test verdicts on **both** implementations | A shared failure or an untested interaction |
 | Can it sustain playback? | Release trials on the same inputs, slow windows and target-device pacing | Correctness, even when the port wins |
 
 Our neutral comparisons passed before five of six DMG gameplay routes failed. Later, the Color port took less time overall than Gambatte in a paired run while the two still produced different output. Neither result was contradictory. Report the denominator, the first mismatch and anything blocked. An unavailable memory view is not a pass.
 
-When independent evidence supports a departure from upstream, preserve the last matching revision, the evidence, a focused test and the affected channels. If there was never a match, say so. We kept extra Mooneye passes and the HuC3 handshake rather than breaking them to make the reference look authoritative.
+**Port behavior, not structure.** Treat the pinned emulator as the specification. We spent time reconciling conflicting hardware accounts of CGB speed switching. Reading Gambatte's `Memory::stop` and tracing Mario Golf answered the porting question directly: the guest can still be waiting when the frontend presents a frame. Model that wait in Rust; don't copy a class hierarchy or force the whole delay through one instruction. Preserve deterministic quirks, not unsafe host behavior or save corruption.
 
 ## Debug backward from the first bad observation
 
@@ -63,7 +62,7 @@ Reference: revision / binary hash / platform / license and notices
 Start: model / firmware / options / storage / clock / input mapping
 Step: time unit / stop event / overshoot / duplicate output / audio phase
 Route: input and content hashes / reached event and step / replay command
-Evidence: self-replay / native-export / upstream channels / hardware verdicts
+Evidence: self-replay / native-export / upstream channels / lifecycle / blocked observations
 Gap: last match / first differing step, tick and value / blocked observations
 Lifecycle: reset / restore / battery transfer / disk / rejected state
 Performance: build / host / trials / weighting / worst window / output parity

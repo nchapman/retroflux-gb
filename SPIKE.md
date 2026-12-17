@@ -100,10 +100,7 @@ Convert these boundaries to dots with `128 + (ticks - 128) / 2`. Both first step
 
 ## Which STOP behavior should we trust?
 
-**The evidence favors a long, interruptible wait, not our fixed 8,200 dots.** It does not establish an exact timeout, divider phase or behavior with a request already pending. Do not mark this difference as an intentional hardware improvement.
-
-- [Pan Docs, CGB registers](https://gbdev.io/pandocs/CGB_Registers.html) says 2,050 M-cycles and a stopped divider. Its [STOP diagram](https://raw.githubusercontent.com/gbdev/pandocs/master/src/imgs/stop_diagram.svg) instead says roughly `0x20000` T-cycles unless interrupted. These are different durations, not different units for the same duration.
-- AntonioND's [The Cycle-Accurate Game Boy Docs, §3.8](https://github.com/AntonioND/giibiiadvance/blob/master/docs/TCAGBD.pdf) reports a timer measurement of 131,072 − 76 clocks including STOP in both directions and cautions about clock behavior during the switch. This is independent support for the scale, not proof of Gambatte's exact values. We did not run a physical console.
+**Match the pinned Gambatte implementation.** Its `Memory::stop` schedules an interruptible wait. Check `intevent_unhalt`, interrupt dispatch and the blit event in `libgambatte/src/gambatte-memory.cpp` against the traces below. The existing fixed delay is a compatibility gap. No hardware adjudication is needed.
 
 ### Mario Golf crosses a presentation boundary
 
@@ -118,7 +115,7 @@ In a disposable build from `94e6375`, arm a deadline after STOP (65,536 dots int
 | Mario Deluxe audio | 9 | 98 |
 | Zelda DX audio | 2 | 15 |
 
-All other first channel outcomes stayed as in the [frozen baseline](suites/gameplay/README.md#cgb-baseline), including exact Zelda DX video and WRAM across 5,120 steps. Use **all four** `reference_options` from `cgb-v1.json` for `diff --first-per-channel`; default color correction changes the first pixel. Strict result still **0/5**. Native Mooneye counts stayed 63/66 DMG, 51/53 Color and 26/28 mappers. Three paired Color trials measured 52.48 vs 63.16 µs/frame (control rerun 61.68 vs 62.98). Different guest execution means this is not a speedup claim. Experimental BLAKE3: `46c3d44d4801810dfeb40d9cc2661e1a24ab398f7905c32911779cea177e7075`.
+All other first channel outcomes stayed as in the [frozen baseline](suites/gameplay/README.md#cgb-baseline), including exact Zelda DX video and WRAM across 5,120 steps. Use **all four** `reference_options` from `cgb-v1.json` for `diff --first-per-channel`; default color correction changes the first pixel. Strict result still **0/5**. Three paired Color trials measured 52.48 vs 63.16 µs/frame (control rerun 61.68 vs 62.98). Different guest execution means this is not a speedup claim. Experimental BLAKE3: `46c3d44d4801810dfeb40d9cc2661e1a24ab398f7905c32911779cea177e7075`.
 
 ### Reproduce without a game
 
@@ -137,4 +134,4 @@ The synthetic guest keeps IME clear, resets DIV, starts TIMA at `$FE` with TAC=4
 | 4 / 0 (overflow during wait) | 1232 / 1844 | 16408 / 8208 | 1948 / 1948 |
 | 4 / 4 (already pending) | 12 / 16 | 16408 / 8208 | 16 / 16 |
 
-Even matching the masked duration doesn't settle timer phase: the second masked TIMA read was `$7F` upstream vs `$7E` experimentally. Reusing the old-speed event prediction also caused a spurious 3,884-tick first armed wait before the deadline refresh. Next, isolate timer progression from wake timing with a non-timer interrupt and a hardware-readable probe. Require deterministic mid-wait capture/restore and reset, plus the normal regression gates, before shipping a change.
+Even matching the masked duration doesn't settle timer phase: the second masked TIMA read was `$7F` upstream vs `$7E` experimentally. Reusing the old-speed event prediction also caused a spurious 3,884-tick first armed wait before the deadline refresh. Next, isolate timer progression from wake timing with a non-timer interrupt and compare the resulting bus trace with Gambatte. Require deterministic mid-wait capture/restore and reset, plus the normal regression gates, before shipping a change.

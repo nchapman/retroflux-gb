@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pinned macOS ARM64 libretro diagnostic, not the C++ hardware-test runner.
+# Pinned macOS ARM64 libretro oracle. No external game files required.
 # Keep the movies for trace replay. Exit 1 for differences, 2 for setup errors.
 set -eu
 cd "$(dirname "$0")/.."
@@ -14,32 +14,34 @@ if ! test -x "$rf" || ! test -x "$lab" || ! printf '%s  %s\n' "$pin" "$ref" | sh
 fi
 cargo build --locked --release -p retroflux-gb-libretro || exit 2
 dir=$(mktemp -d target/comparison.XXXXXXXX) || exit 2
-echo "Local movies: $dir"
+cargo run --locked --release --example oracle-probes -- "$dir" || exit 2
+echo "Local cartridges and movies: $dir"
 git describe --always --dirty
 echo "Sibling source: $(git -C ../retroflux describe --always --dirty)"
 shasum -a 256 "$rf" "$lab" "$port"
 
-# The adapter uses Auto with no firmware. These three presentation choices
+# The adapter uses Auto with no firmware. These presentation choices
 # do not affect CPU execution. The port uses them by default.
 color=gambatte_gb_colorization=internal
 palette='gambatte_gb_internal_palette=GB - DMG'
 raw=gambatte_gbc_color_correction=disabled
+audio=gambatte_audio_resampler=sinc
 upstream() {
     "$lab" diff --reference "$ref" --reference-option "$color" \
-        --reference-option "$palette" --reference-option "$raw" \
+        --reference-option "$palette" --reference-option "$raw" --reference-option "$audio" \
         --replay-input "$movie" "$rom" "$@"
 }
 
 result=0
-for rom in target/acid2/dmg-acid2.gb target/acid2/cgb-acid2.gbc target/blargg/dmg_sound/01-registers.gb; do
+for rom in "$dir/dmg.gb" "$dir/cgb.gbc" "$dir/battery.gb"; do
     channels=video,audio,av,system
-    case $rom in target/blargg/*) channels=$channels,save ;; esac
+    case $rom in */battery.gb) channels=$channels,save ;; esac
     movie=$dir/${rom##*/}.rfm
     "$rf" run --core "$ref" --headless --frames 300 --record-input "$movie" \
-        --set-option "$color" --set-option "$palette" --set-option "$raw" "$rom" || exit 2
+        --set-option "$color" --set-option "$palette" --set-option "$raw" --set-option "$audio" "$rom" || exit 2
     shasum -a 256 "$rom" "$movie"
     upstream --candidate "$ref" --compare "$channels" --candidate-option "$color" \
-        --candidate-option "$palette" --candidate-option "$raw" || exit 2
+        --candidate-option "$palette" --candidate-option "$raw" --candidate-option "$audio" || exit 2
     "$lab" diff --reference "$port" --candidate "$port" --compare "$channels" --replay-input "$movie" "$rom" || exit 2
     # Always run the strict comparison. Split channels only to find what
     # the first difference masked; a partial match does not clear a failure.

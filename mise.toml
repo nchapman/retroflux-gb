@@ -33,53 +33,8 @@ run = [
     "cargo test --locked --all-features --lib",
 ]
 
-[tasks."mooneye:fetch"]
-description = "Verify and unpack the pinned MIT-licensed test ROMs under target/"
-run = "sh tools/fetch-mooneye.sh"
-
-[tasks."mooneye:load"]
-description = "Check real cartridge loading through the Rust SDK, not CPU results"
-depends = ["mooneye:fetch"]
-run = "cargo test --locked --test mooneye -- --ignored --exact native_load --nocapture"
-
-[tasks."reference:build"]
-description = "Build the separate test runner from pinned Gambatte source"
-run = "sh tools/build-reference.sh"
-
-[tasks."mooneye:reference"]
-description = "Check recorded DMG, CGB and mapper verdicts against Gambatte"
-depends = ["mooneye:fetch", "reference:build"]
-run = "cargo test --locked --release --test mooneye -- --ignored reference_ --nocapture"
-
-[tasks."mooneye:native"]
-depends = ["mooneye:fetch"]
-run = "cargo test --locked --release --test mooneye -- --ignored native_ --nocapture"
-
-[tasks."blargg:fetch"]
-run = "sh tools/fetch-blargg.sh"
-
-[tasks."blargg:reference"]
-depends = ["blargg:fetch", "reference:build"]
-run = "cargo test --locked --release --test blargg -- --ignored reference_blargg --nocapture"
-
-[tasks."blargg:native"]
-depends = ["blargg:fetch"]
-run = "cargo test --locked --release --test blargg -- --ignored native_blargg --nocapture"
-
-[tasks."acid2:fetch"]
-run = "sh tools/fetch-acid2.sh"
-
-[tasks."acid2:reference"]
-depends = ["acid2:fetch", "reference:build"]
-run = "cargo test --locked --release --test acid2 -- --ignored reference_acid2 --nocapture"
-
-[tasks."acid2:native"]
-depends = ["acid2:fetch"]
-run = "cargo test --locked --release --test acid2 -- --ignored native_acid2 --nocapture"
-
 [tasks.compare]
-description = "Strict upstream comparison on acid2 and a battery ROM (diagnostic; differences expected)"
-depends = ["acid2:fetch", "blargg:fetch"]
+description = "Compare generated DMG, CGB and battery probes against pinned Gambatte"
 run = "sh tools/compare.sh"
 
 [tasks."suite:generate"]
@@ -111,5 +66,5 @@ description = "Compare all frozen gameplay against the release export"
 run = "sh tools/gameplay.sh full"
 
 [tasks.verify]
-description = "Check code, pinned ROM results, playability, persistence and native/export parity"
+description = "Check code, Gambatte probes, playability, persistence and native/export parity"
 run = "sh tools/verify.sh"

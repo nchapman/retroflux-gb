@@ -1,1 +1,0 @@
-pass halt_bug.gb

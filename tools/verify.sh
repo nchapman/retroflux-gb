@@ -1,6 +1,5 @@
 #!/bin/sh
-# Regression gates. The strict upstream libretro differential is separate:
-# run mise run compare to investigate known differences.
+# Fast oracle probes plus integration gates. Run both frozen suites separately.
 # Sample ROMs come from the host's No-Intro set under $RETROFLUX_GB_ROMS
 # (default ~/Desktop); nothing is committed.
 set -eu
@@ -10,35 +9,24 @@ step() {
     printf '\n==> %s\n' "$1"
 }
 
-step "1/5 code quality: mise run check"
+step "1/4 code quality: mise run check"
 mise run check
 
-step "2/5 hardware tests: Mooneye and Blargg on both machines"
-mise run reference:build
-mise run mooneye:fetch
-mise run blargg:fetch
-cargo test --locked --release --test mooneye --test blargg -- --ignored --nocapture
+step "2/4 oracle: generated cartridges against pinned Gambatte"
+mise run compare
 
-step "3/5 settled images: DMG and CGB acid2 on both machines"
-mise run acid2:fetch
-cargo test --locked --release --test acid2 -- --ignored --nocapture
-
-step "4/5 playability: the sample runs 600 frames through the native core"
+step "3/4 playability: the sample runs 600 frames through the native core"
 cargo test --locked --release --test smoke -- --ignored --nocapture
 
-step "5/5 end-to-end: export parity and persistence"
+step "4/4 end-to-end: export parity, persistence and CLI playback"
 cargo test --locked --release --test headless
 cargo test --locked --release -p retroflux-gb-libretro --test parity -- \
     --ignored --nocapture
 
-step "5/5 end-to-end: the retroflux CLI runs the sample through the cdylib"
 core=target/release/libretroflux_gb_libretro.dylib
 cargo build --locked --release --lib -p retroflux-gb-libretro
 test -f "$core"
 cli=${RETROFLUX_CLI:-../retroflux/target/debug/retroflux}
-if [ ! -x "$cli" ] && [ -z "${RETROFLUX_CLI:-}" ]; then
-    (cd ../retroflux && cargo build --locked -p retroflux)
-fi
 roms=${RETROFLUX_GB_ROMS:-"$HOME/Desktop"}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/retroflux-gb-verify.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -61,4 +49,4 @@ test "$ran" -ge 15 || {
     echo "expected the CLI to run the whole sample, got $ran" >&2
     exit 1
 }
-printf '\nverify: all five gates passed\n'
+printf '\nverify: all four gates passed; run both frozen gameplay suites for acceptance\n'

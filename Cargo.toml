@@ -25,6 +25,10 @@ name = "bench"
 test = true
 
 [[example]]
+name = "oracle-probes"
+test = true
+
+[[example]]
 name = "rft"
 required-features = ["trace"]
 
