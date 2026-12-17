@@ -219,10 +219,30 @@ from 18,262 to 643 with the same 13 mix changes per frame (rounded,
 measured separately with `stats`). To control for drift, alternate the
 old (`8d3d0c1`) and new builds over four rounds, each against Gambatte.
 With two trials per interval per round, the mean fell from 339 to 195
-µs/frame there, versus about 60 for Gambatte. Across all six routes (one
-full trial per round), the pooled mean fell from 176.4 to 172.9 µs/frame,
-versus about 63 for Gambatte. Unlike the earlier local host, these means
-include every measured frame of every trial; pre-roll is untimed.
+µs/frame there, versus about 60 for Gambatte. Across all six routes (one full trial per round), the pooled mean fell
+from 176.4 to 172.9 µs/frame, versus about 63 for Gambatte.
+
+Profiling Pokémon Red then showed most of the remaining gap in the PPU
+and bus synchronization:
+
+- `Ppu::dots_to_interrupt` only wakes the bus for enabled STAT sources
+  and VBlank (when HDMA is inactive), instead of six deadlines per
+  scanline.
+- `Ppu::advance` batches multi-tile DMG runs directly from VRAM and
+  renders unobserved 456-dot DMG scanlines (including sprites and
+  window) and quiet VBlank lines without stepping dot by dot.
+- `Bus` skips device barriers for Joypad, APU (which tracks its own
+  deferred dot cursor `apu_through`) and clockless cartridge accesses,
+  and fast-paths WRAM/HRAM reads and writes.
+- `GameBoy::advance_frame` keeps non-halted CPU execution in a tight
+  loop inside the active scheduling window.
+
+Across three paired trials of the six frozen routes (56,544 frames), the
+pooled mean fell to **55.78 µs/frame** (median 53.79) versus **63.28
+µs/frame** (median 61.92) for pinned Gambatte (**0.881×**, faster on all
+six routes) with exact parity on all 18,848 frames. Unlike the earlier
+local host, these means include every measured frame of every trial;
+pre-roll is untimed.
 
 ## Counting work separately from wall time
 

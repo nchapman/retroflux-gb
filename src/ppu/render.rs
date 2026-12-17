@@ -103,6 +103,12 @@ impl<T: Copy + Default, const N: usize> Fifo<T, N> {
         (index < self.len).then(|| self.slots[(self.head + index) % N])
     }
 
+    #[inline(always)]
+    pub fn peek(&self, index: usize) -> T {
+        debug_assert!(index < self.len);
+        self.slots[(self.head + index) & (N - 1)]
+    }
+
     pub fn clear(&mut self) {
         self.head = 0;
         self.len = 0;
@@ -140,6 +146,19 @@ impl Fifo<BgPixel> {
         self.head = (self.head + TILE_PIXELS) % self.slots.len();
         self.len -= TILE_PIXELS;
         pixels
+    }
+    #[inline(always)]
+    pub fn write_tile_at(&mut self, offset: usize, pixels: [BgPixel; TILE_PIXELS]) {
+        let start = self.head + offset;
+        let mask = self.slots.len() - 1;
+        for (i, pixel) in pixels.into_iter().enumerate() {
+            self.slots[(start + i) & mask] = pixel;
+        }
+    }
+
+    #[inline(always)]
+    pub fn advance_head(&mut self, count: usize) {
+        self.head = (self.head + count) & (self.slots.len() - 1);
     }
 }
 
@@ -184,6 +203,10 @@ impl Fetcher {
 
     pub fn at_tile_start(&self) -> bool {
         self.step == Some(Step::Map) && self.step_dots == 0
+    }
+
+    pub fn column(&self) -> u8 {
+        self.column
     }
 
     fn read_map(
@@ -286,6 +309,23 @@ impl Fetcher {
         } else {
             0x9000u16.wrapping_add_signed(self.tile as i8 as i16 * 16) + row as u16 * 2
         }
+    }
+
+    /// Restore latches after a multi-tile DMG batch that bypassed `fetch_tile`.
+    #[inline(always)]
+    pub fn finish_batch(&mut self, tile: u8, attributes: u8, low: u8, high: u8, next_column: u8) {
+        self.step = None;
+        self.step_dots = 0;
+        self.tile = tile;
+        self.attributes = attributes;
+        self.low = low;
+        self.high = high;
+        self.column = next_column;
+    }
+
+    #[inline(always)]
+    pub fn dmg_pixels(low: u8, high: u8) -> [BgPixel; TILE_PIXELS] {
+        Self::pixels(low, high, 0)
     }
 
     #[inline(always)]

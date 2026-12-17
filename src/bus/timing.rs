@@ -31,6 +31,11 @@ impl Window {
 }
 
 impl Bus {
+    #[inline(always)]
+    pub(crate) fn window_deadline(&self) -> u64 {
+        self.window.deadline
+    }
+
     /// CPU-side events are measured in T-cycles. Round *up* when crossing
     /// clock domains: never deliver an edge early, even at double speed.
     fn next_deadline(&self) -> u64 {
@@ -44,7 +49,7 @@ impl Bus {
             .ticks_to_interrupt()
             .min(self.serial.ticks_to_interrupt())
             .dots_ceil(self.double_speed);
-        let dots = self.ppu.dots_to_event().min(cpu_deadline.0);
+        let dots = self.ppu.dots_to_interrupt().min(cpu_deadline.0);
         // Blits continue even with the LCD off and bound the catch-up span.
         self.blit.next.min(self.dots + u64::from(dots))
     }
@@ -58,13 +63,22 @@ impl Bus {
         }
     }
 
+    #[inline(always)]
+    pub(super) fn cpu_cycle_no_barrier(&mut self) {
+        let elapsed = self.m_cycle_dots();
+        self.elapse(elapsed);
+        if self.dots >= self.window.deadline {
+            self.synchronize();
+        }
+    }
+
     /// A ROM fetch or plain RAM access cannot observe an intermediate
     /// device state. I/O, VRAM, OAM and cartridge data accesses always can.
     #[inline]
     pub(super) fn cpu_cycle(&mut self, access: Access) -> Dots {
         let elapsed = self.m_cycle_dots();
         self.elapse(elapsed);
-        if access.needs_barrier() || self.dots >= self.window.deadline {
+        if access.needs_barrier(self.cartridge.has_clock()) || self.dots >= self.window.deadline {
             #[cfg(feature = "stats")]
             if self.dots < self.window.deadline {
                 self.work.early_barriers += 1;
@@ -77,9 +91,9 @@ impl Bus {
         elapsed
     }
 
+    #[inline(always)]
     pub fn idle(&mut self) {
-        let dots = self.cpu_cycle(Access::Idle);
-        self.apu.defer(dots);
+        self.cpu_cycle_no_barrier();
     }
 
     /// HALT samples pending requests after at least one M-cycle, even
@@ -100,7 +114,6 @@ impl Bus {
         }
         self.elapse(Dots(dots));
         self.synchronize();
-        self.apu.defer(Dots(dots));
     }
 
     /// Uninterruptible elapsed time (STOP and DMA stalls). Unlike HALT,
@@ -127,7 +140,6 @@ impl Bus {
             self.advance_devices(Dots(span));
             remaining -= span;
         }
-        self.apu.defer(Dots(dots));
     }
 
     /// Settle all due hardware in bus order before sampling a request or

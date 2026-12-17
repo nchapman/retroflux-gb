@@ -338,6 +338,14 @@ impl Cartridge {
         }
     }
 
+    pub fn has_clock(&self) -> bool {
+        match &self.mapper {
+            Mapper::Mbc3(mbc) => mbc.rtc.is_some(),
+            Mapper::HuC3(_) => true,
+            _ => false,
+        }
+    }
+
     pub fn huc3_mut(&mut self) -> Option<&mut huc3::Huc3> {
         match &mut self.mapper {
             Mapper::HuC3(huc3) => Some(huc3),

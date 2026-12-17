@@ -340,3 +340,117 @@ fn event_bounds_never_skip_an_interrupt_or_hdma_edge() {
         }
     }
 }
+
+#[test]
+fn interrupt_bounds_never_skip_an_interrupt() {
+    for (model, lead) in [(Model::Dmg, 4), (Model::Cgb, 4), (Model::Cgb, 2)] {
+        for (stat, lyc) in [
+            (0, 0),
+            (STAT_VBLANK_INT, 0),
+            (STAT_LYC_INT, 0),
+            (STAT_LYC_INT, 1),
+            (STAT_LYC_INT, 72),
+            (STAT_LYC_INT, 144),
+            (STAT_LYC_INT, 153),
+            (STAT_LYC_INT, 200),
+            (STAT_LYC_INT | STAT_VBLANK_INT, 144),
+            (STAT_OAM_INT, 0),
+            (STAT_HBLANK_INT, 0),
+        ] {
+            let mut reference = Ppu::new(model);
+            let mut irq = Interrupts::default();
+            reference.write_lcdc(0, &mut irq, lead);
+            reference.write(0xFF45, lyc, &mut irq);
+            reference.write(0xFF41, stat, &mut irq);
+            assert_eq!(reference.dots_to_interrupt(), u32::MAX);
+            reference.write_lcdc(0xb3, &mut irq, lead);
+            let mut batched = reference.clone();
+            let mut deadline = 0;
+            let mut previous = 0;
+            for dot in 1..=70_224u32 {
+                let bound = reference.dots_to_interrupt();
+                assert!(bound > 0);
+                deadline = deadline.max(dot - 1 + bound);
+                irq.flagged = 0;
+                reference.tick(&mut irq);
+                if irq.flagged != 0 {
+                    assert!(
+                        deadline <= dot,
+                        "{model:?} stat={stat:#x} lyc={lyc}: {deadline} past {dot}"
+                    );
+                    let mut actual = Interrupts::default();
+                    batched.advance(Dots(dot - previous - 1), &mut actual);
+                    assert_eq!(actual.flagged, 0);
+                    batched.advance(Dots(1), &mut actual);
+                    assert_eq!(actual, irq);
+                    previous = dot;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn full_dmg_lines_match_dot_pipeline_for_scroll_window_and_sprites() {
+    for (bg_enable, obj_8x16, scx, wx, stat) in [
+        (true, false, 0, 255, 0),
+        (true, false, 5, 57, STAT_LYC_INT),
+        (true, true, 7, 2, STAT_OAM_INT),
+        (false, false, 3, 7, 0),
+    ] {
+        let mut reference = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        let mut lcdc = 0x80 | LCDC_OBJ_ENABLE | LCDC_WIN_ENABLE;
+        if bg_enable {
+            lcdc |= LCDC_BG_ENABLE;
+        }
+        if obj_8x16 {
+            lcdc |= LCDC_OBJ_8X16;
+        }
+        reference.write_lcdc(lcdc, &mut irq, 4);
+        reference.write(0xFF41, stat, &mut irq);
+        reference.write(0xFF42, 3, &mut irq); // SCY
+        reference.write(0xFF43, scx, &mut irq);
+        reference.write(0xFF45, 2, &mut irq); // LYC
+        reference.write(0xFF47, 0xE4, &mut irq); // BGP
+        reference.write(0xFF48, 0xD2, &mut irq); // OBP0
+        reference.write(0xFF49, 0x6C, &mut irq); // OBP1
+        reference.write(0xFF4A, 1, &mut irq); // WY
+        reference.write(0xFF4B, wx, &mut irq);
+        for (i, byte) in reference.vram.iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(37).wrapping_add((i >> 7) as u8);
+        }
+        // Overlapping sprites at x=24 (higher priority behind BG, lower priority in front),
+        // clipped left edge (x=4), flipped right edge (x=164), and off-screen (x=0, 168).
+        let sprites: [[u8; 4]; 6] = [
+            [16, 24, 1, 0x80],  // behind BG, OBP0, OAM 0
+            [16, 24, 2, 0x10],  // in front, OBP1, OAM 1 (must stay hidden behind OAM 0)
+            [16, 4, 3, 0x20],   // X-flipped, clipped left
+            [16, 164, 4, 0x60], // X+Y-flipped, clipped right
+            [16, 0, 5, 0x00],   // off-screen left
+            [16, 168, 6, 0x00], // off-screen right
+        ];
+        for (i, entry) in sprites.iter().enumerate() {
+            reference.oam[i * 4..i * 4 + 4].copy_from_slice(entry);
+        }
+        let mut batched = reference.clone();
+        // Advance 4 full visible lines (4 * 456 dots) so full-line DMG path runs.
+        let span = 4 * u32::from(DOTS_PER_LINE);
+        let mut expected_irq = Interrupts::default();
+        for _ in 0..span {
+            reference.tick(&mut expected_irq);
+        }
+        let mut actual_irq = Interrupts::default();
+        batched.advance(Dots(span), &mut actual_irq);
+        assert_eq!(actual_irq, expected_irq);
+        assert_eq!(batched.frame(), reference.frame());
+        assert_eq!(batched.dmg_pixels, reference.dmg_pixels);
+        assert_eq!(batched.line, reference.line);
+        assert_eq!(batched.dot, reference.dot);
+        assert_eq!(batched.ly, reference.ly);
+        assert_eq!(batched.window_line, reference.window_line);
+        assert_eq!(batched.window_triggered, reference.window_triggered);
+        assert_eq!(batched.lyc_match, reference.lyc_match);
+        assert_eq!(batched.stat_line, reference.stat_line);
+    }
+}

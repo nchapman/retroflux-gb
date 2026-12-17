@@ -200,6 +200,7 @@ impl GameBoy {
             self.run_one(limit);
         }
         self.bus.synchronize();
+        self.bus.sync_apu_to(self.bus.dots());
     }
 
     /// One instruction or a halted span through the next event, including
@@ -276,7 +277,8 @@ impl GameBoy {
         Some(self.dots())
     }
 
-    /// Run a single unit for either SDK playback or movie tracing.
+    /// Run a single unit for movie tracing.
+    #[cfg(feature = "trace")]
     pub(crate) fn run_frame_unit(&mut self, start: u64) -> bool {
         let presented = self.run_one(start + MAX_STEP_DOTS);
         let elapsed = self.dots() - start;
@@ -284,18 +286,59 @@ impl GameBoy {
             return false;
         }
         self.bus.synchronize();
+        self.bus.sync_apu_to(self.bus.dots());
         self.frame_lead += elapsed as i64 - DOTS_PER_FRAME as i64;
         true
     }
 
     pub(crate) fn advance_frame(&mut self, buttons: Buttons) {
-        if let Some(start) = self.begin_frame(buttons) {
-            while !self.run_frame_unit(start) {}
+        let Some(start) = self.begin_frame(buttons) else {
+            return;
+        };
+        let limit = start + MAX_STEP_DOTS;
+        loop {
+            if self.cpu.halted {
+                self.bus.halt_until(limit);
+                if self.bus.interrupts().pending() != 0 {
+                    // Gambatte charges one more CPU M-cycle to wake the CGB.
+                    if self.model.is_cgb() {
+                        self.bus.idle();
+                    }
+                    self.cpu.halted = false;
+                    if self.cpu.ime
+                        && let Some(vector) = self.bus.interrupts_mut().acknowledge()
+                    {
+                        self.cpu.service_interrupt(&mut self.bus, vector);
+                    }
+                }
+            } else {
+                loop {
+                    self.cpu.step(&mut self.bus);
+                    if !self.cpu.halted
+                        && !core::mem::take(&mut self.cpu.ei_defer)
+                        && self.cpu.ime
+                        && let Some(vector) = self.bus.interrupts_mut().acknowledge()
+                    {
+                        self.cpu.service_interrupt(&mut self.bus, vector);
+                    }
+                    if self.cpu.halted || self.bus.dots() >= limit.min(self.bus.window_deadline()) {
+                        break;
+                    }
+                }
+            }
+            let presented = self.bus.take_blit();
+            let elapsed = self.dots() - start;
+            if presented || elapsed >= MAX_STEP_DOTS {
+                self.bus.synchronize();
+                self.bus.sync_apu_to(self.bus.dots());
+                self.frame_lead += elapsed as i64 - DOTS_PER_FRAME as i64;
+                return;
+            }
         }
     }
 
     /// The APU carries fractional samples. A duplicate produces none.
     pub(crate) fn frame_audio(&mut self) -> Vec<[i16; 2]> {
-        self.bus.apu.drain_samples(usize::MAX)
+        self.bus.drain_audio_samples(usize::MAX)
     }
 }

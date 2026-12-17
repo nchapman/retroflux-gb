@@ -152,6 +152,7 @@ impl Cpu {
         self.fetch(bus)
     }
 
+    #[inline(always)]
     fn fetch_word(&mut self, bus: &mut Bus) -> u16 {
         let low = self.fetch(bus);
         let high = self.fetch(bus);
@@ -159,12 +160,14 @@ impl Cpu {
     }
 
     /// JR n: the taken jump spends a third M-cycle, like every other branch.
+    #[inline(always)]
     fn relative_jump(&mut self, bus: &mut Bus) {
         let offset = self.fetch(bus) as i8;
         bus.idle();
         self.pc = self.pc.wrapping_add_signed(offset as i16);
     }
 
+    #[inline(always)]
     fn push(&mut self, bus: &mut Bus, value: u16) {
         self.sp = self.sp.wrapping_sub(1);
         bus.write(self.sp, (value >> 8) as u8);
@@ -172,6 +175,7 @@ impl Cpu {
         bus.write(self.sp, value as u8);
     }
 
+    #[inline(always)]
     fn pop(&mut self, bus: &mut Bus) -> u16 {
         let low = bus.read(self.sp);
         self.sp = self.sp.wrapping_add(1);
@@ -181,6 +185,7 @@ impl Cpu {
     }
 
     /// Register or `(HL)` selected by an opcode's low three bits.
+    #[inline(always)]
     fn read_operand(&mut self, bus: &mut Bus, index: u8) -> u8 {
         match index {
             0 => self.b,
@@ -194,6 +199,7 @@ impl Cpu {
         }
     }
 
+    #[inline(always)]
     fn write_operand(&mut self, bus: &mut Bus, index: u8, value: u8) {
         match index {
             0 => self.b = value,
@@ -207,6 +213,7 @@ impl Cpu {
         }
     }
 
+    #[inline(always)]
     fn condition(&self, index: u8) -> bool {
         match index {
             0 => self.f & FLAG_Z == 0,
@@ -216,11 +223,13 @@ impl Cpu {
         }
     }
 
+    #[inline(always)]
     fn set_flags(&mut self, zero: bool, subtract: bool, half: bool, carry: bool) {
         self.f = flags(zero, subtract, half, carry);
     }
 
     /// Execute one instruction. The caller handles HALT and interrupts.
+    #[inline(always)]
     pub fn step(&mut self, bus: &mut Bus) {
         self.instructions += 1;
         let opcode = self.fetch_opcode(bus);

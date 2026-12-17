@@ -40,18 +40,25 @@ const SPEED_SWITCH_DOTS: u32 = 2050 * CpuTicks::M_CYCLE.dots_ceil(false).0;
 enum Access {
     Read(u16),
     Write(u16),
-    Idle,
 }
 
 impl Access {
-    fn needs_barrier(self) -> bool {
+    #[inline(always)]
+    fn needs_barrier(self, cartridge_has_clock: bool) -> bool {
         match self {
-            Self::Idle => false,
-            // ROM reads are stable; writes may change the cartridge mapping.
+            // ROM reads are stable; ROM writes and cartridge RAM only
+            // interact with time when the cartridge carries an RTC/HuC3.
             Self::Read(0x0000..=0x7fff) => false,
+            Self::Write(0x0000..=0x7fff)
+            | Self::Read(0xa000..=0xbfff)
+            | Self::Write(0xa000..=0xbfff) => cartridge_has_clock,
             // WRAM and its echo, then HRAM.
             Self::Read(0xc000..=0xfdff | 0xff80..=0xfffe)
             | Self::Write(0xc000..=0xfdff | 0xff80..=0xfffe) => false,
+            // Joypad and APU have no PPU/timer/serial dependency; APU
+            // maintains its own deferred clock.
+            Self::Read(0xff00 | APU_START..=APU_END)
+            | Self::Write(0xff00 | APU_START..=APU_END) => false,
             // IE reads are passive, but writes affect interrupt arbitration.
             Self::Read(0xffff) => false,
             _ => true,
@@ -87,6 +94,8 @@ pub struct Bus {
     pub(crate) probe: Option<crate::trace::Probe>,
     /// Base-clock dots since power-on; four per M-cycle, two at double speed.
     dots: u64,
+    /// Base-clock dots already deferred into `self.apu`.
+    apu_through: u64,
     window: Window,
     #[cfg(feature = "stats")]
     pub(crate) work: crate::stats::BusWork,
@@ -116,6 +125,7 @@ impl Bus {
             #[cfg(feature = "trace")]
             probe: None,
             dots: 0,
+            apu_through: 0,
             window: Window::closed(0),
             #[cfg(feature = "stats")]
             work: Default::default(),
@@ -199,20 +209,42 @@ impl Bus {
 
     // ----- CPU access ---------------------------------------------------------
 
-    #[inline]
+    #[inline(always)]
+    pub(crate) fn sync_apu_to(&mut self, target: u64) {
+        if target > self.apu_through {
+            let elapsed = (target - self.apu_through) as u32;
+            self.apu_through = target;
+            self.apu.defer(Dots(elapsed));
+        }
+    }
+
+    pub(crate) fn drain_audio_samples(&mut self, max: usize) -> Vec<[i16; 2]> {
+        self.sync_apu_to(self.dots);
+        self.apu.drain_samples(max)
+    }
+
+    #[inline(always)]
     pub fn read(&mut self, address: u16) -> u8 {
         #[cfg(feature = "trace")]
         let ticks = self.probe.as_ref().map(|probe| probe.ticks);
-        // Keep instruction fetches out of the device decoder. Check
-        // contention *after* the cycle, which can start or finish DMA.
-        let (value, elapsed) = if address < 0x8000 {
-            let elapsed = self.cpu_cycle(Access::Read(address));
-            let value = if self.dma.is_blocking() {
+        let value = if address < 0x8000 {
+            self.cpu_cycle_no_barrier();
+            if self.dma.is_blocking() {
                 self.peek(address)
             } else {
                 self.cartridge.read_rom(address)
-            };
-            (value, elapsed)
+            }
+        } else if (0xC000..=0xFDFF).contains(&address) {
+            self.cpu_cycle_no_barrier();
+            if self.dma.is_blocking() {
+                self.peek(address)
+            } else {
+                self.wram[self.wram_offset(address)]
+            }
+        } else if (0xFF80..=0xFFFE).contains(&address) {
+            // HRAM is never blocked by OAM DMA.
+            self.cpu_cycle_no_barrier();
+            self.hram[(address - 0xFF80) as usize]
         } else {
             self.read_device(address)
         };
@@ -220,29 +252,50 @@ impl Bus {
         if let (Some(probe), Some(ticks)) = (&mut self.probe, ticks) {
             probe.read(ticks, address, value);
         }
-        self.apu.defer(elapsed);
         value
     }
 
-    fn read_device(&mut self, address: u16) -> (u8, Dots) {
+    fn read_device(&mut self, address: u16) -> u8 {
         // DIV and TIMA are sampled before this M-cycle's ticks. In
         // particular, reading zero on overflow can end with IF set.
         if TIMER_REGISTERS.contains(&address) {
             self.synchronize();
-            return (self.peek(address), self.cpu_cycle(Access::Read(address)));
+            let value = self.peek(address);
+            self.cpu_cycle(Access::Read(address));
+            return value;
         }
         let elapsed = self.cpu_cycle(Access::Read(address));
         if (APU_START..=APU_END).contains(&address) {
+            self.sync_apu_to(self.dots - u64::from(elapsed.0));
             self.apu.flush();
         }
-        (self.peek(address), elapsed)
+        self.peek(address)
     }
 
+    #[inline(always)]
     pub fn write(&mut self, address: u16, value: u8) {
         #[cfg(feature = "trace")]
         if let Some(probe) = &mut self.probe {
             probe.write(address, value);
         }
+        if (0xC000..=0xFDFF).contains(&address) {
+            self.cpu_cycle_no_barrier();
+            if self.dma.is_blocking() {
+                let write_dot = self.dots - u64::from(self.m_cycle_dots().0);
+                self.poke_at(address, value, write_dot);
+            } else {
+                let offset = self.wram_offset(address);
+                self.wram[offset] = value;
+            }
+        } else if (0xFF80..=0xFFFE).contains(&address) {
+            self.cpu_cycle_no_barrier();
+            self.hram[(address - 0xFF80) as usize] = value;
+        } else {
+            self.write_device(address, value);
+        }
+    }
+
+    fn write_device(&mut self, address: u16, value: u8) {
         let write_dot = self.dots;
         // A falling edge caused by this write can finish reloading
         // before the CPU decides whether to fetch another opcode.
@@ -251,9 +304,8 @@ impl Bus {
             self.poke_at(address, value, write_dot);
             self.idle();
         } else {
-            let elapsed = self.cpu_cycle(Access::Write(address));
+            self.cpu_cycle(Access::Write(address));
             self.poke_at(address, value, write_dot);
-            self.apu.defer(elapsed);
         }
     }
 
@@ -381,11 +433,32 @@ impl Bus {
     }
 
     fn write_io(&mut self, address: u16, value: u8, write_dot: u64) {
+        // Joypad, APU, SVBK and unused CGB registers cannot move a
+        // PPU/timer/serial/DMA deadline; avoid closing the window for them.
+        match address {
+            0xFF00 => {
+                self.joypad.write(value);
+                return;
+            }
+            APU_START..=APU_END => {
+                self.sync_apu_to(write_dot);
+                self.apu.write((address - APU_START) as usize, value);
+                return;
+            }
+            0xFF70 if self.model.is_cgb() => {
+                self.wram_bank = (value & 7) as usize;
+                return;
+            }
+            0xFF72..=0xFF77 if self.model.is_cgb() => {
+                self.cgb_unused[usize::from(address - 0xFF72)] = value;
+                return;
+            }
+            _ => {}
+        }
         // A write can move a deadline earlier, including starting DMA.
         // Reopen the window only after the next cycle sees the new state.
         self.window = Window::closed(self.dots);
         match address {
-            0xFF00 => self.joypad.write(value),
             0xFF01 => self.serial.write_sb(value),
             0xFF02 => self.serial.write_sc(value),
             0xFF04 => self.timer.write_div(&mut self.interrupts),
@@ -393,7 +466,6 @@ impl Bus {
             0xFF06 => self.timer.write_tma(value),
             0xFF07 => self.timer.write_tac(value, &mut self.interrupts),
             0xFF0F => self.interrupts.flagged = value & 0x1F,
-            APU_START..=APU_END => self.apu.write((address - APU_START) as usize, value),
             0xFF46 => self.dma.start(value),
             0xFF40 => {
                 let was_enabled = self.ppu.lcd_enabled();
@@ -446,6 +518,7 @@ impl Bus {
     /// Soft reset restores volatile memory but leaves cartridge RAM intact.
     pub fn reset(&mut self) {
         self.apu = Apu::new(self.model);
+        self.apu_through = self.dots;
         self.joypad = Joypad::default();
         self.ppu.reset();
         self.window = Window::closed(self.dots);
@@ -497,7 +570,13 @@ impl Bus {
         writer.put_slice(&self.hram);
         writer.put(self.double_speed);
         writer.put(self.speed_switch_armed);
-        self.apu.save(writer);
+        if self.dots > self.apu_through {
+            let mut apu = self.apu.clone();
+            apu.defer(Dots((self.dots - self.apu_through) as u32));
+            apu.save(writer);
+        } else {
+            self.apu.save(writer);
+        }
         writer.put(self.dots);
         writer.put(self.blit.next);
         writer.put(self.blit.blank);
@@ -533,6 +612,7 @@ impl Bus {
         self.speed_switch_armed = reader.get()?;
         self.apu.load(reader)?;
         self.dots = reader.get()?;
+        self.apu_through = self.dots;
         self.window = Window::closed(self.dots);
         self.blit.next = reader.get()?;
         self.blit.blank = reader.get()?;
