@@ -12,6 +12,94 @@ fn guest(model: Model, code: &[u8]) -> GameBoy {
     GameBoy::new(&image, ModelPreference::Force(model)).unwrap()
 }
 
+// Running to a distant horizon must agree with observing every instruction
+// and every halted M-cycle, including the entirety of a partially drawn line.
+#[test]
+fn execution_horizon_does_not_change_hardware_state() {
+    for model in [Model::Dmg, Model::Cgb] {
+        for program in [
+            &[0x76][..],               // sleep through presentation deadlines
+            &[0xaf, 0xe0, 0x40, 0x76], // LCD off, no possible interrupt
+            &[
+                0x3e, 1, 0xe0, 0x4d, 0x10, 0, // CGB double speed
+                0x3e, 12, 0xea, 0xff, 0xff, // enable timer and serial
+                0x3e, 0x83, 0xe0, 2, // internal transfer
+                0x3e, 5, 0xe0, 7, // fast TIMA
+                0xaf, 0xe0, 0x0f, 0x76, 0x18, 0xfa, // clear IF, HALT, repeat
+            ],
+            &[
+                0x3e, 0x80, 0xe0, 0x55, // arm HBlank DMA on CGB
+                0x3e, 0x80, 0xe0, 0x46, // VRAM -> OAM; keep ROM fetches uncontended
+                0xf0, 0x44, 0xe0, 0x43, 0x18, 0xfa, // LY -> SCX during scanout
+            ],
+            QUICK_TOGGLE,
+        ] {
+            let mut batched = guest(model, program);
+            let mut observed = batched.clone();
+            let mut expected = vec![0; GameBoy::SAVE_STATE_BYTES];
+            let mut actual = expected.clone();
+            for budget in [1, 27, 126, 509, 4123, 8291, 70001, 142931] {
+                let target = observed.dots() + budget;
+                while observed.dots() < target {
+                    observed.run_cycles(1);
+                }
+                batched.run_cycles(budget as u32);
+                observed.save_state(&mut expected).unwrap();
+                batched.save_state(&mut actual).unwrap();
+                assert_eq!(
+                    actual.iter().zip(&expected).position(|(a, b)| a != b),
+                    None,
+                    "first different byte: {model:?} {program:02x?} at {target}"
+                );
+                batched.restore_state(&actual).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
+fn version_eight_restores_overlapping_dma_during_timer_reload() {
+    let mut gb = guest(Model::Cgb, &[0x76]);
+    gb.bus.write(0xc000, 0x5a);
+    gb.bus.write(0xff51, 0xc0);
+    gb.bus.write(0xff55, 0x80); // copy WRAM to VRAM at the first HBlank
+    gb.run_cycles(4508 - gb.dots() as u32);
+    assert!(gb.cpu().halted);
+    // Drive the bus directly while the CPU sleeps. Line zero begins at
+    // 4400; both transfers are armed during drawing, before mode 0.
+    gb.bus.write(0xff46, 0xc0);
+    gb.bus.write(0xff04, 0);
+    gb.bus.write(0xff05, 0xff);
+    gb.bus.write(0xff07, 5);
+    gb.run_cycles(8);
+    assert_eq!(gb.dots(), 4532);
+    assert_eq!(gb.peek(0xff05), 0);
+    assert_eq!(gb.peek(0xff0f) & 4, 0);
+
+    let mut bytes = vec![0; GameBoy::SAVE_STATE_BYTES];
+    gb.save_state(&mut bytes).unwrap();
+    // Digests from 840d258, before deferred device synchronization.
+    assert_eq!(
+        blake3::hash(&bytes).to_hex().as_str(),
+        "2c0aeff7e2742fe48ad6b217d6e97518af0d5ad3b01780d0be533d93c79ca21b"
+    );
+    let mut resumed = guest(Model::Cgb, &[0x76]);
+    resumed.restore_state(&bytes).unwrap();
+    resumed.run_cycles(120);
+    assert_eq!(resumed.dots(), 4652);
+    assert_eq!(resumed.peek(0xff0f) & 4, 4);
+    assert_eq!(resumed.peek(0xff55), 0);
+    resumed.run_cycles(4);
+    assert_eq!(resumed.dots(), 4656 + 32);
+    assert_eq!(resumed.peek(0xff55), 0xff);
+    assert_eq!(resumed.peek_raw(0x8000), 0x5a);
+    resumed.save_state(&mut bytes).unwrap();
+    assert_eq!(
+        blake3::hash(&bytes).to_hex().as_str(),
+        "9fcfc99b76641126929653fe2e09eb04f2dac2678c272eacd933af4519850796"
+    );
+}
+
 // The same loop on DMG and CGB stops at different first mode-1
 // events. Values are the next-fetch ticks from the pinned adapter.
 #[test]

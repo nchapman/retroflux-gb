@@ -1,11 +1,12 @@
-//! Memory bus. Every CPU access advances one M-cycle and, with it, every
-//! timed component: the LCD controller, audio, timer, serial port and OAM DMA.
-//! The bus is where the machine's clock lives.
+//! Timed memory access and address decoding. The bus owns the base-dot
+//! timeline; timing coordinates device deadlines and synchronization.
 
 mod blit;
+mod timing;
 mod wram;
 
 use blit::BlitClock;
+use timing::Window;
 
 use crate::apu::Apu;
 use crate::cartridge::Cartridge;
@@ -19,14 +20,12 @@ use crate::serial::Serial;
 use crate::state::{Reader, StateError, StateValue, Writer};
 use crate::timer::Timer;
 
-/// T-cycles in one M-cycle at normal speed.
+/// CPU T-cycles per machine cycle at either speed.
 pub const CYCLES_PER_M_CYCLE: u32 = 4;
 const WRAM_BANK_SIZE: usize = 0x1000;
 const WRAM_BANKS: usize = 8;
 /// Base-clock T-cycles the CPU is held after a CGB speed switch.
 const SPEED_SWITCH_DOTS: u32 = 8200;
-/// T-cycles the machine clock advances in one step, at any CPU speed.
-const CLOCK_STEP: u32 = CYCLES_PER_M_CYCLE;
 
 #[derive(Clone, Debug)]
 pub struct Bus {
@@ -56,6 +55,7 @@ pub struct Bus {
     pub(crate) probe: Option<crate::trace::Probe>,
     /// Base-clock dots since power-on; four per M-cycle, two at double speed.
     dots: u64,
+    window: Window,
     blit: BlitClock,
 }
 
@@ -82,6 +82,7 @@ impl Bus {
             #[cfg(feature = "trace")]
             probe: None,
             dots: 0,
+            window: Window::default(),
             blit: BlitClock::post_boot(model, 0),
         };
         bus.enter_post_boot_state();
@@ -112,6 +113,10 @@ impl Bus {
     }
 
     pub(crate) fn take_blit(&mut self) -> bool {
+        if self.dots < self.blit.next {
+            return false;
+        }
+        self.synchronize();
         self.blit.take(self.dots, &mut self.ppu)
     }
 
@@ -129,57 +134,6 @@ impl Bus {
     /// CPU cycles per base-clock dot: 1, or 2 in double speed.
     fn speed(&self) -> u32 {
         if self.double_speed { 2 } else { 1 }
-    }
-
-    // ----- Clock --------------------------------------------------------------
-
-    /// Pass one M-cycle of CPU time.
-    pub fn idle(&mut self) {
-        self.pass_dots(self.cycles_per_m_cycle());
-    }
-
-    /// Advance the machine clock by a whole number of M-cycles in dots. The
-    /// LCD, HDMA, audio and the cartridge clocks run on the base clock; the
-    /// CPU-side units — timer, serial, OAM DMA — see every dot as CPU time,
-    /// which is what makes them twice as fast at double speed. The step is
-    /// one M-cycle: four dots at normal speed, two at double speed.
-    pub fn pass_dots(&mut self, dots: u32) {
-        self.pass_dots_without_audio(dots);
-        self.apu.tick(dots);
-    }
-
-    /// [`Self::pass_dots`] minus the audio clock, for the access paths. A
-    /// register access reaches the APU at the *start* of its M-cycle, with
-    /// the APU ticking after it: the convention Gambatte's hardware-measured
-    /// sound timings are expressed in, so they carry over unchanged.
-    fn pass_dots_without_audio(&mut self, dots: u32) {
-        let step = self.cycles_per_m_cycle();
-        for _ in 0..dots / step {
-            #[cfg(feature = "trace")]
-            if let Some(probe) = &mut self.probe {
-                probe.ticks += CLOCK_STEP as u64;
-            }
-            self.dots += step as u64;
-            for _ in 0..step {
-                self.ppu.tick(&mut self.interrupts);
-            }
-            self.timer.tick(CLOCK_STEP, &mut self.interrupts);
-            self.serial.tick(CLOCK_STEP, &mut self.interrupts);
-            if let Some(rtc) = self.cartridge.rtc_mut() {
-                rtc.tick(step);
-            }
-            if let Some(huc3) = self.cartridge.huc3_mut() {
-                huc3.tick(step);
-            }
-            if let Some((source, index)) = self.dma.step() {
-                self.ppu.oam[index] = self.peek_raw(source);
-            }
-            if self.ppu.take_hdma_request() {
-                let mut hdma = core::mem::take(&mut self.hdma);
-                hdma.hblank(self);
-                self.hdma = hdma;
-            }
-        }
     }
 
     /// Read for a DMA engine: VRAM and anything above work RAM read as $FF.
@@ -202,6 +156,8 @@ impl Bus {
     /// STOP on CGB with KEY1 armed switches between normal and double speed.
     pub fn speed_switch_requested(&mut self) {
         if self.model.is_cgb() && self.speed_switch_armed {
+            // Settle elapsed CPU cycles at the old rate.
+            self.synchronize();
             self.double_speed = !self.double_speed;
             self.speed_switch_armed = false;
             self.blit
@@ -216,14 +172,17 @@ impl Bus {
     pub fn read(&mut self, address: u16) -> u8 {
         #[cfg(feature = "trace")]
         let ticks = self.probe.as_ref().map(|probe| probe.ticks);
-        let step = self.cycles_per_m_cycle();
-        self.pass_dots_without_audio(step);
+        let barrier = matches!(address, 0x8000..=0xbfff | 0xfe00..=0xff7f);
+        let step = self.cpu_cycle(barrier);
+        if (0xff10..=0xff3f).contains(&address) {
+            self.apu.flush();
+        }
         let value = self.peek(address);
         #[cfg(feature = "trace")]
         if let (Some(probe), Some(ticks)) = (&mut self.probe, ticks) {
             probe.read(ticks, address, value);
         }
-        self.apu.tick(step);
+        self.apu.defer(step);
         value
     }
 
@@ -232,11 +191,11 @@ impl Bus {
         if let Some(probe) = &mut self.probe {
             probe.write(address, value);
         }
-        let step = self.cycles_per_m_cycle();
         let write_dot = self.dots;
-        self.pass_dots_without_audio(step);
+        let barrier = !matches!(address, 0xc000..=0xfdff | 0xff80..=0xfffe);
+        let step = self.cpu_cycle(barrier);
         self.poke_at(address, value, write_dot);
-        self.apu.tick(step);
+        self.apu.defer(step);
     }
 
     /// Read without advancing time, honouring an OAM DMA transfer in progress.
@@ -362,6 +321,9 @@ impl Bus {
     }
 
     fn write_io(&mut self, address: u16, value: u8, write_dot: u64) {
+        // A write can move a deadline earlier, including starting DMA.
+        // Reopen the window only after the next cycle sees the new state.
+        self.window = Window::closed(self.dots);
         match address {
             0xFF00 => self.joypad.write(value),
             0xFF01 => self.serial.write_sb(value),
@@ -426,6 +388,7 @@ impl Bus {
         self.apu = Apu::new(self.model);
         self.joypad = Joypad::default();
         self.ppu.reset();
+        self.window = Window::closed(self.dots);
         self.blit = BlitClock::post_boot(self.model, self.dots);
         self.cartridge.reset_mapper();
         self.dma = OamDma::post_boot(self.model);
@@ -509,6 +472,7 @@ impl Bus {
         self.speed_switch_armed = reader.get()?;
         self.apu.load(reader)?;
         self.dots = reader.get()?;
+        self.window = Window::closed(self.dots);
         self.blit.next = reader.get()?;
         self.blit.blank = reader.get()?;
         if !self.blit.valid_at(self.dots)
@@ -962,6 +926,7 @@ mod tests {
         for _ in 0..(4 + 60 + 456 + 8) / 4 {
             bus.idle();
         }
+        bus.synchronize();
         assert_eq!(bus.peek_raw(0xFF44), 1, "LY advanced one line");
         assert_eq!(
             bus.peek_raw(0xFF41) & 0x03,
@@ -987,6 +952,7 @@ mod tests {
         for _ in 0..crate::DOTS_PER_SECOND / 4 {
             bus.idle();
         }
+        bus.synchronize();
         // The mapped registers are the latched copy of the live ones.
         bus.poke_raw(0x6000, 0x00);
         bus.poke_raw(0x6000, 0x01);

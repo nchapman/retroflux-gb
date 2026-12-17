@@ -1,12 +1,13 @@
-//! LCD controller. One [`Ppu::tick`] is one T-cycle (dot); the controller walks
-//! 154 lines of 456 dots, scans OAM, fetches tiles into FIFOs and mixes
-//! sprites over the background one pixel per dot.
+//! LCD controller. [`Ppu::advance`] batches unobserved spans; [`Ppu::tick`]
+//! resolves one base-clock dot. Each of the 144 visible lines scans OAM,
+//! fetches tiles into FIFOs and mixes sprites over the background.
 //!
 //! Timing constants are named so they can be checked against Mooneye's
 //! `ppu/*timing*` tests rather than buried in the loop.
 
 pub(crate) mod palette;
 mod render;
+mod timing;
 
 use crate::interrupt::{Interrupts, STAT, VBLANK};
 use crate::model::Model;
@@ -685,7 +686,7 @@ impl Ppu {
         if self.fetch_delay > 0 {
             self.fetch_delay -= 1;
         } else {
-            self.tick_background_fetcher();
+            self.fetch_background(false);
         }
         self.tick_sprite_fetcher();
         self.tick_pixel_output();
@@ -720,10 +721,10 @@ impl Ppu {
         if !self.dot.is_multiple_of(2) || self.sprite_count == MAX_SPRITES {
             return;
         }
-        let entry = ((self.dot / 2) - 1) as usize;
-        if entry >= self.oam.len() / 4 {
-            return;
-        }
+        self.scan_sprite(usize::from(self.dot / 2 - 1));
+    }
+
+    fn scan_sprite(&mut self, entry: usize) {
         let [y, x, tile, attributes] = [
             self.oam[entry * 4],
             self.oam[entry * 4 + 1],
@@ -771,7 +772,8 @@ impl Ppu {
         }
     }
 
-    fn tick_background_fetcher(&mut self) {
+    #[inline]
+    fn fetch_background(&mut self, whole_tile: bool) {
         if self.pixel_x as usize == WIDTH {
             return;
         }
@@ -791,9 +793,15 @@ impl Ppu {
         let vram = &self.vram;
         let read =
             |bank: u8, address: u16| vram[((bank as usize) * 0x2000) | (address as usize & 0x1FFF)];
-        let mut tile = self
-            .fetcher
-            .tick(&read, layout, map_row, tile_row, self.model.is_cgb());
+        let mut tile = if whole_tile {
+            Some(
+                self.fetcher
+                    .fetch_tile(&read, layout, map_row, tile_row, self.model.is_cgb()),
+            )
+        } else {
+            self.fetcher
+                .tick(&read, layout, map_row, tile_row, self.model.is_cgb())
+        };
         if self.window_active && self.fetch_column == 0 && tile.is_none() {
             tile = self.fetcher.push_ready();
         }
@@ -898,6 +906,11 @@ impl Ppu {
         let sprite = self
             .sprite_at_column()
             .filter(|sprite| self.sprite_wins(sprite, &bg));
+        self.emit_pixel(bg, sprite);
+    }
+
+    #[inline]
+    fn emit_pixel(&mut self, bg: render::BgPixel, sprite: Option<SpritePixel>) {
         let column = self.pixel_x as usize;
         let line = self.line as usize;
         self.frame[line][column] = if let Some(indices) = &mut self.dmg_pixels {
@@ -1171,6 +1184,8 @@ mod tests {
         assert_eq!(writer.position(), Ppu::STATE_BYTES);
         bytes
     }
+
+    mod timing;
 
     #[test]
     fn double_speed_lcd_enable_retains_its_interrupt_phase_on_restore() {

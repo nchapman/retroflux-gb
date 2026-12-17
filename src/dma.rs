@@ -59,6 +59,11 @@ impl OamDma {
         self.running
     }
 
+    /// A scheduled start is already a timing barrier, before contention.
+    pub fn pending(&self) -> bool {
+        self.running || self.start_delay != 0
+    }
+
     pub fn read_register(&self) -> u8 {
         self.register
     }

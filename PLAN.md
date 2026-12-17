@@ -55,12 +55,15 @@ complexity. Preserve guest slowdown; don't introduce host slowdown.
 mise trust
 mise install
 mise run check     # fmt, Clippy, build both crates, ordinary tests; no ROMs
+mise run bench     # release SDK timing and digests; synthetic workloads, no ROMs
 mise run verify    # regression gates; needs sibling source, frontend and local sample
-mise run compare   # separate strict differential; currently reports differences
+mise run compare   # separate strict differential on acid2 and a battery ROM
 ```
 
 The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
 same Rust implementation. Neither depends on C++ or a frontend device.
+See [How the Game Boy advances time](TIMING.md) for the scheduler, clock
+domains, synchronization rules and differential tests.
 **We have no full upstream-equivalent revision for the workloads below.**
 A passing `verify` is not a passing `compare`.
 

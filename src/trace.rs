@@ -209,7 +209,7 @@ fn run(
             let finished = match start {
                 Some(start) => gb.run_frame_unit(start),
                 None => {
-                    gb.run_one();
+                    gb.run_one(MAX_DOTS);
                     false
                 }
             };

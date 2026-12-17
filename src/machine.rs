@@ -193,22 +193,24 @@ impl GameBoy {
     /// instruction. Double speed changes CPU throughput, not the dot rate.
     /// This does not present frames or synchronize host persistence.
     pub fn run_cycles(&mut self, dots: u32) {
-        let start = self.bus.dots();
-        while self.bus.dots() - start < u64::from(dots) {
-            self.run_one();
+        let limit = self.bus.dots() + u64::from(dots);
+        while self.bus.dots() < limit {
+            self.run_one(limit);
         }
+        self.bus.synchronize();
     }
 
-    /// One instruction, one halted M-cycle, or one interrupt dispatch.
-    pub(crate) fn run_one(&mut self) -> bool {
-        self.execute();
+    /// One instruction or a halted span through the next event, including
+    /// any interrupt dispatch before the next fetch.
+    pub(crate) fn run_one(&mut self, limit: u64) -> bool {
+        self.execute(limit);
         self.bus.take_blit()
     }
 
-    fn execute(&mut self) {
+    fn execute(&mut self, limit: u64) {
         if self.cpu.halted {
             // HALT wakes on any pending interrupt, even with IME clear.
-            self.bus.idle();
+            self.bus.halt_until(limit);
             if self.bus.interrupts().pending() != 0 {
                 // Gambatte charges one more CPU M-cycle to wake the CGB.
                 if self.model.is_cgb() {
@@ -274,11 +276,12 @@ impl GameBoy {
 
     /// Run a single unit for either SDK playback or movie tracing.
     pub(crate) fn run_frame_unit(&mut self, start: u64) -> bool {
-        let presented = self.run_one();
+        let presented = self.run_one(start + MAX_STEP_DOTS);
         let elapsed = self.dots() - start;
         if !presented && elapsed < MAX_STEP_DOTS {
             return false;
         }
+        self.bus.synchronize();
         self.frame_lead += elapsed as i64 - DOTS_PER_FRAME as i64;
         true
     }

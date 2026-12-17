@@ -11,6 +11,8 @@
 //! Adapted from Gambatte sound.cpp, sound/ and initstate.cpp.
 //! Copyright (C) 2007–2008 Sindre Aamås (sinamas), GPL-2.0-only.
 
+#[cfg(test)]
+mod differential;
 mod sinc;
 
 use sinc::Sinc;
@@ -185,6 +187,9 @@ impl Noise {
 /// The four channels, their registers and the sample stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Apu {
+    /// Elapsed two-dot ticks not yet reflected in the channels or samples.
+    /// Snapshots always describe the fully synchronized state instead.
+    pending_ticks: u32,
     /// $FF10-$FF3F as reads return them: written values ORed with the bits
     /// that read as 1, wave RAM included. Write-only registers keep $FF.
     registers: [u8; 0x30],
@@ -210,6 +215,7 @@ impl Apu {
     /// Powered off with cleared registers, as after a reset.
     pub fn new(model: Model) -> Self {
         Self {
+            pending_ticks: 0,
             registers: [0; 0x30],
             power: false,
             model,
@@ -306,6 +312,9 @@ impl Apu {
     const NOISE_BYTES: usize = 2 * u16::SIZE + 3 * u8::SIZE + u64::SIZE + 3 * bool::SIZE;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
+        if self.pending_ticks != 0 {
+            return self.synchronized_copy().save(writer);
+        }
         writer.put_slice(&self.registers);
         writer.put(self.power);
         writer.put(self.model);
@@ -383,6 +392,15 @@ impl Apu {
     }
 
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        // Don't expose a partially decoded (possibly zero) event timer to
+        // the clock. A successful restore also discards any deferred time.
+        let mut restored = Self::new(self.model);
+        restored.load_state(reader)?;
+        *self = restored;
+        Ok(())
+    }
+
+    fn load_state(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
         self.registers = reader.get()?;
         self.power = reader.get()?;
         let model = reader.get::<Model>()?;
@@ -471,7 +489,18 @@ impl Apu {
 
     // ----- Registers ---------------------------------------------------------
 
+    // Immutable observers can't consume pending time on the live APU. The
+    // bus can flush before ordinary IO to keep this fallback off the hot path.
+    fn synchronized_copy(&self) -> Self {
+        let mut copy = self.clone();
+        copy.flush();
+        copy
+    }
+
     pub fn read(&self, offset: usize) -> u8 {
+        if self.pending_ticks != 0 {
+            return self.synchronized_copy().read(offset);
+        }
         let offset = if WAVE_MIRROR.contains(&offset) {
             offset - 0x10
         } else {
@@ -489,6 +518,7 @@ impl Apu {
     }
 
     pub fn write(&mut self, offset: usize, value: u8) {
+        self.flush();
         let offset = if WAVE_MIRROR.contains(&offset) {
             offset - 0x10
         } else {
@@ -609,6 +639,9 @@ impl Apu {
 
     /// NR52's status bits: one per channel, set while it plays.
     pub fn status(&self) -> u8 {
+        if self.pending_ticks != 0 {
+            return self.synchronized_copy().status();
+        }
         (self.square1.enabled as u8)
             | (self.square2.enabled as u8) << 1
             | (self.wave.enabled as u8) << 2
@@ -617,6 +650,7 @@ impl Apu {
 
     /// Remove up to `count` samples for the host, in order.
     pub fn drain_samples(&mut self, count: usize) -> Vec<[i16; 2]> {
+        self.flush();
         self.samples
             .drain(..count.min(self.samples.len()))
             .collect()
@@ -951,14 +985,60 @@ impl Apu {
 
     // ----- Clock -------------------------------------------------------------
 
-    /// Advance by a multiple of two base-clock dots.
-    pub fn tick(&mut self, dots: u32) {
-        for _ in 0..dots / TICK {
-            self.tick_one();
+    /// Accumulate whole two-dot ticks until the next observable access.
+    #[inline]
+    pub fn defer(&mut self, dots: u32) {
+        // Bound the work for immutable observers to one sequencer round.
+        // Counting in ticks leaves room even for a full u32 of incoming dots.
+        self.pending_ticks += dots / TICK;
+        if self.pending_ticks >= 8 * u32::from(STEP_TICKS) {
+            self.flush();
         }
     }
 
-    fn tick_one(&mut self) {
+    /// Bring all channels and the sample stream up to the current bus time.
+    #[inline]
+    pub fn flush(&mut self) {
+        if self.pending_ticks != 0 {
+            self.tick(0);
+        }
+    }
+
+    /// Advance immediately, including any previously deferred ticks.
+    pub fn tick(&mut self, dots: u32) {
+        let mut ticks = std::mem::take(&mut self.pending_ticks) + dots / TICK;
+        while ticks != 0 {
+            let span = self.next_event(ticks);
+            self.tick_span(span);
+            ticks -= span;
+        }
+    }
+
+    /// The mix is constant up to and including the next timer edge. Also
+    /// stop before each phase-zero tick so the resampler emits every sample.
+    fn next_event(&self, remaining: u32) -> u32 {
+        let sample = sinc::PHASES - self.now % sinc::PHASES;
+        let mut span = remaining
+            .min(sample as u32)
+            .min(u32::from(self.ticks_to_step));
+        if matches!(self.step, 2 | 6) && self.ticks_to_step > STEP_TICKS - 2 {
+            span = span.min(u32::from(self.ticks_to_step - (STEP_TICKS - 2)));
+        }
+        if self.wave.enabled {
+            span = span.min(self.wave.timer);
+        }
+        for pulse in [&self.square1, &self.square2] {
+            if pulse.running {
+                span = span.min(pulse.timer);
+            }
+        }
+        if self.noise.clocked {
+            span = u64::from(span).min(self.noise.timer) as u32;
+        }
+        span
+    }
+
+    fn tick_span(&mut self, span: u32) {
         // A timer edge at the end of a tick changes the *next* mix.
         let (left, right) = self.mix();
         if let Some(sample) = self.sinc.push(self.now, [left, right]) {
@@ -967,12 +1047,12 @@ impl Apu {
             }
             self.samples.push_back(sample);
         }
-        self.now += 1;
+        self.now += u64::from(span);
         // Channel3::update includes reads due on the length-expiry tick.
         if self.wave.enabled {
-            self.clock_wave();
+            self.clock_wave(span);
         }
-        self.ticks_to_step -= 1;
+        self.ticks_to_step -= span as u16;
         if self.ticks_to_step == 0 {
             self.ticks_to_step = STEP_TICKS;
             self.step = (self.step + 1) & 7;
@@ -980,7 +1060,7 @@ impl Apu {
                 self.sequencer_step();
             }
         }
-        self.clock_pulses_and_noise();
+        self.clock_pulses_and_noise(span);
         // SweepUnit schedules the calculation two ticks *after* the
         // length edge. A duty advance at that tick uses the old period.
         if self.power && self.ticks_to_step == STEP_TICKS - 2 && matches!(self.step, 2 | 6) {
@@ -1057,8 +1137,8 @@ impl Apu {
         );
     }
 
-    fn clock_wave(&mut self) {
-        self.wave.timer -= 1;
+    fn clock_wave(&mut self, span: u32) {
+        self.wave.timer -= span;
         if self.wave.timer == 0 {
             self.wave.timer = self.wave_period_ticks();
             self.wave.position = (self.wave.position + 1) & 0x1F;
@@ -1068,10 +1148,10 @@ impl Apu {
         }
     }
 
-    fn clock_pulses_and_noise(&mut self) {
+    fn clock_pulses_and_noise(&mut self, span: u32) {
         for pulse in [&mut self.square1, &mut self.square2] {
             if pulse.running {
-                pulse.timer -= 1;
+                pulse.timer -= span;
                 if pulse.timer == 0 {
                     pulse.timer = Self::pulse_period_ticks(pulse.frequency);
                     pulse.duty_position = (pulse.duty_position + 1) & 7;
@@ -1080,11 +1160,21 @@ impl Apu {
                 }
             }
         }
-        self.noise.timer -= 1;
-        if self.noise.timer == 0 {
-            self.noise.timer = Self::noise_period_ticks(self.registers[NR43]);
+        let elapsed = u64::from(span);
+        if self.noise.timer > elapsed {
+            self.noise.timer -= elapsed;
+        } else {
+            let nr43 = self.registers[NR43];
+            let period = Self::noise_period_ticks(nr43);
             if self.noise.clocked {
-                self.noise.shift(self.registers[NR43]);
+                // Length expiry above can suppress a shift on this edge.
+                debug_assert_eq!(self.noise.timer, elapsed);
+                self.noise.shift(nr43);
+                self.noise.timer = period;
+            } else {
+                // The divider keeps its phase even when the shifter stops.
+                // Several reloads may have fallen inside this span.
+                self.noise.timer = period - (elapsed - self.noise.timer) % period;
             }
         }
     }

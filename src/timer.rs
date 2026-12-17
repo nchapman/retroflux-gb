@@ -55,18 +55,58 @@ impl Timer {
         self.tac | 0xF8
     }
 
-    /// Advance by `dots` T-cycles, requesting the timer interrupt as needed.
-    pub fn tick(&mut self, dots: u32, interrupts: &mut Interrupts) {
-        for _ in 0..dots {
-            self.counter = self.counter.wrapping_add(1);
-            if self.reload_in > 0 {
+    /// Distance in CPU T-cycles, not LCD dots. A write can move the
+    /// deadline, including starting a reload while disabling the clock.
+    pub fn cycles_to_interrupt(&self) -> u32 {
+        if self.reload_in != 0 {
+            self.reload_in
+        } else if self.tac & 4 != 0 {
+            self.cycles_to_overflow() + RELOAD_DELAY
+        } else {
+            u32::MAX
+        }
+    }
+
+    fn period(&self) -> u32 {
+        2 << COUNTER_BITS[(self.tac & 3) as usize]
+    }
+
+    fn cycles_to_overflow(&self) -> u32 {
+        let period = self.period();
+        (256 - u32::from(self.tima)) * period - (u32::from(self.counter) & (period - 1))
+    }
+
+    /// Count falling edges arithmetically between overflows. Keep the
+    /// four-cycle reload window literal: a DIV/TAC write can put another
+    /// falling edge inside it, even on the reload cycle itself.
+    pub fn tick(&mut self, mut cycles: u32, interrupts: &mut Interrupts) {
+        while cycles != 0 {
+            if self.reload_in != 0 {
+                self.counter = self.counter.wrapping_add(1);
                 self.reload_in -= 1;
                 if self.reload_in == 0 {
                     self.tima = self.tma;
                     interrupts.request(TIMER);
                 }
+                self.detect_edge(interrupts);
+                cycles -= 1;
+            } else if self.tac & 4 == 0 {
+                self.counter = self.counter.wrapping_add(cycles as u16);
+                return;
+            } else {
+                let period = self.period();
+                let phase = u32::from(self.counter) & (period - 1);
+                let span = cycles.min(self.cycles_to_overflow());
+                let edges = (phase + span) / period;
+                self.counter = self.counter.wrapping_add(span as u16);
+                self.edge_was_high = self.input_high();
+                let tima = u32::from(self.tima) + edges;
+                self.tima = tima as u8;
+                if tima == 256 {
+                    self.reload_in = RELOAD_DELAY;
+                }
+                cycles -= span;
             }
-            self.detect_edge(interrupts);
         }
     }
 
@@ -92,11 +132,14 @@ impl Timer {
         self.detect_edge(interrupts);
     }
 
+    fn input_high(&self) -> bool {
+        self.tac & 4 != 0 && u32::from(self.counter) & (self.period() / 2) != 0
+    }
+
     /// TIMA ticks when the selected bit of the counter, gated by the enable
     /// flag, goes from high to low.
     fn detect_edge(&mut self, _interrupts: &mut Interrupts) {
-        let bit = (self.counter >> COUNTER_BITS[(self.tac & 3) as usize]) & 1;
-        let high = self.tac & 4 != 0 && bit == 1;
+        let high = self.input_high();
         if self.edge_was_high && !high {
             self.increment_tima();
         }
@@ -133,7 +176,8 @@ impl Timer {
         self.tac = reader.get()?;
         self.edge_was_high = reader.get()?;
         self.reload_in = reader.get()?;
-        if self.tac > 7 || self.reload_in > RELOAD_DELAY {
+        if self.tac > 7 || self.reload_in > RELOAD_DELAY || self.edge_was_high != self.input_high()
+        {
             return Err(StateError::Corrupt);
         }
         Ok(())
@@ -145,10 +189,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn snapshots_reject_impossible_reload_delays_and_tac_flags() {
-        for offset in [4, 6] {
+    fn interrupt_prediction_includes_reload_even_when_tac_stops_the_clock() {
+        for tac in 4..8 {
+            let mut irq = Interrupts::default();
+            let mut timer = Timer::post_boot();
+            timer.write_tac(tac, &mut irq);
+            let deadline = timer.cycles_to_interrupt();
+            timer.tick(deadline - 1, &mut irq);
+            assert_eq!(irq.flagged, 0);
+            assert_eq!(timer.cycles_to_interrupt(), 1);
+            timer.write_tac(0, &mut irq);
+            assert_eq!(timer.cycles_to_interrupt(), 1);
+            timer.tick(1, &mut irq);
+            assert_eq!(irq.flagged, TIMER);
+            assert_eq!(timer.cycles_to_interrupt(), u32::MAX);
+        }
+    }
+
+    #[test]
+    fn arbitrary_spans_and_register_writes_match_the_t_cycle_circuit() {
+        let mut timer = Timer::post_boot();
+        let mut reference = timer.clone();
+        let mut seed = 123456789_u32;
+        for i in 0..2048 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let value = (seed >> 24) as u8;
+            let mut irq = Interrupts::default();
+            let mut expected_irq = irq.clone();
+            for t in [&mut timer, &mut reference] {
+                match seed >> 16 & 3 {
+                    0 => t.write_div(&mut Interrupts::default()),
+                    1 => t.write_tima(value),
+                    2 => t.write_tma(value),
+                    _ => t.write_tac(value, &mut Interrupts::default()),
+                }
+            }
+            let span = if i % 2 == 0 { seed % 17 } else { seed % 8192 };
+            timer.tick(span, &mut irq);
+            for _ in 0..span {
+                reference.counter = reference.counter.wrapping_add(1);
+                if reference.reload_in != 0 {
+                    reference.reload_in -= 1;
+                    if reference.reload_in == 0 {
+                        reference.tima = reference.tma;
+                        expected_irq.request(TIMER);
+                    }
+                }
+                reference.detect_edge(&mut expected_irq);
+            }
+            assert_eq!(irq, expected_irq);
+            let bytes = |t: &Timer| {
+                let mut bytes = [0; Timer::STATE_BYTES];
+                t.save(&mut Writer::new(&mut bytes));
+                bytes
+            };
+            assert_eq!(bytes(&timer), bytes(&reference), "span {i}");
+        }
+    }
+
+    #[test]
+    fn snapshots_reject_impossible_reload_delays_tac_and_edge_latches() {
+        for offset in [4, 5, 6] {
             let mut bytes = [0; Timer::STATE_BYTES];
-            bytes[offset] = 0xFF;
+            bytes[offset] = if offset == 5 { 1 } else { 0xff };
             assert_eq!(
                 Timer::default().load(&mut Reader::new(&bytes)),
                 Err(StateError::Corrupt)

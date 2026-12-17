@@ -38,6 +38,10 @@ impl Default for Hdma {
 }
 
 impl Hdma {
+    pub fn active(&self) -> bool {
+        self.active
+    }
+
     pub fn write_source_high(&mut self, value: u8) {
         self.source = self.source & 0x00F0 | (value as u16) << 8;
     }

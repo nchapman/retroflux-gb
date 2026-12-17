@@ -103,9 +103,6 @@ impl<T: Copy + Default, const N: usize> Fifo<T, N> {
     }
 }
 
-/// Reads video RAM for a fetcher: bank 0 or 1 (CGB), address within `$8000-$9FFF`.
-pub type VramRead<'a> = &'a dyn Fn(u8, u16) -> u8;
-
 /// Which tile map and tile data area LCDC selects.
 #[derive(Clone, Copy, Debug)]
 pub struct TileLayout {
@@ -145,10 +142,46 @@ impl Fetcher {
         self.column = column;
     }
 
+    pub fn at_tile_start(&self) -> bool {
+        self.step == Some(Step::Map) && self.step_dots == 0
+    }
+
+    fn read_map(
+        &mut self,
+        vram: &impl Fn(u8, u16) -> u8,
+        layout: TileLayout,
+        map_row: u8,
+        cgb: bool,
+    ) {
+        let address = layout.map_base | ((map_row as u16) << 5) | self.column as u16;
+        self.tile = vram(0, address);
+        self.attributes = if cgb { vram(1, address) } else { 0 };
+    }
+
+    /// The same three reads and push when all eight dots are unobserved.
+    /// Leave the latches intact, including on the final tile of the line.
+    pub fn fetch_tile(
+        &mut self,
+        vram: &impl Fn(u8, u16) -> u8,
+        layout: TileLayout,
+        map_row: u8,
+        tile_row: u8,
+        cgb: bool,
+    ) -> [BgPixel; 8] {
+        debug_assert!(self.at_tile_start());
+        self.read_map(vram, layout, map_row, cgb);
+        let bank = self.attributes >> 3 & 1;
+        let address = self.tile_address(layout, tile_row);
+        self.low = vram(bank, address);
+        self.high = vram(bank, address + 1);
+        self.finish_tile()
+    }
+
     /// Advance one dot. Returns eight pixels when a tile completes.
+    #[inline(always)]
     pub fn tick(
         &mut self,
-        vram: VramRead<'_>,
+        vram: &impl Fn(u8, u16) -> u8,
         layout: TileLayout,
         map_row: u8,
         tile_row: u8,
@@ -162,9 +195,7 @@ impl Fetcher {
         self.step_dots = 0;
         match step {
             Step::Map => {
-                let map_address = layout.map_base | ((map_row as u16) << 5) | self.column as u16;
-                self.tile = vram(0, map_address);
-                self.attributes = if cgb { vram(1, map_address) } else { 0 };
+                self.read_map(vram, layout, map_row, cgb);
                 self.step = Some(Step::Low);
                 None
             }
@@ -187,13 +218,18 @@ impl Fetcher {
     }
 
     /// The first window tile can be pushed as soon as the high byte arrives.
+    #[inline(always)]
     pub fn push_ready(&mut self) -> Option<[BgPixel; 8]> {
         if !matches!(self.step, Some(Step::Push)) {
             return None;
         }
+        Some(self.finish_tile())
+    }
+
+    fn finish_tile(&mut self) -> [BgPixel; 8] {
         self.step = None;
         self.column = self.column.wrapping_add(1);
-        Some(Self::pixels(self.low, self.high, self.attributes))
+        Self::pixels(self.low, self.high, self.attributes)
     }
 
     fn tile_address(&self, layout: TileLayout, tile_row: u8) -> u16 {
@@ -254,9 +290,10 @@ impl SpriteFetcher {
     }
 
     /// Advance one dot; returns the sprite's pixels on the final dot.
+    #[inline(always)]
     pub fn tick(
         &mut self,
-        vram: VramRead<'_>,
+        vram: &impl Fn(u8, u16) -> u8,
         obj_mode_8x16: bool,
     ) -> Option<(Sprite, [SpritePixel; 8])> {
         if self.dots == 0 {

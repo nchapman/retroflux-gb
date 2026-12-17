@@ -88,6 +88,17 @@ impl Serial {
         self.remaining_edges != 0
     }
 
+    /// Only the final bit raises an interrupt. Like edges_before, count
+    /// the edge at time t in the interval ending at t + 1, not t.
+    pub fn cycles_to_interrupt(&self) -> u32 {
+        if self.remaining_edges == 0 {
+            return u32::MAX;
+        }
+        let period = u64::from(self.period);
+        let last = edges_before(self.clock, period) + u64::from(self.remaining_edges) - 1;
+        (last * period + CLOCK_PHASE % period + 1 - self.clock) as u32
+    }
+
     pub fn tick(&mut self, dots: u32, interrupts: &mut Interrupts) {
         let before = self.clock;
         self.clock += u64::from(dots);
@@ -161,6 +172,27 @@ impl Serial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_deadline_tracks_bit_phase_and_restarts() {
+        for control in [0x81, 0x83] {
+            for phase in 0..CYCLES_PER_BIT {
+                let mut port = Serial::new(true);
+                let mut irq = Interrupts::default();
+                port.tick(phase, &mut irq);
+                port.write_sc(control);
+                port.tick(31, &mut irq);
+                port.write_sc(control);
+                let remaining = port.cycles_to_interrupt();
+                port.tick(remaining - 1, &mut irq);
+                assert_eq!(irq.flagged, 0);
+                assert_eq!(port.cycles_to_interrupt(), 1);
+                port.tick(1, &mut irq);
+                assert_eq!(irq.flagged, SERIAL);
+                assert_eq!(port.cycles_to_interrupt(), u32::MAX);
+            }
+        }
+    }
 
     #[test]
     fn reject_invalid_snapshot_clock_and_transfer_state() {
