@@ -72,12 +72,26 @@ impl Bus {
     }
 
     /// A ROM fetch or plain RAM access cannot observe an intermediate
-    /// device state. I/O, VRAM, OAM and cartridge data accesses always can.
+    /// device state. I/O, VRAM, OAM and cartridge data accesses always can,
+    /// except `STAT` and `LY` reads inside a provably constant PPU span.
     #[inline]
     pub(super) fn cpu_cycle(&mut self, access: Access) -> Dots {
         let elapsed = self.m_cycle_dots();
         self.elapse(elapsed);
-        if access.needs_barrier(self.cartridge.has_clock()) || self.dots >= self.window.deadline {
+        let barrier = if self.dots < self.window.deadline {
+            match access {
+                Access::Read(super::LCD_STATUS) => !self
+                    .ppu
+                    .stat_unchanged_for((self.dots - self.window.through) as u32),
+                Access::Read(super::LCD_LINE) => !self
+                    .ppu
+                    .ly_unchanged_for((self.dots - self.window.through) as u32, self.double_speed),
+                _ => access.needs_barrier(self.cartridge.has_clock()),
+            }
+        } else {
+            true
+        };
+        if barrier {
             #[cfg(feature = "stats")]
             if self.dots < self.window.deadline {
                 self.work.early_barriers += 1;

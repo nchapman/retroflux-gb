@@ -1048,73 +1048,272 @@ impl Apu {
     /// Advance immediately, including any previously deferred ticks.
     pub fn tick(&mut self, dots: u32) {
         let mut ticks = std::mem::take(&mut self.pending_ticks) + dots / DOTS_PER_TICK;
-        while ticks != 0 {
-            let span = self.next_event(ticks);
-            self.tick_span(span);
-            ticks -= span;
+        if ticks == 0 {
+            return;
         }
-    }
-
-    /// Stop at the next edge that can change the mix, and before each
-    /// phase-zero tick so the resampler emits every sample.
-    fn next_event(&self, remaining: u32) -> u32 {
-        let sample = sinc::PHASES - self.now % sinc::PHASES;
-        let mut span = remaining
-            .min(sample as u32)
-            .min(u32::from(self.ticks_to_step));
-        if matches!(self.step, 2 | 6) && self.ticks_to_step > SWEEP_COUNTDOWN {
-            span = span.min(u32::from(self.ticks_to_step - SWEEP_COUNTDOWN));
-        }
-        // Writes, sweep and sequencer edges bound the span before routing,
-        // frequency or volume can change. A powered DAC at digital zero
-        // still contributes its constant level in mix().
         let routes = self.registers[NR51];
-        if self.wave.enabled && self.wave_level() != 0 && Channel::Wave.routed(routes) {
-            span = span.min(self.wave.timer);
-        }
-        for (channel, pulse) in [(Channel::One, &self.square1), (Channel::Two, &self.square2)] {
-            if pulse.running && pulse.enabled && pulse.volume != 0 && channel.routed(routes) {
-                span = span.min(pulse.timer);
-            }
-        }
-        if self.noise.clocked && self.noise.volume != 0 && Channel::Noise.routed(routes) {
-            span = u64::from(span).min(self.noise.timer) as u32;
-        }
-        span
-    }
+        let nr50 = self.registers[NR50];
+        let nr43 = self.registers[NR43];
+        let l_vol = (i16::from(nr50 >> 4 & 0x07) + 1) * 64;
+        let r_vol = (i16::from(nr50 & 0x07) + 1) * 64;
+        let wave_level = self.wave_level();
+        let wave_routed = wave_level != 0 && Channel::Wave.routed(routes);
+        let sq1_routed = Channel::One.routed(routes);
+        let sq2_routed = Channel::Two.routed(routes);
+        let noise_routed = Channel::Noise.routed(routes);
+        let wave_period = self.wave_period_ticks();
+        let mut sq1_period = Self::pulse_period_ticks(self.square1.frequency);
+        let sq2_period = Self::pulse_period_ticks(self.square2.frequency);
+        let noise_period = Self::noise_period_ticks(nr43);
 
-    fn tick_span(&mut self, span: u32) {
-        // A timer edge at the end of a tick changes the *next* mix.
-        let (left, right) = self.mix();
-        #[cfg(feature = "stats")]
-        if let Some(work) = &mut self.work {
-            work.spans += 1;
-            work.mix_changes += u64::from(self.sinc.last_input() != [left, right]);
-        }
-        if let Some(sample) = self.sinc.push(self.now, [left, right]) {
-            if self.samples.len() == MAX_QUEUED_SAMPLES {
-                self.samples.pop_front();
+        let mut wave_audible = self.wave.enabled && wave_routed;
+        let mut sq1_audible =
+            self.square1.running && self.square1.enabled && self.square1.volume != 0 && sq1_routed;
+        let mut sq2_audible =
+            self.square2.running && self.square2.enabled && self.square2.volume != 0 && sq2_routed;
+        let mut noise_audible = self.noise.clocked && self.noise.volume != 0 && noise_routed;
+
+        let sq1_dac = self.power && self.registers[NR12] & 0xF8 != 0;
+        let sq2_dac = self.power && self.registers[NR22] & 0xF8 != 0;
+        let wave_dac = self.power && self.wave.dac;
+        let noise_dac = self.power && self.registers[NR42] & 0xF8 != 0;
+
+        let wave_dig = |wave: &Wave| -> i16 {
+            if !wave.enabled {
+                return 0;
             }
-            self.samples.push_back(sample);
-        }
-        self.now += u64::from(span);
-        // Channel3::update includes reads due on the length-expiry tick.
-        if self.wave.enabled {
-            self.clock_wave(span);
-        }
-        self.ticks_to_step -= span as u16;
-        if self.ticks_to_step == 0 {
-            self.ticks_to_step = STEP_TICKS;
-            self.step = (self.step + 1) % SEQUENCER_STEPS;
-            if self.power {
-                self.sequencer_step();
+            let sample = if wave.position & 1 == 0 {
+                wave.sample_buffer >> 4
+            } else {
+                wave.sample_buffer & 0x0F
+            };
+            i16::from(match wave_level {
+                0 => 0,
+                1 => sample,
+                2 => sample >> 1,
+                _ => sample >> 2,
+            })
+        };
+
+        let mut wave_cur = wave_dig(&self.wave);
+        let mut sq1_cur = i16::from(if self.square1.enabled && self.square1.high {
+            self.square1.volume
+        } else {
+            0
+        });
+        let mut sq2_cur = i16::from(if self.square2.enabled && self.square2.high {
+            self.square2.volume
+        } else {
+            0
+        });
+        let mut noise_cur = i16::from(if self.noise.lfsr & 1 == 0 {
+            self.noise.volume
+        } else {
+            0
+        });
+
+        let (mut left, mut right) = self.mix();
+
+        while ticks != 0 {
+            let sample = (sinc::PHASES - (self.now & (sinc::PHASES - 1))) as u32;
+            let mut span = ticks.min(sample).min(u32::from(self.ticks_to_step));
+            if matches!(self.step, 2 | 6) && self.ticks_to_step > SWEEP_COUNTDOWN {
+                span = span.min(u32::from(self.ticks_to_step - SWEEP_COUNTDOWN));
             }
-        }
-        self.clock_pulses_and_noise(span);
-        // SweepUnit schedules the calculation two ticks *after* the
-        // length edge. A duty advance at that tick uses the old period.
-        if self.power && self.ticks_to_step == SWEEP_COUNTDOWN && matches!(self.step, 2 | 6) {
-            self.clock_sweep();
+            if wave_audible {
+                span = span.min(self.wave.timer);
+            }
+            if sq1_audible {
+                span = span.min(self.square1.timer);
+            }
+            if sq2_audible {
+                span = span.min(self.square2.timer);
+            }
+            if noise_audible {
+                span = u64::from(span).min(self.noise.timer) as u32;
+            }
+
+            // A timer edge at the end of a tick changes the *next* mix.
+            #[cfg(feature = "stats")]
+            if let Some(work) = &mut self.work {
+                work.spans += 1;
+                work.mix_changes += u64::from(self.sinc.last_input() != [left, right]);
+            }
+            if let Some(sample_out) = self.sinc.push(self.now, [left, right]) {
+                if self.samples.len() == MAX_QUEUED_SAMPLES {
+                    self.samples.pop_front();
+                }
+                self.samples.push_back(sample_out);
+            }
+
+            self.now += u64::from(span);
+            ticks -= span;
+
+            // Channel3::update includes reads due on the length-expiry tick.
+            if self.wave.enabled {
+                if span < self.wave.timer {
+                    self.wave.timer -= span;
+                } else {
+                    let reads = advance_periodic_timer(&mut self.wave.timer, span, wave_period);
+                    self.wave.position = (self.wave.position + reads) & 0x1F;
+                    self.wave.sample_buffer =
+                        self.registers[WAVE_RAM.start + usize::from(self.wave.position >> 1)];
+                    self.wave.last_read = self.now - u64::from(wave_period - self.wave.timer);
+                    if wave_dac {
+                        let next = wave_dig(&self.wave);
+                        if next != wave_cur {
+                            let d = (next - wave_cur) * 2;
+                            wave_cur = next;
+                            if routes & 0x40 != 0 {
+                                left += d * l_vol;
+                            }
+                            if routes & 0x04 != 0 {
+                                right += d * r_vol;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut sequencer_changed = false;
+            self.ticks_to_step -= span as u16;
+            if self.ticks_to_step == 0 {
+                self.ticks_to_step = STEP_TICKS;
+                self.step = (self.step + 1) % SEQUENCER_STEPS;
+                if self.power {
+                    self.sequencer_step();
+                    sequencer_changed = true;
+                }
+            }
+
+            if self.square1.running {
+                if span < self.square1.timer {
+                    self.square1.timer -= span;
+                } else {
+                    let advances =
+                        advance_periodic_timer(&mut self.square1.timer, span, sq1_period);
+                    self.square1.duty_position = (self.square1.duty_position + advances) & 7;
+                    self.square1.high = DUTY[usize::from(self.square1.duty & 3)]
+                        [usize::from(self.square1.duty_position)]
+                        != 0;
+                    if sq1_dac && !sequencer_changed {
+                        let next = i16::from(if self.square1.enabled && self.square1.high {
+                            self.square1.volume
+                        } else {
+                            0
+                        });
+                        if next != sq1_cur {
+                            let d = (next - sq1_cur) * 2;
+                            sq1_cur = next;
+                            if routes & 0x10 != 0 {
+                                left += d * l_vol;
+                            }
+                            if routes & 0x01 != 0 {
+                                right += d * r_vol;
+                            }
+                        }
+                    }
+                }
+            }
+            if self.square2.running {
+                if span < self.square2.timer {
+                    self.square2.timer -= span;
+                } else {
+                    let advances =
+                        advance_periodic_timer(&mut self.square2.timer, span, sq2_period);
+                    self.square2.duty_position = (self.square2.duty_position + advances) & 7;
+                    self.square2.high = DUTY[usize::from(self.square2.duty & 3)]
+                        [usize::from(self.square2.duty_position)]
+                        != 0;
+                    if sq2_dac && !sequencer_changed {
+                        let next = i16::from(if self.square2.enabled && self.square2.high {
+                            self.square2.volume
+                        } else {
+                            0
+                        });
+                        if next != sq2_cur {
+                            let d = (next - sq2_cur) * 2;
+                            sq2_cur = next;
+                            if routes & 0x20 != 0 {
+                                left += d * l_vol;
+                            }
+                            if routes & 0x02 != 0 {
+                                right += d * r_vol;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let elapsed = u64::from(span);
+            if self.noise.timer > elapsed {
+                self.noise.timer -= elapsed;
+            } else if self.noise.clocked {
+                while self.noise.timer <= elapsed {
+                    self.noise.shift(nr43);
+                    self.noise.timer += noise_period;
+                }
+                self.noise.timer -= elapsed;
+                if noise_dac && !sequencer_changed {
+                    let next = i16::from(if self.noise.lfsr & 1 == 0 {
+                        self.noise.volume
+                    } else {
+                        0
+                    });
+                    if next != noise_cur {
+                        let d = (next - noise_cur) * 2;
+                        noise_cur = next;
+                        if routes & 0x80 != 0 {
+                            left += d * l_vol;
+                        }
+                        if routes & 0x08 != 0 {
+                            right += d * r_vol;
+                        }
+                    }
+                }
+            } else {
+                self.noise.timer = noise_period - (elapsed - self.noise.timer) % noise_period;
+            }
+
+            // SweepUnit schedules the calculation two ticks *after* the
+            // length edge. A duty advance at that tick uses the old period.
+            if self.power && self.ticks_to_step == SWEEP_COUNTDOWN && matches!(self.step, 2 | 6) {
+                self.clock_sweep();
+                sq1_period = Self::pulse_period_ticks(self.square1.frequency);
+                sequencer_changed = true;
+            }
+
+            if sequencer_changed {
+                wave_audible = self.wave.enabled && wave_routed;
+                sq1_audible = self.square1.running
+                    && self.square1.enabled
+                    && self.square1.volume != 0
+                    && sq1_routed;
+                sq2_audible = self.square2.running
+                    && self.square2.enabled
+                    && self.square2.volume != 0
+                    && sq2_routed;
+                noise_audible = self.noise.clocked && self.noise.volume != 0 && noise_routed;
+                if ticks != 0 {
+                    wave_cur = wave_dig(&self.wave);
+                    sq1_cur = i16::from(if self.square1.enabled && self.square1.high {
+                        self.square1.volume
+                    } else {
+                        0
+                    });
+                    sq2_cur = i16::from(if self.square2.enabled && self.square2.high {
+                        self.square2.volume
+                    } else {
+                        0
+                    });
+                    noise_cur = i16::from(if self.noise.lfsr & 1 == 0 {
+                        self.noise.volume
+                    } else {
+                        0
+                    });
+                    (left, right) = self.mix();
+                }
+            }
         }
     }
 
@@ -1185,59 +1384,6 @@ impl Apu {
             &mut self.noise.envelope_timer,
             self.registers[NR42],
         );
-    }
-
-    #[inline]
-    fn clock_wave(&mut self, span: u32) {
-        if span < self.wave.timer {
-            self.wave.timer -= span;
-            return;
-        }
-        let period = self.wave_period_ticks();
-        let reads = advance_periodic_timer(&mut self.wave.timer, span, period);
-        // RAM is stable within the span. Only the last byte and its
-        // precise read tick remain observable (DMG wave RAM access).
-        self.wave.position = (self.wave.position + reads) & 0x1F;
-        self.wave.sample_buffer =
-            self.registers[WAVE_RAM.start + usize::from(self.wave.position >> 1)];
-        self.wave.last_read = self.now - u64::from(period - self.wave.timer);
-    }
-
-    #[inline]
-    fn clock_pulses_and_noise(&mut self, span: u32) {
-        for pulse in [&mut self.square1, &mut self.square2] {
-            if pulse.running {
-                if span < pulse.timer {
-                    pulse.timer -= span;
-                } else {
-                    let period = Self::pulse_period_ticks(pulse.frequency);
-                    let advances = advance_periodic_timer(&mut pulse.timer, span, period);
-                    pulse.duty_position = (pulse.duty_position + advances) & 7;
-                    pulse.high =
-                        DUTY[usize::from(pulse.duty & 3)][usize::from(pulse.duty_position)] != 0;
-                }
-            }
-        }
-        let elapsed = u64::from(span);
-        if self.noise.timer > elapsed {
-            self.noise.timer -= elapsed;
-        } else {
-            let nr43 = self.registers[NR43];
-            let period = Self::noise_period_ticks(nr43);
-            if self.noise.clocked {
-                // Advance even inaudible shifts: a later write can expose
-                // the shifter. At most one output sample fits in a span.
-                while self.noise.timer <= elapsed {
-                    self.noise.shift(nr43);
-                    self.noise.timer += period;
-                }
-                self.noise.timer -= elapsed;
-            } else {
-                // The divider keeps its phase even when the shifter stops.
-                // Several reloads may have fallen inside this span.
-                self.noise.timer = period - (elapsed - self.noise.timer) % period;
-            }
-        }
     }
 
     // ----- Output ------------------------------------------------------------

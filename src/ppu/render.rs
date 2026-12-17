@@ -259,6 +259,18 @@ impl Fetcher {
         self.finish_tile()
     }
 
+    /// Fast path for the first dot of any two-dot fetch step, which only
+    /// increments `step_dots` without touching VRAM.
+    #[inline(always)]
+    pub fn try_tick_wait(&mut self) -> bool {
+        if self.step.is_some() && self.step_dots + 1 < FETCH_STEP_DOTS {
+            self.step_dots += 1;
+            true
+        } else {
+            false
+        }
+    }
+
     /// Advance one dot. Returns eight pixels when a tile completes.
     #[inline(always)]
     pub fn tick(
@@ -391,6 +403,7 @@ impl SpriteFetcher {
         self.cgb = cgb;
     }
 
+    #[inline(always)]
     pub fn busy(&self) -> bool {
         self.dots != 0
     }
@@ -406,10 +419,15 @@ impl SpriteFetcher {
             return None;
         }
         self.dots -= 1;
-        let address = self.tile_address(obj_mode_8x16);
         match self.dots {
-            3 => self.low = vram(self.bank(), address),
-            1 => self.high = vram(self.bank(), address + 1),
+            3 => {
+                let address = self.tile_address(obj_mode_8x16);
+                self.low = vram(self.bank(), address);
+            }
+            1 => {
+                let address = self.tile_address(obj_mode_8x16);
+                self.high = vram(self.bank(), address + 1);
+            }
             0 => {
                 let sprite = self.sprite;
                 return Some((sprite, self.pixels()));

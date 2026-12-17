@@ -913,6 +913,9 @@ impl Ppu {
         if self.tiles_pushed >= LINE_TILES || self.sprite_fetcher.busy() {
             return;
         }
+        if !whole_tile && self.fetcher.try_tick_wait() {
+            return;
+        }
         let (layout, map_row, tile_row) = if self.window_active {
             (
                 self.window_layout(),
@@ -977,32 +980,39 @@ impl Ppu {
 
     #[inline]
     fn sprite_at_column(&self) -> Option<SpritePixel> {
-        if self.next_sprite == 0
+        let fetched = self.obj_fifo.len() / TILE_PIXELS;
+        if fetched == 0
             || self.lcdc & LCDC_OBJ_ENABLE == 0
-            || self.sprites[self.next_sprite - 1].x <= self.pixel_x
+            || self.sprites[fetched - 1].x <= self.pixel_x
         {
             return None;
         }
         // Every completed fetch appends eight pixels, including transparent
-        // ones. Keep the groups paired with their source until end of line.
+        // ones. `sprites` is sorted ascending by X, so scanning backwards
+        // stops as soon as `sprite.x <= pixel_x`.
         let screen_x = self.pixel_x + OAM_X_OFFSET as u8;
         let is_cgb = self.model.is_cgb();
         let mut best: Option<(u8, SpritePixel)> = None;
-        for (i, sprite) in self.sprites[..self.next_sprite].iter().enumerate() {
-            let offset = screen_x.wrapping_sub(sprite.x);
-            if usize::from(offset) >= TILE_PIXELS {
+        let mut i = fetched;
+        while i > 0 {
+            i -= 1;
+            let sprite = self.sprites[i];
+            if sprite.x <= self.pixel_x {
+                break;
+            }
+            if sprite.x > screen_x {
                 continue;
             }
-            let Some(pixel) = self.obj_fifo.get(TILE_PIXELS * i + usize::from(offset)) else {
+            let offset = usize::from(screen_x - sprite.x);
+            let Some(pixel) = self.obj_fifo.get(TILE_PIXELS * i + offset) else {
                 continue;
             };
             if pixel.shade == 0 {
                 continue;
             }
             if !is_cgb {
-                return Some(pixel);
-            }
-            if best.is_none_or(|(idx, _)| sprite.index < idx) {
+                best = Some((0, pixel));
+            } else if best.is_none_or(|(idx, _)| sprite.index < idx) {
                 best = Some((sprite.index, pixel));
             }
         }

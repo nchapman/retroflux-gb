@@ -59,6 +59,24 @@ impl Access {
             // maintains its own deferred clock.
             Self::Read(0xff00 | APU_START..=APU_END)
             | Self::Write(0xff00 | APU_START..=APU_END) => false,
+            // Passive CGB/PPU register reads and unused CGB RAM writes cannot
+            // observe or alter in-flight PPU/timer/serial state. VBK ($FF4F)
+            // and SVBK ($FF70) writes only need a barrier when HDMA is active
+            // (checked in Bus::cpu_cycle).
+            Self::Read(
+                0xff40
+                | 0xff42
+                | 0xff43
+                | 0xff45
+                | 0xff47..=0xff4b
+                | 0xff4d
+                | 0xff4f
+                | 0xff68
+                | 0xff6a
+                | 0xff70
+                | 0xff72..=0xff77,
+            )
+            | Self::Write(0xff72..=0xff77) => false,
             // IE reads are passive, but writes affect interrupt arbitration.
             Self::Read(0xffff) => false,
             _ => true,
@@ -450,6 +468,10 @@ impl Bus {
                 self.apu.write((address - APU_START) as usize, value);
                 return;
             }
+            0xFF4F if self.model.is_cgb() => {
+                self.ppu.write(address, value, &mut self.interrupts);
+                return;
+            }
             0xFF70 if self.model.is_cgb() => {
                 self.wram_bank = (value & 7) as usize;
                 return;
@@ -491,9 +513,6 @@ impl Bus {
                 self.ppu.write(address, value, &mut self.interrupts);
             }
             0xFF4D if self.model.is_cgb() => self.speed_switch_armed = value & 1 != 0,
-            0xFF4F if self.model.is_cgb() => {
-                self.ppu.write(address, value, &mut self.interrupts);
-            }
             0xFF50 => {}
             0xFF51 if self.model.is_cgb() => self.hdma.write_source_high(value),
             0xFF52 if self.model.is_cgb() => self.hdma.write_source_low(value),
