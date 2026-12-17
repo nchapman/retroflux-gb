@@ -161,3 +161,17 @@ diverges at 1794. Zelda DX is now an audio-only investigation: step 15
 starts at CPU tick 1,996,976 in both traces, and the first differing pair
 is 72 (left −2115 vs −2116). Compare pulse retriggers and raw mixer output
 before attributing that difference to the resampler.
+
+## Pulse trigger phase
+
+The first Zelda DX raw mixer difference was **before** resampling. The
+transition from −26624 to −17408 occurred at dot 1,007,408 in Gambatte and
+1,007,410 in the port. `DutyUnit::nr4Change` counts the trigger delay from
+the preceding even APU tick. Double-speed writes can land on odd ticks.
+
+Aligning that delay on both pulse channels matched the first 56 mixer
+transitions through step 16 and all four gameplay channels for 5,120 steps.
+Zelda DX also passes reset, state and battery probes. The other four routes
+retain their previous first strict results. In Mario Golf the first fetch
+difference on steps 5–6 is a timer vector at tick 745,336 vs 745,332,
+immediately after a 2,048-byte general VRAM DMA.

@@ -905,9 +905,9 @@ impl Apu {
                 nr2,
                 self.step,
             );
-            // The duty position is not reset; the first advance after a
-            // trigger is four ticks late.
-            pulse.timer = Self::pulse_period_ticks(pulse.frequency) + 4;
+            // Gambatte's DutyUnit starts the delay at the preceding even
+            // APU tick. Double-speed writes can arrive halfway through it.
+            pulse.timer = Self::pulse_period_ticks(pulse.frequency) + 4 - (self.now & 1) as u32;
             pulse.running = true;
         }
         if channel == Channel::One && value & 0x80 != 0 {
@@ -1722,11 +1722,33 @@ mod tests {
     }
 
     #[test]
+    fn double_speed_pulse_triggers_share_the_even_tick_grid() {
+        for (channel, nr1, nr2, nr3, nr4) in [
+            (Channel::One, NR11, NR12, NR13, NR14),
+            (Channel::Two, NR21, NR22, NR23, NR24),
+        ] {
+            for delay in [0, 1] {
+                let mut apu = Apu::new(Model::Cgb);
+                apu.write(NR52, 0x80);
+                apu.write(nr1, 0xc0); // position 1 is high
+                apu.write(nr2, 0xf0);
+                apu.write(nr3, 0xff);
+                ticks(&mut apu, delay);
+                apu.write(nr4, 0x87); // period 2 plus 4 ticks from the even boundary
+                ticks(&mut apu, 5 - delay);
+                assert_eq!(apu.digital(channel), 0);
+                ticks(&mut apu, 1);
+                assert_eq!(apu.digital(channel), 15);
+            }
+        }
+    }
+
+    #[test]
     fn a_pulse_plays_its_duty_pattern() {
         let mut apu = powered();
         apu.write(NR11, 0x80); // duty 2: 50%
         apu.write(NR12, 0xF0); // volume 15, no envelope decay
-        apu.write(NR13, 0xFF); // frequency 2047: four ticks per position
+        apu.write(NR13, 0xFF); // frequency 2047: two ticks per position
         apu.write(NR14, 0xC7);
         assert_eq!(apu.status(), 1);
         // The first position change comes four ticks late.

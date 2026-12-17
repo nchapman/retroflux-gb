@@ -79,13 +79,13 @@ The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
 same Rust implementation. Neither depends on C++ or a frontend device.
 See [How the Game Boy advances time](TIMING.md) for the scheduler, clock
 domains, synchronization rules and differential tests.
-After the [resumable STOP and timer change](SPIKE.md#resumable-switch-results) on macOS ARM64:
+After the [pulse trigger fix](SPIKE.md#pulse-trigger-phase) on macOS ARM64:
 
 | Diagnostic | Result | Scope |
 | --- | --- | --- |
 | `suite:full` (DMG) | 6/6 match | 18,848 steps, all four channels |
-| `suite:full` (CGB) | 1/5 match | Tetris DX matches; first differences at steps 6–194; none blocked |
-| `suite:transitions` (CGB) | 2/5 pass all probes | 5 cold transfers pass; Tetris DX diverges after restore; 2 reset prefixes differ |
+| `suite:full` (CGB) | 2/5 match | Tetris DX and Zelda DX match; first differences at steps 6–194; none blocked |
+| `suite:transitions` (CGB) | 3/5 pass all probes | 5 cold transfers pass; Tetris DX diverges after restore; 1 reset prefix differs |
 
 The [integration gates](#regression-gates) include short oracle comparisons,
 not the private gameplay suites. Both full locks must match for acceptance.
@@ -330,7 +330,7 @@ own export, not as part of the upstream comparison.
   every channel. Retain the original first differences for diagnosis.
 - [x] Add [CGB routes and battery RAM transitions](suites/gameplay/README.md#cgb-baseline)
   in a separate suite. Track hashes, inputs, reached checkpoints and agreement **per channel**.
-- [ ] Resolve the four remaining CGB gameplay differences and Tetris DX state replay mismatch.
+- [ ] Resolve the three remaining CGB gameplay differences and Tetris DX state replay mismatch.
   The 15-game smoke gate and neutral movies do not establish gameplay parity.
 - [x] Match initial physical WRAM and localize its next differences to step boundaries.
 - [x] Match Gambatte's [CGB STOP wake and presentation](SPIKE.md#which-stop-behavior-should-we-trust)
