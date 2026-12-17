@@ -1,0 +1,202 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc"
+  ],
+  "cases": [
+    {
+      "id": "mario-deluxe",
+      "content": "roms/Super Mario Bros. Deluxe (USA, Europe) (Rev 1).zip",
+      "movie": "movies/mario-deluxe.rfm",
+      "compare": "video,audio,av,system",
+      "fast": true,
+      "goal": "Choose the outcome that advances play, not just a change of screen. Play Original 1985. Get as far right as possible. A jumps. Jump over enemies and pipes. Start skips the title. A selects a file and retries. Never pause during gameplay. Release buttons between taps.",
+      "decisions": 128,
+      "hold": 24,
+      "choices": [
+        "right",
+        "right+a",
+        "left",
+        "a",
+        "idle",
+        "start"
+      ],
+      "tags": [
+        "collision",
+        "respawn",
+        "restart"
+      ],
+      "milestones": [
+        {
+          "frame": 576,
+          "label": "World 1-1 with the first Goomba ahead"
+        },
+        {
+          "frame": 2112,
+          "label": "World map with one life left"
+        },
+        {
+          "frame": 2688,
+          "label": "Back to five lives on World 1-1"
+        }
+      ]
+    },
+    {
+      "id": "tetris-dx",
+      "content": "roms/Tetris DX (World) (SGB Enhanced) (GB Compatible).zip",
+      "movie": "movies/tetris-dx.rfm",
+      "compare": "video,audio,av,system",
+      "fast": true,
+      "goal": "Choose the outcome that advances play, not just a change of screen. Play Marathon and clear lines. A confirms or enters a letter, Start confirms a name. Slide left or right, A rotates, Down drops faster. Fill gaps and keep the stack low. Never pause during play. Release buttons between taps.",
+      "decisions": 128,
+      "hold": 28,
+      "choices": [
+        "left",
+        "right",
+        "down",
+        "a",
+        "idle",
+        "start"
+      ],
+      "tags": [
+        "piece-placement",
+        "score"
+      ],
+      "milestones": [
+        {
+          "frame": 1120,
+          "label": "Marathon score 29"
+        },
+        {
+          "frame": 3360,
+          "label": "Stack near the top at 192 points with no lines cleared"
+        }
+      ]
+    },
+    {
+      "id": "zelda-dx",
+      "content": "roms/Legend of Zelda, The - Link's Awakening DX (USA, Europe) (Rev 2) (SGB Enhanced) (GB Compatible).zip",
+      "movie": "movies/zelda-dx.rfm",
+      "compare": "video,audio,av,system",
+      "fast": false,
+      "goal": "Choose the outcome that advances play, not just a change of screen. Leave the house with a shield and explore the village. A confirms, enters a letter, talks when facing someone and advances text. Start confirms a name. Use directions to walk. Avoid opening menus during play. Release buttons between taps.",
+      "decisions": 128,
+      "hold": 40,
+      "choices": [
+        "left",
+        "right",
+        "down",
+        "up",
+        "a",
+        "b",
+        "idle",
+        "start"
+      ],
+      "tags": [
+        "dialogue",
+        "movement"
+      ],
+      "milestones": [
+        {
+          "frame": 1600,
+          "label": "Marin introduces herself"
+        },
+        {
+          "frame": 2240,
+          "label": "Link examines the heavy object by the pots"
+        },
+        {
+          "frame": 3520,
+          "label": "Link has moved up the left wall"
+        }
+      ]
+    },
+    {
+      "id": "mario-golf",
+      "content": "roms/Mario Golf (USA).zip",
+      "movie": "movies/mario-golf.rfm",
+      "compare": "video,audio,av,system",
+      "fast": false,
+      "goal": "Choose the outcome that advances play, not just a change of screen. Select 1P Play, choose a ready golfer on the right rather than creating one, and play a round. A confirms and taps the swing meter for power and accuracy. Advance toward the hole. Release buttons between taps.",
+      "decisions": 128,
+      "hold": 32,
+      "choices": [
+        "right",
+        "left",
+        "a",
+        "b",
+        "idle",
+        "start"
+      ],
+      "tags": [
+        "character-creation",
+        "dialogue"
+      ],
+      "milestones": [
+        {
+          "frame": 1536,
+          "label": "Handedness selection"
+        },
+        {
+          "frame": 3072,
+          "label": "Marion Club Director’s Office title card"
+        },
+        {
+          "frame": 3840,
+          "label": "Characters gathered in the office"
+        }
+      ]
+    },
+    {
+      "id": "pokemon-pinball",
+      "content": "roms/Pokemon Pinball (USA, Australia) (Rumble Version) (SGB Enhanced) (GB Compatible).zip",
+      "movie": "movies/pokemon-pinball.rfm",
+      "compare": "video,audio,av,system",
+      "fast": false,
+      "goal": "Start a new pinball game. Press Start at the title and A to confirm and launch. Left and A operate the flippers. Keep the ball in play. Avoid options and key configuration.",
+      "decisions": 128,
+      "hold": 24,
+      "choices": [
+        "a",
+        "idle",
+        "start",
+        "left",
+        "left+a"
+      ],
+      "tags": [
+        "ball-save",
+        "score",
+        "bonus"
+      ],
+      "milestones": [
+        {
+          "frame": 1536,
+          "label": "Ball saved on the red table"
+        },
+        {
+          "frame": 2496,
+          "label": "Upper playfield with 200 points"
+        },
+        {
+          "frame": 3072,
+          "label": "End-of-ball bonus"
+        }
+      ]
+    }
+  ],
+  "required_tags": [
+    "collision",
+    "respawn",
+    "restart",
+    "piece-placement",
+    "score",
+    "dialogue",
+    "movement",
+    "character-creation",
+    "ball-save",
+    "bonus"
+  ]
+}

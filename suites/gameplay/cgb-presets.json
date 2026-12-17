@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc"
+  ],
+  "cases": [
+    {
+      "id": "mario-deluxe",
+      "content": "roms/Super Mario Bros. Deluxe (USA, Europe) (Rev 1).zip",
+      "movie": "movies/mario-deluxe.rfm",
+      "compare": "video,audio,av,system",
+      "fast": true,
+      "goal": "Choose the outcome that advances play, not just a change of screen. Play Original 1985. Get as far right as possible. A jumps. Jump over enemies and pipes. Start skips the title. A selects a file and retries. Never pause during gameplay. Release buttons between taps.",
+      "decisions": 128,
+      "hold": 24,
+      "choices": [
+        "right",
+        "right+a",
+        "left",
+        "a",
+        "idle",
+        "start"
+      ]
+    },
+    {
+      "id": "tetris-dx",
+      "content": "roms/Tetris DX (World) (SGB Enhanced) (GB Compatible).zip",
+      "movie": "movies/tetris-dx.rfm",
+      "compare": "video,audio,av,system",
+      "fast": true,
+      "goal": "Choose the outcome that advances play, not just a change of screen. Play Marathon and clear lines. A confirms or enters a letter, Start confirms a name. Slide left or right, A rotates, Down drops faster. Fill gaps and keep the stack low. Never pause during play. Release buttons between taps.",
+      "decisions": 128,
+      "hold": 28,
+      "choices": [
+        "left",
+        "right",
+        "down",
+        "a",
+        "idle",
+        "start"
+      ]
+    },
+    {
+      "id": "zelda-dx",
+      "content": "roms/Legend of Zelda, The - Link's Awakening DX (USA, Europe) (Rev 2) (SGB Enhanced) (GB Compatible).zip",
+      "movie": "movies/zelda-dx.rfm",
+      "compare": "video,audio,av,system",
+      "fast": false,
+      "goal": "Choose the outcome that advances play, not just a change of screen. Leave the house with a shield and explore the village. A confirms, enters a letter, talks when facing someone and advances text. Start confirms a name. Use directions to walk. Avoid opening menus during play. Release buttons between taps.",
+      "decisions": 128,
+      "hold": 40,
+      "choices": [
+        "left",
+        "right",
+        "down",
+        "up",
+        "a",
+        "b",
+        "idle",
+        "start"
+      ]
+    },
+    {
+      "id": "top-gear-pocket-2",
+      "content": "roms/Top Gear Pocket 2 (USA).zip",
+      "movie": "movies/top-gear-pocket-2.rfm",
+      "compare": "video,audio,av,system",
+      "fast": false,
+      "goal": "Start Quick Arcade and drive. Start skips the intro. In menus tap A to confirm each selection, then release with idle. During racing hold A to accelerate.",
+      "decisions": 128,
+      "hold": 48,
+      "choices": [
+        "idle",
+        "a",
+        "start",
+        "left",
+        "right"
+      ]
+    },
+    {
+      "id": "mario-golf",
+      "content": "roms/Mario Golf (USA).zip",
+      "movie": "movies/mario-golf.rfm",
+      "compare": "video,audio,av,system",
+      "fast": false,
+      "goal": "Choose the outcome that advances play, not just a change of screen. Select 1P Play, choose a ready golfer on the right rather than creating one, and play a round. A confirms and taps the swing meter for power and accuracy. Advance toward the hole. Release buttons between taps.",
+      "decisions": 128,
+      "hold": 32,
+      "choices": [
+        "right",
+        "left",
+        "a",
+        "b",
+        "idle",
+        "start"
+      ]
+    },
+    {
+      "id": "pokemon-pinball",
+      "content": "roms/Pokemon Pinball (USA, Australia) (Rumble Version) (SGB Enhanced) (GB Compatible).zip",
+      "movie": "movies/pokemon-pinball.rfm",
+      "compare": "video,audio,av,system",
+      "fast": false,
+      "goal": "Start a new pinball game. Press Start at the title and A to confirm and launch. Left and A operate the flippers. Keep the ball in play. Avoid options and key configuration.",
+      "decisions": 128,
+      "hold": 24,
+      "choices": [
+        "a",
+        "idle",
+        "start",
+        "left",
+        "left+a"
+      ]
+    }
+  ]
+}

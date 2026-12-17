@@ -4,11 +4,21 @@ set -eu
 cd "$(dirname "$0")/.."
 
 fail() { echo "$*" >&2; exit 2; }
-action=${1:?expected generate, inspect, freeze, fast, case or full}
+action=${1:?expected generate, inspect, freeze, fast, case, full or transitions}
 shift
 name=${GB_SUITE:-v1}
-# Do not let alternate spellings of v1 bypass the pin on case-insensitive volumes.
+# Do not let alternate spellings bypass the pins on case-insensitive volumes.
 case $name in *[!abcdefghijklmnopqrstuvwxyz0123456789_-]*) fail 'Use lowercase ASCII suite names' ;; esac
+presets=suites/gameplay/presets.json
+collection='Nintendo - Game Boy'
+case $name in
+    cgb-*) collection='Nintendo - Game Boy Color'; presets=suites/gameplay/cgb-presets.json ;;
+esac
+reviewed=
+case $name in
+    v1) reviewed=suites/gameplay/v1 ;;
+    cgb-v1) reviewed=suites/gameplay/cgb-v1 ;;
+esac
 dir=.retroflux/gameplay/$name
 echo "Gameplay suite: $name" >&2
 plan=$dir/plan.json
@@ -26,35 +36,36 @@ printf '%s  %s\n' "$pin" "$ref" | shasum -a 256 -c - >&2 || fail 'Run mise run g
 prepare() {
     mkdir -p "$dir/movies" || exit 2
     if [ ! -d "$dir/roms" ]; then
-        roms="${RETROFLUX_GB_ROMS:-$HOME/Desktop}/Nintendo - Game Boy"
+        roms="${RETROFLUX_GB_ROMS:-$HOME/Desktop}/$collection"
         [ -d "$roms" ] || fail "Provide $dir/roms or set RETROFLUX_GB_ROMS (see suites/gameplay)"
         ln -s "$(cd "$roms" && pwd -P)" "$dir/roms" || exit 2
     fi
     if [ ! -f "$plan" ]; then
         cp -n "$1" "$plan" || exit 2
     fi
-    if [ "$name" = v1 ]; then
-        cmp -s "$plan" suites/gameplay/v1.json || fail 'v1 plan differs from the reviewed version'
+    if [ -n "$reviewed" ]; then
+        cmp -s "$plan" "$reviewed.json" || fail "$name plan differs from the reviewed version"
     fi
 }
 
 case $action in
     generate)
-        [ "$name" != v1 ] || fail 'Use a new name, e.g. GB_SUITE=trial mise run suite:generate'
+        [ -z "$reviewed" ] || fail 'Use a new name, e.g. GB_SUITE=trial mise run suite:generate'
         [ ! -e "$lock" ] || fail 'Use a new suite name; this one is frozen'
         [ "$#" -le 1 ] || fail 'Expected at most one preset ID'
         if [ "$#" = 1 ]; then set -- --case "$1"; fi
-        prepare suites/gameplay/presets.json
         player=${GB_PLAYER:-novelty}
+        case $name in cgb-*) [ "$player" = model ] || fail 'CGB recordings require GB_PLAYER=model' ;; esac
         if [ "$player" = model ]; then
             set -- "$@" --endpoint "${DECISION_URL:?Set the trusted decision endpoint}"
         fi
+        prepare "$presets"
         exec "$rf" suite generate "$plan" --reference "$ref" --player "$player" "$@"
         ;;
     inspect)
         [ "$#" = 0 ] || fail 'inspect takes no arguments'
-        [ "$name" = v1 ] || [ -f "$plan" ] || fail "Missing $plan; generate or import recordings first"
-        prepare suites/gameplay/v1.json
+        [ -n "$reviewed" ] || [ -f "$plan" ] || fail "Missing $plan; generate or import recordings first"
+        prepare "$reviewed.json"
         tmp=$(mktemp "$dir/inspection.XXXXXXXX") || exit 2
         trap 'rm -f "$tmp"' EXIT
         if ! "$rf" suite inspect "$plan" --reference "$ref" --json > "$tmp"; then
@@ -68,11 +79,20 @@ case $action in
     freeze)
         [ "$#" = 0 ] || fail 'freeze takes no arguments'
         [ -f "$dir/review.json" ] || fail 'Inspect and review the recordings first'
-        if [ "$name" = v1 ]; then prepare suites/gameplay/v1.json; fi
+        if [ -n "$reviewed" ]; then prepare "$reviewed.json"; fi
         "$rf" suite freeze "$plan" --reference "$ref" --review "$dir/review.json" --output "$lock" || exit 2
-        if [ "$name" = v1 ]; then shasum -a 256 -c suites/gameplay/v1.sha256 >&2 || exit 2; fi
+        if [ -n "$reviewed" ]; then shasum -a 256 -c "$reviewed.sha256" >&2 || exit 2; fi
         ;;
-    fast|full|case)
+    fast|full|case|transitions)
+        command=run
+        if [ "$action" = transitions ]; then
+            command=transitions
+            case ${1:-} in
+                --fast) action=fast; shift ;;
+                --json|'') ;;
+                *) action=case ;;
+            esac
+        fi
         if [ "$action" = case ]; then
             [ "$#" -ge 1 ] || fail 'Expected a case ID'
             id=$1
@@ -84,12 +104,12 @@ case $action in
             *) fail 'Only --json is supported' ;;
         esac
         [ -f "$lock" ] || fail "Missing $lock; see suites/gameplay/README.md"
-        if [ "$name" = v1 ]; then shasum -a 256 -c suites/gameplay/v1.sha256 >&2 || exit 2; fi
+        if [ -n "$reviewed" ]; then shasum -a 256 -c "$reviewed.sha256" >&2 || exit 2; fi
         if [ "$action" = fast ]; then set -- --fast "$@"; fi
         if [ "$action" = case ]; then set -- "--case=$id" "$@"; fi
         # Cargo configuration must not redirect the build away from $port.
         cargo build --locked --release --target-dir target --target "$triple" -p retroflux-gb-libretro || exit 2
-        exec "$rf" suite run "$lock" --reference "$ref" --candidate "$port" "$@"
+        exec "$rf" suite "$command" "$lock" --reference "$ref" --candidate "$port" "$@"
         ;;
     *) fail "Unknown suite action: $action" ;;
 esac

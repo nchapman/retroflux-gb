@@ -376,8 +376,9 @@ oracle are patched. Its bounded `runFor` calls are not frontend steps.
   baseline independently by channel. Guard native/export RAM and input.
 - [x] Replay the six frozen DMG movies and record matching durations for
   every channel. Retain the original first differences for diagnosis.
-- [ ] Add CGB routes and a battery save transition in a separate suite.
-  Track hashes, inputs, reached checkpoints and agreement **per channel**.
+- [x] Add [CGB routes and battery RAM transitions](suites/gameplay/README.md#cgb-baseline)
+  in a separate suite. Track hashes, inputs, reached checkpoints and agreement **per channel**.
+- [ ] Resolve the five CGB gameplay differences and Tetris DX state replay mismatch.
   The 15-game smoke gate and neutral movies do not establish gameplay parity.
 - [x] Match initial physical WRAM and localize its next differences to step boundaries.
 - [x] Match cartridge entry, step boundaries and input sampling on the

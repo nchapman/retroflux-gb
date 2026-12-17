@@ -12,7 +12,7 @@ description = "Benchmark native SDK frames with A/V (synthetic or local GB/GBC p
 run = "cargo run --locked --release --example bench --"
 
 [tasks."bench:gameplay"]
-description = "Time the six pinned v1 input movies on the release SDK (requires private corpus and jq)"
+description = "Time the pinned v1 or cgb-v1 input movies on the release SDK (requires private corpus and jq)"
 run = "sh tools/bench-gameplay.sh"
 
 [tasks.stats]
@@ -83,7 +83,7 @@ depends = ["acid2:fetch", "blargg:fetch"]
 run = "sh tools/compare.sh"
 
 [tasks."suite:generate"]
-description = "Record new gameplay in a named GB_SUITE (offline unless GB_PLAYER=model)"
+description = "Record gameplay in a named GB_SUITE (cgb-* requires GB_PLAYER=model)"
 run = "sh tools/gameplay.sh generate"
 
 [tasks."suite:inspect"]
@@ -101,6 +101,10 @@ run = "sh tools/gameplay.sh fast"
 [tasks."suite:case"]
 description = "Reproduce one gameplay comparison by case ID"
 run = "sh tools/gameplay.sh case"
+
+[tasks."suite:transitions"]
+description = "Probe reset, state replay and battery RAM on frozen gameplay"
+run = "sh tools/gameplay.sh transitions"
 
 [tasks."suite:full"]
 description = "Compare all frozen gameplay against the release export"
