@@ -72,7 +72,11 @@ mise run compare   # generated DMG, CGB and battery probes; no private games
 mise run suite:fast # two reviewed gameplay movies; requires private corpus
 mise run suite:full # all six DMG routes by default
 GB_SUITE=cgb-v1 mise run suite:full        # five Color gameplay routes
-GB_SUITE=cgb-v1 mise run suite:transitions # reset, restore and battery probes
+# Run both lifecycle gates with each lock, separately from gameplay.
+for suite in v1 cgb-v1; do
+    GB_SUITE=$suite mise run suite:transitions || exit 1
+    GB_SUITE=$suite mise run suite:saves || exit 1
+done
 ```
 
 The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
@@ -85,13 +89,14 @@ After the [Pokémon Pinball STAT fixes](docs/investigations/cgb-parity.md#pokém
 | --- | --- | --- |
 | `suite:full` (DMG) | 6/6 match | 18,848 steps, all four channels |
 | `suite:full` (CGB) | 5/5 match | 18,944 steps, all four channels |
-| `suite:transitions` (DMG + CGB) | 11/11 cases pass | All resets and full-context replays match; Tetris DX and Pokémon Red exercise save ownership |
+| `suite:transitions` (DMG + CGB) | 11/11 cases pass | Reset and midpoint replay including WRAM and VRAM |
+| `suite:saves` (DMG + CGB) | 6/6 battery routes exercised | Ownership, cold transfer and complete replay including save RAM |
 
-Lab `7cfdf34` or later is required for the [host-owned save checks](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include).
-Five routes lack persistent storage and four leave it unchanged during the
-60-step window. Those nine ownership probes skip; they do not prove rollback
-protection. The original state-only playback comparison still differs at
-step 1,794 in Tetris DX with newer saves.
+Use Lab `7025ff9` for the [two lifecycle gates](suites/gameplay/README.md#lifecycle-coverage).
+Midpoints catch gameplay drift but miss four early save changes. Five other
+games have no battery RAM. With newer saves, the diagnostic state-only
+[Tetris DX replay](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include)
+differs in WRAM at step 1,793 and video at 1,794.
 
 The [integration gates](#regression-gates) include short oracle comparisons,
 not the private gameplay suites. Both full locks must match for acceptance.
@@ -118,6 +123,14 @@ visible even when a performance change preserves every native digest.
    by the guest, state and cross-restore
    (`tests/headless.rs`, `libretro/tests/parity.rs`).
    Run the sample through the release cdylib and Retroflux CLI on macOS.
+
+The generated `mbc3_rollover_and_replay` guest latches 00:00:59, waits for
+00:01:00 and reports through WRAM. Native and exported playback compare
+each step, retain newer RTC bytes on state load and replay from the saved
+clock phase. The port counts emulated dots, with no offline catch-up.
+This is not [clock parity](https://github.com/nchapman/retroflux/blob/main/docs/rtc-verification.md)
+with an uncontrolled reference. In the sibling checkout, `mise run saves:check`
+tests frontend disk recovery with diagnostic cores, not in-game GB resume.
 
 The generated probes exercise a narrow path. They don't replace the timing,
 mapper or rendering coverage of the retired hardware suites. Keep focused

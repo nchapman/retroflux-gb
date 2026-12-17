@@ -37,7 +37,7 @@ On macOS ARM64, all 11 recorded gameplay routes matched the pinned reference on 
 | Game Boy (DMG) | 6/6 | 18,848 |
 | Game Boy Color (CGB) | 5/5 | 18,944 |
 
-Reset and full-checkpoint replay passed on all 11 routes. Two routes changed battery data during the replay window and demonstrated that loading state preserved newer saves. The other nine skipped that specific check.
+Reset and full-checkpoint replay passed on all 11 routes, including WRAM and VRAM comparisons during replay. [Targeted save checks](suites/gameplay/README.md#lifecycle-coverage) confirmed that loading state preserved newer saves on all six battery-backed routes. The other five games have no battery RAM.
 
 These results cover the recorded inputs, not every game, hardware revision or peripheral. The [gameplay suites](suites/gameplay/README.md) use private ROMs and recordings. See the [verification guide](PLAN.md#where-it-stands) for prerequisites and commands.
 

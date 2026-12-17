@@ -41,11 +41,34 @@ Set `GB_SUITE=cgb-v1` for the separate [Color plan](cgb-v1.json):
 )
 ```
 
-For both suites, rebuild sibling Retroflux Lab at `7cfdf34` or later.
-`suite:transitions` uses `--host-owned-saves`: state-only load must
-preserve current save RAM and RTC, while exact playback uses the checkpoint's
-storage in a separate worker. Check individual probe results: no storage or
-no change during the replay window means **skip**, not proof against rollback.
+## Lifecycle coverage
+
+Build sibling Lab at `7025ff9` (`cargo build --locked --bin retroflux-lab`).
+Run both checks for each reviewed lock, in addition to `suite:full`:
+
+```sh
+for suite in v1 cgb-v1; do
+    GB_SUITE=$suite mise run suite:transitions || exit 1
+    GB_SUITE=$suite mise run suite:saves || exit 1
+done
+```
+
+- **Transitions** requires reset and full-context replay on all six DMG
+  and five CGB routes. Check WRAM and VRAM immediately after restore and
+  after each of 60 steps from the midpoint. Single-case and fast runs
+  omit the whole-suite minimums.
+- **Saves** finds the first change to persistent bytes, then replays up to
+  60 steps **ending** there, including save RAM in the memory comparison.
+  Require ownership, cold battery transfer and full-context replay on at
+  least one DMG and five CGB cases. Five DMG games without saves skip.
+  Pokémon Red first changed at step 503; the five Color routes changed
+  within 23 steps. Discovery therefore cannot replace midpoint replay.
+
+Both use `--host-owned-saves`: state-only load must preserve current save
+RAM and RTC, while exact playback uses checkpoint storage in a separate
+worker. Append `-- --json` to inspect `transition_coverage`. A skip isn't
+evidence; an unmet minimum exits 2 even if every case says pass.
+
 See [Tetris DX](../../docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include) for the
 original state-only playback comparison and why it still differs.
 

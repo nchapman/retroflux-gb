@@ -61,6 +61,10 @@ run = "sh tools/gameplay.sh case"
 description = "Probe reset, state replay and battery RAM on frozen gameplay"
 run = "sh tools/gameplay.sh transitions"
 
+[tasks."suite:saves"]
+description = "Verify ownership and cold transfer at discovered save changes on reviewed suites"
+run = "sh tools/gameplay.sh saves"
+
 [tasks."suite:full"]
 description = "Compare all frozen gameplay against the release export"
 run = "sh tools/gameplay.sh full"

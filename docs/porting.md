@@ -65,6 +65,8 @@ First replay each side against itself with fresh storage. Then run the combined 
 | Catrap showed a stale pixel after a scroll write | Identify what the fetcher had already latched. Apply new register values to future reads, not the whole line. |
 | Instruction traces agreed but bus traces did not | Check which accesses the reference actually performs. Gambatte can skip reading an untaken branch operand. Keep the event in the port's trace. |
 
+When an extra operand read shifts every later event, use [filtered bus comparisons](https://github.com/nchapman/retroflux/blob/main/docs/traces.md#compare-selected-bus-events) such as `diff-trace --kind read --address 0xff41` with the two recordings. Keep the original event indices and ticks. Equal raw budgets can end on different instructions; extend the capture before diagnosing a missing final event.
+
 Reduce the divergence to a synthetic test at the hardware boundary, confirm it fails, fix one cause, then rerun the original route and the other channels. Record the next mismatch if the first one was hiding another. The [trace recipe](../PLAN.md#narrow-a-mismatch) shows both levels of observation.
 
 ## Make time and state test each other
@@ -74,6 +76,10 @@ Keep a simple clock in tests. Give the optimized machine one long budget and the
 - **Batch only until the next observer.** A predicted deadline may be early, never late. A CPU interrupt, a DMA read and a display register poll can observe different edges. A silent oscillator can still determine the phase heard after the next write.
 - **Treat a snapshot as a demanding observer.** A direct scanline renderer gave us the right picture but the wrong intermediate state. We had to reconstruct the FIFO slots and partial fetch, not just advance X. For every cache, name the source of truth, invalidating writes and restore path. Compare state bytes within one format, never across unrelated emulators.
 - **Separate rewind from persistence.** Test reset, same-core save/restore, fresh-instance battery transfer and actual disk persistence independently. Save a state, change battery data, restore the old state and check the intended ownership policy. Reject wrong-content or corrupt states without mutating the live machine. If the prefix already differs before reset, you haven't tested reset yet.
+
+For [lifecycle coverage](../suites/gameplay/README.md#lifecycle-coverage), require exercised cases per probe, not just green case verdicts. Compare physical memory immediately after restore and after each step. Keep the midpoint for every route and add a window ending at the first save change. Choose minimums from the reviewed corpus, never from the latest passing count.
+
+For clocked cartridges, distinguish [clock inputs](https://github.com/nchapman/retroflux/blob/main/docs/rtc-verification.md) from persisted bytes. Have a generated guest report a rollover in RAM. Record whether time advances during pauses, reset and offline intervals. If either side reads uncontrolled wall time, report deterministic clock parity as blocked even when the bytes happen to match.
 
 ## Spend complexity where the time goes
 

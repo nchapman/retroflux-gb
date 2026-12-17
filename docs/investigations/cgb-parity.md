@@ -64,6 +64,13 @@ loading state, then compares all 60 steps of video, audio and AV metadata.
 Neither experiment touches a user's files. The command below retains the
 original mixed-context comparison for diagnosis.
 
+With Lab `7025ff9`, targeting `--checkpoint 1792 --replay-length 300`
+with `--full-context --replay-memory system,vram,save` exposes the
+state-only WRAM difference at step 1,793, one step before video diverges.
+The independent full-context replay matches through 2,092. Replacing
+`--full-context` with `--host-owned-saves` also verifies that state load
+keeps the newer bytes.
+
 ## Reproduce
 
 From the repository root, after preparing the three builds above:

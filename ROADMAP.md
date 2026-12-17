@@ -26,13 +26,13 @@ The [recorded results](PLAN.md#where-it-stands) are from macOS ARM64. They estab
 | DMG gameplay (`v1`) | 6/6 routes | 18,848 steps match on video, stereo samples and counts, AV metadata and physical WRAM |
 | Color gameplay (`cgb-v1`) | 5/5 routes | 18,944 steps match on the same four channels |
 | Reset | 11/11 routes | Both cores match for 60 steps after reset |
-| Full checkpoint replay | 11/11 routes | The port reproduces 60 steps of video, audio and AV metadata with checkpoint storage restored |
+| Full checkpoint replay | 11/11 routes | The port reproduces 60 steps of video, audio, AV metadata, WRAM and VRAM with checkpoint storage restored |
 | Cold battery transfer | 6 passed, 5 skipped | All six games with battery RAM transferred changed bytes to a fresh worker |
-| Save ownership | 2 passed, 9 skipped | Tetris DX and Pokémon Red preserved newer saves across state-only restore |
+| Save ownership | 6 passed, 5 skipped | All battery-backed routes preserved newer saves across state-only restore |
 
-Five routes have no persistent storage and four left it unchanged during the replay window. Those nine skips do not demonstrate rollback protection. [Tetris DX](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include) still produces different video at step 1,794 if the host supplies newer battery data. Reproducing the old output requires the old data; loading machine state must not silently rewind saves.
+Five routes have no persistent storage. Four of the six battery-backed routes left saves unchanged around the midpoint. [Save-change discovery](suites/gameplay/README.md#lifecycle-coverage) exercises them separately. [Tetris DX](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include) still produces different video at step 1,794 if the host supplies newer battery data. Reproducing the old output requires the old data; loading machine state must not silently rewind saves.
 
-The frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. After the [Git dependency switch](Cargo.toml) at `f364178`, the standalone build and all four `mise run verify` gates passed: project checks, generated Gambatte comparisons, the 15-game smoke sample and native/export integration. The private gameplay and transition suites run separately.
+The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory comparisons and save discovery use Lab `7025ff9`. After the [Git dependency switch](Cargo.toml) at `f364178`, the standalone build and all four `mise run verify` gates passed: project checks, generated Gambatte comparisons, the 15-game smoke sample and native/export integration. The private gameplay and transition suites run separately.
 
 ## Release checklist, in priority order
 
@@ -41,7 +41,7 @@ The frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. After the [Git de
 - [x] Match [CGB speed-switch timing](docs/investigations/cgb-parity.md#resumable-switch-results), including waits that cross presentation and save/load boundaries.
 - [x] Resolve all five [original Color differences](suites/gameplay/README.md#cgb-baseline) and replay both frozen suites to their endpoints without relaxing comparisons.
 - [x] Separate save ownership from deterministic checkpoint replay. Cover the difference with a [synthetic guest](tests/headless.rs) and frozen gameplay.
-- [ ] Reproduce the baseline from a clean checkout with Git-pinned dependencies. Run `mise run verify`, then `suite:full` and `suite:transitions` for both locks. Record revisions, hashes, results and skips.
+- [ ] Reproduce the baseline from a clean checkout with Git-pinned dependencies. Run `mise run verify`, then `suite:full`, `suite:transitions` and `suite:saves` for both locks. Record revisions, hashes, results and skips.
 - [ ] Automate the ROM-free `mise run check` in CI. Keep private inputs out of CI and the repository.
 
 ### P1 · Broaden compatibility and exercise real sessions
@@ -50,7 +50,8 @@ The frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. After the [Git de
 - [ ] Keep the four fast routes for iteration and both frozen locks unchanged for acceptance. Add a separate reviewed set targeting 25–50 games across engines, mappers, model selection, speed changes, raster effects, sound and saves. Record events actually reached.
 - [ ] Investigate [HuC3 behavior](docs/architecture.md#cartridges) and [HDMA edge cases](docs/architecture.md#step-boundaries-and-interrupts) against pinned Gambatte. For each confirmed mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and both locks after the fix.
 - [ ] Run longer sessions on 5–10 representative games across both models. Exercise repeated reset and capture/restore at multiple checkpoints, native/export cross-restore, rejection without mutation and preservation of newer saves.
-- [ ] Test fresh-process disk saves, interrupted writes, RTC progression and in-game resume separately from cold memory transfer.
+- [x] Verify emulated MBC3 minute rollover, RTC ownership and checkpoint continuation in the native core and export with a [generated guest](libretro/tests/parity.rs).
+- [ ] Test fresh-process disk saves, interrupted writes and in-game resume with GB content. Verify clock-sensitive routes only with documented clock control on both sides.
 
 ### P2 · Qualify the release
 

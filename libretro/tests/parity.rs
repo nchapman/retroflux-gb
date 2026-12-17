@@ -221,6 +221,83 @@ impl Pair {
     }
 }
 
+/// Start at 00:00:59, poll latched seconds, then report seconds, minutes
+/// and a completion marker at $C000. No host clock or save file is needed.
+fn rollover_rom() -> Vec<u8> {
+    let mut rom = vec![0; 32768];
+    rom[0x147] = 0x0f; // MBC3 + timer + battery, no RAM
+    rom[0x14d] = 0xe7 - 0x0f; // otherwise zero header
+    let code = [
+        0x3e, 10, 0xea, 0, 0, // enable clock
+        0x3e, 8, 0xea, 0, 0x40, // select seconds
+        0x3e, 59, 0xea, 0, 0xa0, // set seconds
+        0xaf, 0xea, 0, 0x60, 0x3c, 0xea, 0, 0x60, // latch: 0 then 1
+        0xfa, 0, 0xa0, 0xea, 0, 0xc0, // copy seconds
+        0xb7, 0x20, 0xef, // OR A; JR NZ back to latch
+        0x3e, 9, 0xea, 0, 0x40, // select minutes from the same latch
+        0xfa, 0, 0xa0, 0xea, 1, 0xc0, // copy minutes
+        0x3e, 0xab, 0xea, 2, 0xc0, 0x76, // signal completion and HALT
+    ];
+    rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+    rom
+}
+
+#[test]
+fn mbc3_rollover_and_replay() {
+    // The loader admits only one plugin per process, even after unloading.
+    const CHILD: &str = "RETROFLUX_GB_RTC_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "mbc3_rollover_and_replay", "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("RTC replay matched"),
+            "{output:?}"
+        );
+        return;
+    }
+
+    let mut pair = Pair::open(&rollover_rom(), "parity-rtc");
+    pair.run(30);
+    assert_eq!(pair.native.session().system_ram()[0], 59);
+    let state = pair.native.capture_state().unwrap();
+    let clock = pair.native.rtc().unwrap();
+    pair.run(45);
+    assert_eq!(&pair.native.session().system_ram()[..3], &[0, 1, 0xab]);
+    let end = pair.native.capture_state().unwrap();
+    let newer = pair.native.rtc().unwrap();
+    assert_ne!(clock, newer);
+
+    // State-only load must leave both hosts' live RTC bytes untouched.
+    pair.native.restore_state(&state).unwrap();
+    pair.session
+        .restore_state(&mut pair.exported.host(), &state)
+        .unwrap();
+    assert_eq!(pair.native.rtc().unwrap(), newer);
+    let mut exported = vec![0; newer.len()];
+    pair.session
+        .read_rtc(&mut pair.exported.host(), &mut exported)
+        .unwrap();
+    assert_eq!(exported, newer);
+
+    // Exact continuation requires the earlier clock, including subsecond phase.
+    pair.native.restore_rtc(&clock).unwrap();
+    pair.session
+        .restore_rtc(&mut pair.exported.host(), &clock)
+        .unwrap();
+    pair.run(45);
+    assert_eq!(pair.native.capture_state().unwrap(), end);
+    assert_eq!(pair.native.rtc().unwrap(), newer);
+    pair.session
+        .read_rtc(&mut pair.exported.host(), &mut exported)
+        .unwrap();
+    assert_eq!(exported, newer);
+    println!("RTC replay matched");
+}
+
 #[test]
 fn exported_core_matches_native_frame_by_frame() {
     let rom = support::working_rom(0x13, 3);

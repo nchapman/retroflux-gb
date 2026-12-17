@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 fail() { echo "$*" >&2; exit 2; }
-action=${1:?expected generate, inspect, freeze, fast, case, full or transitions}
+action=${1:?expected generate, inspect, freeze, fast, case, full, transitions or saves}
 shift
 name=${GB_SUITE:-v1}
 # Do not let alternate spellings bypass the pins on case-insensitive volumes.
@@ -83,7 +83,7 @@ case $action in
         "$lab" suite freeze "$plan" --reference "$ref" --review "$dir/review.json" --output "$lock" || exit 2
         if [ -n "$reviewed" ]; then shasum -a 256 -c "$reviewed.sha256" >&2 || exit 2; fi
         ;;
-    fast|full|case|transitions)
+    fast|full|case|transitions|saves)
         command=run
         if [ "$action" = transitions ]; then
             command=transitions
@@ -105,8 +105,29 @@ case $action in
         esac
         [ -f "$lock" ] || fail "Missing $lock; see suites/gameplay/README.md"
         if [ -n "$reviewed" ]; then shasum -a 256 -c "$reviewed.sha256" >&2 || exit 2; fi
-        # GB snapshots deliberately exclude host-owned save RAM and RTC.
-        if [ "$command" = transitions ]; then set -- --host-owned-saves "$@"; fi
+        # Keep midpoint replay even for routes without a save change.
+        # Full-suite minima must not apply to fast subsets or single cases.
+        if [ "$action" = saves ]; then
+            case $name in
+                v1) batteries=1 ;;
+                cgb-v1) batteries=5 ;;
+                *) fail 'Save coverage targets require v1 or cgb-v1' ;;
+            esac
+            command=transitions
+            set -- --host-owned-saves --discover-save-change --replay-memory system,vram,save \
+                --min-exercised "save-ownership=$batteries" --min-exercised "battery=$batteries" \
+                --min-exercised "full-context=$batteries" "$@"
+        elif [ "$command" = transitions ]; then
+            set -- --host-owned-saves --replay-memory system,vram "$@"
+            case $action:$name in
+                transitions:v1) routes=6 ;;
+                transitions:cgb-v1) routes=5 ;;
+                *) routes= ;;
+            esac
+            if [ -n "$routes" ]; then
+                set -- --min-exercised "reset=$routes" --min-exercised "full-context=$routes" "$@"
+            fi
+        fi
         if [ "$action" = fast ]; then set -- --fast "$@"; fi
         if [ "$action" = case ]; then set -- "--case=$id" "$@"; fi
         # Cargo configuration must not redirect the build away from $port.
