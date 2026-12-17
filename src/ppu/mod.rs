@@ -83,6 +83,7 @@ const CGB_WHITE: u16 = 0x7FFF;
 #[derive(Clone, Debug)]
 struct PaletteRam {
     colors: [u16; PALETTE_ENTRIES],
+    rgb565: [u16; PALETTE_ENTRIES / 2],
     /// Index register ($FF68 / $FF6A): bit 7 auto-increments, bits 5-0 select.
     index: u8,
 }
@@ -91,8 +92,14 @@ impl PaletteRam {
     fn filled(color: u16) -> Self {
         Self {
             colors: [color; PALETTE_ENTRIES],
+            rgb565: [cgb_to_rgb565(color); PALETTE_ENTRIES / 2],
             index: 0,
         }
+    }
+
+    fn set_color(&mut self, slot: usize, word: u16) {
+        self.colors[2 * slot] = word;
+        self.rgb565[slot] = cgb_to_rgb565(word);
     }
 
     fn read_index(&self) -> u8 {
@@ -114,19 +121,27 @@ impl PaletteRam {
 
     fn write_data(&mut self, value: u8) {
         let index = self.index as usize & 0x3F;
-        if index & 1 == 0 {
-            self.colors[index] = (self.colors[index] & 0xFF00) | value as u16;
+        let even = index & !1;
+        let word = if index & 1 == 0 {
+            (self.colors[even] & 0xFF00) | value as u16
         } else {
-            self.colors[index - 1] = (self.colors[index - 1] & 0x00FF) | (value as u16) << 8;
-        }
+            (self.colors[even] & 0x00FF) | (value as u16) << 8
+        };
+        self.colors[even] = word;
+        self.rgb565[even >> 1] = cgb_to_rgb565(word);
         if self.index & 0x80 != 0 {
             self.index = (self.index & 0xC0) | (self.index.wrapping_add(1) & 0x3F);
         }
     }
 
-    fn color(&self, palette: u8, shade: u8) -> u16 {
-        // Save states store each word at its even byte address.
-        self.colors[2 * ((palette as usize & 7) * 4 + (shade as usize & 3))]
+    #[inline(always)]
+    fn rgb565(&self, palette: u8, shade: u8) -> u16 {
+        self.rgb565[((palette as usize & 7) << 2) | (shade as usize & 3)]
+    }
+
+    #[inline(always)]
+    fn rgb565_table(&self) -> &[u16; PALETTE_ENTRIES / 2] {
+        &self.rgb565
     }
 }
 
@@ -338,7 +353,7 @@ impl Ppu {
                 .iter()
                 .enumerate()
             {
-                ppu.obj_palette.colors[2 * i] = u16::from_le_bytes(*pair);
+                ppu.obj_palette.set_color(i, u16::from_le_bytes(*pair));
             }
             ppu.obj_palette.write_index(0xc1);
         } else {
@@ -768,6 +783,7 @@ impl Ppu {
         }
     }
 
+    #[inline]
     fn tick_visible(&mut self, interrupts: &mut Interrupts) {
         if self.brief_hblank {
             if self.dot < OAM_SCAN_DOTS {
@@ -932,6 +948,7 @@ impl Ppu {
         }
     }
 
+    #[inline]
     fn tick_sprite_fetcher(&mut self) {
         if self.sprite_fetcher.busy() {
             let vram = &self.vram;
@@ -942,9 +959,7 @@ impl Ppu {
                 .sprite_fetcher
                 .tick(&read, self.lcdc & LCDC_OBJ_8X16 != 0)
             {
-                for pixel in pixels {
-                    self.obj_fifo.push(pixel);
-                }
+                self.obj_fifo.push_tile(pixels);
             }
             return;
         }
@@ -960,29 +975,38 @@ impl Ppu {
         }
     }
 
+    #[inline]
     fn sprite_at_column(&self) -> Option<SpritePixel> {
-        if self.lcdc & LCDC_OBJ_ENABLE == 0 {
+        if self.next_sprite == 0
+            || self.lcdc & LCDC_OBJ_ENABLE == 0
+            || self.sprites[self.next_sprite - 1].x <= self.pixel_x
+        {
             return None;
         }
         // Every completed fetch appends eight pixels, including transparent
         // ones. Keep the groups paired with their source until end of line.
-        let mut candidates = self.sprites[..self.next_sprite]
-            .iter()
-            .enumerate()
-            .filter_map(|(i, sprite)| {
-                let offset = (self.pixel_x + OAM_X_OFFSET as u8).wrapping_sub(sprite.x);
-                if usize::from(offset) >= TILE_PIXELS {
-                    return None;
-                }
-                let pixel = self.obj_fifo.get(TILE_PIXELS * i + usize::from(offset))?;
-                (pixel.shade != 0).then_some((sprite.index, pixel))
-            });
-        let winner = if self.model.is_cgb() {
-            candidates.min_by_key(|(index, _)| *index)
-        } else {
-            candidates.next()
-        };
-        winner.map(|(_, pixel)| pixel)
+        let screen_x = self.pixel_x + OAM_X_OFFSET as u8;
+        let is_cgb = self.model.is_cgb();
+        let mut best: Option<(u8, SpritePixel)> = None;
+        for (i, sprite) in self.sprites[..self.next_sprite].iter().enumerate() {
+            let offset = screen_x.wrapping_sub(sprite.x);
+            if usize::from(offset) >= TILE_PIXELS {
+                continue;
+            }
+            let Some(pixel) = self.obj_fifo.get(TILE_PIXELS * i + usize::from(offset)) else {
+                continue;
+            };
+            if pixel.shade == 0 {
+                continue;
+            }
+            if !is_cgb {
+                return Some(pixel);
+            }
+            if best.is_none_or(|(idx, _)| sprite.index < idx) {
+                best = Some((sprite.index, pixel));
+            }
+        }
+        best.map(|(_, pixel)| pixel)
     }
 
     fn discarding_fine_scroll(&self) -> bool {
@@ -1004,6 +1028,7 @@ impl Ppu {
             && columns.contains(&self.wx.saturating_sub(WX_OFFSET))
     }
 
+    #[inline]
     fn tick_pixel_output(&mut self) {
         // Don't emit a column until all objects covering it have arrived.
         let fetched = self.obj_fifo.len() / TILE_PIXELS;
@@ -1081,6 +1106,7 @@ impl Ppu {
 
     /// A sprite loses to a non-transparent background pixel only when it asked
     /// to sit behind it (DMG) or the background carries CGB priority.
+    #[inline(always)]
     fn sprite_wins(&self, sprite: &SpritePixel, bg: &render::BgPixel) -> bool {
         let bg_hidden = self.lcdc & LCDC_BG_ENABLE == 0;
         if bg_hidden || bg.shade == 0 {
@@ -1089,13 +1115,13 @@ impl Ppu {
         !(sprite.behind_background || bg.priority)
     }
 
+    #[inline(always)]
     fn cgb_color(&self, bg: render::BgPixel, sprite: Option<SpritePixel>) -> u16 {
         // LCDC.0 disables priority on CGB, not the background itself.
-        let color = match sprite {
-            Some(obj) => self.obj_palette.color(obj.palette, obj.shade),
-            None => self.bg_palette.color(bg.palette, bg.shade),
-        };
-        cgb_to_rgb565(color)
+        match sprite {
+            Some(obj) => self.obj_palette.rgb565(obj.palette, obj.shade),
+            None => self.bg_palette.rgb565(bg.palette, bg.shade),
+        }
     }
 }
 
@@ -1109,6 +1135,9 @@ impl PaletteRam {
 
     fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
         self.colors = reader.get()?;
+        for (slot, rgb) in self.rgb565.iter_mut().enumerate() {
+            *rgb = cgb_to_rgb565(self.colors[2 * slot]);
+        }
         self.index = reader.get()?;
         Ok(())
     }
@@ -1861,8 +1890,8 @@ mod tests {
             let mut ppu = Ppu::new(model);
             ppu.lcdc |= LCDC_OBJ_ENABLE;
             ppu.obp[0] = 0xE4;
-            ppu.obj_palette.colors[2] = 0x56B5;
-            ppu.obj_palette.colors[4] = 0x2D6B;
+            ppu.obj_palette.set_color(1, 0x56B5);
+            ppu.obj_palette.set_color(2, 0x2D6B);
             // Rightmost first. The third overlaps the second on its left.
             ppu.oam[..12].copy_from_slice(&[16, 120, 1, 0, 16, 24, 1, 0, 16, 20, 2, 0]);
             ppu.vram[16] = 0xFF;

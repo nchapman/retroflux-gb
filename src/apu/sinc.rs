@@ -34,11 +34,55 @@ use bank::BANK;
 const TAPS: usize = 32;
 pub(super) const PHASES: u64 = BANK.len() as u64;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub(super) struct Sinc {
     last: [i16; 2],
-    tail: [[i32; 2]; TAPS],
+    tail_l: [i32; TAPS * 2],
+    tail_r: [i32; TAPS * 2],
+    head: usize,
     sum: [i32; 2],
+}
+
+impl Default for Sinc {
+    fn default() -> Self {
+        Self {
+            last: [0; 2],
+            tail_l: [0; TAPS * 2],
+            tail_r: [0; TAPS * 2],
+            head: 0,
+            sum: [0; 2],
+        }
+    }
+}
+
+impl PartialEq for Sinc {
+    fn eq(&self, other: &Self) -> bool {
+        self.last == other.last
+            && self.sum == other.sum
+            && self.tail_l[self.head..self.head + TAPS]
+                == other.tail_l[other.head..other.head + TAPS]
+            && self.tail_r[self.head..self.head + TAPS]
+                == other.tail_r[other.head..other.head + TAPS]
+    }
+}
+
+#[inline(always)]
+fn accumulate_channel(tail: &mut [i32], delta: i32, response: &[i16; TAPS]) {
+    let dst: &mut [i32; TAPS] = (&mut tail[..TAPS]).try_into().unwrap();
+    for i in 0..TAPS {
+        dst[i] = dst[i].wrapping_add(delta * i32::from(response[i]));
+    }
+}
+
+#[inline(always)]
+fn accumulate_mono(tail_l: &mut [i32], tail_r: &mut [i32], delta: i32, response: &[i16; TAPS]) {
+    let dl: &mut [i32; TAPS] = (&mut tail_l[..TAPS]).try_into().unwrap();
+    let dr: &mut [i32; TAPS] = (&mut tail_r[..TAPS]).try_into().unwrap();
+    for i in 0..TAPS {
+        let prod = delta * i32::from(response[i]);
+        dl[i] = dl[i].wrapping_add(prod);
+        dr[i] = dr[i].wrapping_add(prod);
+    }
 }
 
 impl Sinc {
@@ -50,28 +94,48 @@ impl Sinc {
     /// The reference makes ceil(ticks / 64) samples available. At tick
     /// zero (and every 64 ticks thereafter) emit the previous interval
     /// *before* applying this tick's change to the next 32 outputs.
+    #[inline]
     pub fn push(&mut self, tick: u64, input: [i16; 2]) -> Option<[i16; 2]> {
-        let phase = (tick % PHASES) as usize;
+        let phase = (tick & (PHASES - 1)) as usize;
         let output = (phase == 0).then(|| self.emit());
         if input != self.last {
-            let [l, r] = input;
-            let dl = i32::from(l) - i32::from(self.last[0]);
-            let dr = i32::from(r) - i32::from(self.last[1]);
-            let response = &BANK[BANK.len() - 1 - phase];
-            for (pair, &tap) in self.tail.iter_mut().zip(response) {
-                // Match the 32-bit accumulation even for extreme edges.
-                pair[0] = pair[0].wrapping_add(dl * i32::from(tap));
-                pair[1] = pair[1].wrapping_add(dr * i32::from(tap));
-            }
-            self.last = input;
+            self.apply_delta(phase, input);
         }
         output
     }
 
+    #[inline]
+    fn apply_delta(&mut self, phase: usize, input: [i16; 2]) {
+        let [l, r] = input;
+        let dl = i32::from(l) - i32::from(self.last[0]);
+        let dr = i32::from(r) - i32::from(self.last[1]);
+        let response = &BANK[BANK.len() - 1 - phase];
+        let h = self.head;
+        if dl == dr {
+            accumulate_mono(&mut self.tail_l[h..], &mut self.tail_r[h..], dl, response);
+        } else {
+            if dl != 0 {
+                accumulate_channel(&mut self.tail_l[h..], dl, response);
+            }
+            if dr != 0 {
+                accumulate_channel(&mut self.tail_r[h..], dr, response);
+            }
+        }
+        self.last = input;
+    }
+
+    #[inline]
     fn emit(&mut self) -> [i16; 2] {
-        let [left, right] = self.tail[0];
-        self.tail.copy_within(1.., 0);
-        self.tail[TAPS - 1] = [0; 2];
+        let left = self.tail_l[self.head];
+        let right = self.tail_r[self.head];
+        self.head += 1;
+        if self.head == TAPS {
+            self.tail_l.copy_within(TAPS.., 0);
+            self.tail_l[TAPS..].fill(0);
+            self.tail_r.copy_within(TAPS.., 0);
+            self.tail_r[TAPS..].fill(0);
+            self.head = 0;
+        }
         [
             integrate(&mut self.sum[0], left),
             integrate(&mut self.sum[1], right),
@@ -85,9 +149,11 @@ impl Sinc {
         for sample in self.last {
             writer.put(sample);
         }
-        for pair in std::iter::once(&self.sum).chain(&self.tail) {
-            writer.put(pair[0]);
-            writer.put(pair[1]);
+        writer.put(self.sum[0]);
+        writer.put(self.sum[1]);
+        for i in 0..TAPS {
+            writer.put(self.tail_l[self.head + i]);
+            writer.put(self.tail_r[self.head + i]);
         }
     }
 
@@ -105,12 +171,18 @@ impl Sinc {
         {
             return Err(StateError::Corrupt);
         }
-        for pair in &mut self.tail {
-            *pair = [reader.get()?, reader.get()?];
+        self.head = 0;
+        self.tail_l[TAPS..].fill(0);
+        self.tail_r[TAPS..].fill(0);
+        for i in 0..TAPS {
+            let l: i32 = reader.get()?;
+            let r: i32 = reader.get()?;
             // Integer taps preserve the DAC scale even across wrapping sums.
-            if pair.iter().any(|v| v % 64 != 0) {
+            if l % 64 != 0 || r % 64 != 0 {
                 return Err(StateError::Corrupt);
             }
+            self.tail_l[i] = l;
+            self.tail_r[i] = r;
         }
         Ok(())
     }
@@ -147,7 +219,7 @@ mod tests {
     fn a_fractional_dac_increment_in_the_tail_is_rejected() {
         let mut bytes = [0; Sinc::STATE_BYTES];
         let mut invalid = Sinc::default();
-        invalid.tail[TAPS - 1][1] = 1;
+        invalid.tail_r[TAPS - 1] = 1;
         invalid.save(&mut Writer::new(&mut bytes));
         assert_eq!(
             Sinc::default().load(&mut Reader::new(&bytes)),

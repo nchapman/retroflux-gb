@@ -55,8 +55,8 @@ fn mid_tile_observations_match_the_dot_pipeline() {
             for (i, byte) in reference.vram.iter_mut().enumerate() {
                 *byte = (i as u8).wrapping_mul(73).wrapping_add((i >> 8) as u8);
             }
-            for (i, word) in reference.bg_palette.colors.iter_mut().enumerate() {
-                *word = i as u16 * 433;
+            for i in 0..PALETTE_ENTRIES / 2 {
+                reference.bg_palette.set_color(i, (2 * i) as u16 * 433);
             }
             let mut actual = reference.clone();
             let mut partitioned = reference.clone();
@@ -456,6 +456,145 @@ fn full_dmg_lines_match_dot_pipeline_for_scroll_window_and_sprites() {
 }
 
 #[test]
+fn cgb_hblank_irq_fast_path_matches_dot_pipeline_for_sprites_and_scroll() {
+    let sprite_sets: &[&[[u8; 4]]] = &[
+        &[],
+        &[[16, 0, 1, 0x01]],
+        &[[16, 167, 1, 0x01]],
+        &[[16, 24, 1, 0x89], [16, 20, 2, 0x02]],
+        &[
+            [16, 8, 1, 0x01],
+            [16, 16, 2, 0x02],
+            [16, 24, 3, 0x03],
+            [16, 32, 4, 0x04],
+            [16, 160, 5, 0x05],
+        ],
+        &[
+            [16, 8, 1, 0x01],
+            [16, 8, 2, 0x02],
+            [16, 8, 3, 0x03],
+            [16, 8, 4, 0x04],
+            [16, 8, 5, 0x05],
+            [16, 8, 6, 0x06],
+            [16, 8, 7, 0x07],
+            [16, 8, 8, 0x08],
+            [16, 8, 9, 0x09],
+            [16, 8, 10, 0x0A],
+        ],
+        &[
+            [16, 16, 1, 0x01],
+            [16, 16, 2, 0x02],
+            [16, 152, 3, 0x03],
+            [16, 160, 4, 0x04],
+            [16, 167, 5, 0x05],
+        ],
+        &[
+            [16, 1, 1, 0x01],
+            [16, 9, 2, 0x02],
+            [16, 17, 3, 0x03],
+            [16, 25, 4, 0x04],
+            [16, 33, 5, 0x05],
+            [16, 41, 6, 0x06],
+            [16, 49, 7, 0x07],
+            [16, 57, 8, 0x08],
+        ],
+    ];
+    for scx in 0..8u8 {
+        for sprites in sprite_sets {
+            let mut reference = Ppu::new(Model::Cgb);
+            let mut irq = Interrupts::default();
+            reference.write(0xFF40, 0x93, &mut irq); // LCD + BG + OBJ, no window
+            reference.write(0xFF41, STAT_HBLANK_INT, &mut irq);
+            reference.write(0xFF43, scx, &mut irq);
+            for i in 0..PALETTE_ENTRIES / 2 {
+                reference
+                    .bg_palette
+                    .set_color(i, ((i as u16) * 1023) & 0x7FFF);
+                reference
+                    .obj_palette
+                    .set_color(i, ((i as u16) * 733 + 17) & 0x7FFF);
+            }
+            for (i, byte) in reference.vram.iter_mut().enumerate() {
+                *byte = (i as u8).wrapping_mul(37).wrapping_add((i >> 7) as u8);
+            }
+            for (i, entry) in sprites.iter().enumerate() {
+                reference.oam[i * 4..i * 4 + 4].copy_from_slice(entry);
+            }
+            // Start from line 1 dot 0 so we are past the initial brief_hblank line.
+            for _ in 0..DOTS_PER_LINE {
+                reference.tick(&mut irq);
+            }
+            let mut batched = reference.clone();
+            let mut expected_irq = Interrupts::default();
+            let mut actual_irq = Interrupts::default();
+            let mut remaining = u32::from(DOTS_PER_LINE);
+            while remaining > 0 {
+                let step = batched.dots_to_interrupt().min(remaining).max(1);
+                for _ in 0..step {
+                    reference.tick(&mut expected_irq);
+                }
+                batched.advance(Dots(step), &mut actual_irq);
+                assert_eq!(
+                    actual_irq,
+                    expected_irq,
+                    "scx={scx} sprites={}",
+                    sprites.len()
+                );
+                assert_eq!(
+                    batched.mode,
+                    reference.mode,
+                    "scx={scx} sprites={}",
+                    sprites.len()
+                );
+                assert_eq!(
+                    batched.pixel_x,
+                    reference.pixel_x,
+                    "scx={scx} sprites={}",
+                    sprites.len()
+                );
+                assert_eq!(
+                    batched.hblank_dot,
+                    reference.hblank_dot,
+                    "scx={scx} sprites={}",
+                    sprites.len()
+                );
+                assert_eq!(
+                    batched.stat_line,
+                    reference.stat_line,
+                    "scx={scx} sprites={}",
+                    sprites.len()
+                );
+                assert_eq!(
+                    batched.hdma_request,
+                    reference.hdma_request,
+                    "scx={scx} sprites={}",
+                    sprites.len()
+                );
+                assert_eq!(
+                    batched.frame(),
+                    reference.frame(),
+                    "scx={scx} sprites={}",
+                    sprites.len()
+                );
+                remaining -= step;
+            }
+        }
+    }
+}
+
+#[test]
+fn hblank_deadline_does_not_underflow_past_hblank_dot() {
+    let mut ppu = Ppu::new(Model::Cgb);
+    let mut irq = Interrupts::default();
+    ppu.write(0xFF40, 0x91, &mut irq);
+    ppu.write(0xFF41, STAT_HBLANK_INT, &mut irq);
+    ppu.mode = Mode::Drawing;
+    ppu.hblank_dot = 250;
+    ppu.dot = 400;
+    assert_eq!(ppu.dots_to_interrupt(), 1);
+}
+
+#[test]
 fn full_line_skips_latch_lyc_for_the_landing_line() {
     for (start_line, skip_lines, lyc) in [(0u8, 4u32, 4u8), (VISIBLE_LINES, 2, VISIBLE_LINES + 2)] {
         let mut reference = Ppu::new(Model::Dmg);
@@ -483,6 +622,75 @@ fn full_line_skips_latch_lyc_for_the_landing_line() {
         batched.advance(Dots(span), &mut actual_irq);
         assert_eq!(actual_irq, expected_irq);
         assert_eq!(batched.read(0xFF41), reference.read(0xFF41));
+        assert_eq!(batched.lyc_match, reference.lyc_match);
+        assert_eq!(batched.stat_line, reference.stat_line);
+    }
+}
+
+#[test]
+fn full_cgb_lines_match_dot_pipeline_for_scroll_window_and_sprites() {
+    for (bg_priority_master, obj_8x16, scx, wx, stat) in [
+        (true, false, 0, 255, 0),
+        (true, false, 5, 57, STAT_LYC_INT),
+        (true, true, 7, 2, STAT_OAM_INT),
+        (false, false, 3, 7, 0),
+    ] {
+        let mut reference = Ppu::new(Model::Cgb);
+        let mut irq = Interrupts::default();
+        let mut lcdc = 0x80 | LCDC_OBJ_ENABLE | LCDC_WIN_ENABLE;
+        if bg_priority_master {
+            lcdc |= LCDC_BG_ENABLE;
+        }
+        if obj_8x16 {
+            lcdc |= LCDC_OBJ_8X16;
+        }
+        reference.write_lcdc(lcdc, &mut irq, 4);
+        reference.write(0xFF41, stat, &mut irq);
+        reference.write(0xFF42, 3, &mut irq); // SCY
+        reference.write(0xFF43, scx, &mut irq);
+        reference.write(0xFF45, 2, &mut irq); // LYC
+        reference.write(0xFF4A, 1, &mut irq); // WY
+        reference.write(0xFF4B, wx, &mut irq);
+        for i in 0..PALETTE_ENTRIES / 2 {
+            reference
+                .bg_palette
+                .set_color(i, ((i as u16) * 1023) & 0x7FFF);
+            reference
+                .obj_palette
+                .set_color(i, ((i as u16) * 733 + 17) & 0x7FFF);
+        }
+        for (i, byte) in reference.vram.iter_mut().enumerate() {
+            *byte = (i as u8).wrapping_mul(37).wrapping_add((i >> 7) as u8);
+        }
+        // OAM 0 is at x=24 (right of OAM 1 at x=20), so on CGB OAM 0 must win
+        // over OAM 1 in the overlap despite larger X. Also test bank 1, flips,
+        // BG priority, clipped edges, and off-screen sprites.
+        let sprites: [[u8; 4]; 6] = [
+            [16, 24, 1, 0x89],  // behind BG, VRAM bank 1, palette 1, OAM 0
+            [16, 20, 2, 0x02],  // in front, VRAM bank 0, palette 2, OAM 1
+            [16, 4, 3, 0x2B],   // X-flipped, bank 1, palette 3, clipped left
+            [16, 164, 4, 0x64], // X+Y-flipped, palette 4, clipped right
+            [16, 0, 5, 0x00],   // off-screen left
+            [16, 168, 6, 0x00], // off-screen right
+        ];
+        for (i, entry) in sprites.iter().enumerate() {
+            reference.oam[i * 4..i * 4 + 4].copy_from_slice(entry);
+        }
+        let mut batched = reference.clone();
+        let span = 4 * u32::from(DOTS_PER_LINE);
+        let mut expected_irq = Interrupts::default();
+        for _ in 0..span {
+            reference.tick(&mut expected_irq);
+        }
+        let mut actual_irq = Interrupts::default();
+        batched.advance(Dots(span), &mut actual_irq);
+        assert_eq!(actual_irq, expected_irq);
+        assert_eq!(batched.frame(), reference.frame());
+        assert_eq!(batched.line, reference.line);
+        assert_eq!(batched.dot, reference.dot);
+        assert_eq!(batched.ly, reference.ly);
+        assert_eq!(batched.window_line, reference.window_line);
+        assert_eq!(batched.window_triggered, reference.window_triggered);
         assert_eq!(batched.lyc_match, reference.lyc_match);
         assert_eq!(batched.stat_line, reference.stat_line);
     }

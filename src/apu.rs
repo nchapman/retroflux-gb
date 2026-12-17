@@ -101,6 +101,7 @@ impl Channel {
 /// Count edges in a span of at most one output sample. The first countdown
 /// can include trigger delay or a previous frequency; only reloads use the
 /// current period. Leave the timer at the distance to the next edge.
+#[inline(always)]
 fn advance_periodic_timer(timer: &mut u32, span: u32, period: u32) -> u8 {
     if span < *timer {
         *timer -= span;
@@ -1186,25 +1187,31 @@ impl Apu {
         );
     }
 
+    #[inline]
     fn clock_wave(&mut self, span: u32) {
+        if span < self.wave.timer {
+            self.wave.timer -= span;
+            return;
+        }
         let period = self.wave_period_ticks();
         let reads = advance_periodic_timer(&mut self.wave.timer, span, period);
-        if reads != 0 {
-            // RAM is stable within the span. Only the last byte and its
-            // precise read tick remain observable (DMG wave RAM access).
-            self.wave.position = (self.wave.position + reads) & 0x1F;
-            self.wave.sample_buffer =
-                self.registers[WAVE_RAM.start + usize::from(self.wave.position >> 1)];
-            self.wave.last_read = self.now - u64::from(period - self.wave.timer);
-        }
+        // RAM is stable within the span. Only the last byte and its
+        // precise read tick remain observable (DMG wave RAM access).
+        self.wave.position = (self.wave.position + reads) & 0x1F;
+        self.wave.sample_buffer =
+            self.registers[WAVE_RAM.start + usize::from(self.wave.position >> 1)];
+        self.wave.last_read = self.now - u64::from(period - self.wave.timer);
     }
 
+    #[inline]
     fn clock_pulses_and_noise(&mut self, span: u32) {
         for pulse in [&mut self.square1, &mut self.square2] {
             if pulse.running {
-                let period = Self::pulse_period_ticks(pulse.frequency);
-                let advances = advance_periodic_timer(&mut pulse.timer, span, period);
-                if advances != 0 {
+                if span < pulse.timer {
+                    pulse.timer -= span;
+                } else {
+                    let period = Self::pulse_period_ticks(pulse.frequency);
+                    let advances = advance_periodic_timer(&mut pulse.timer, span, period);
                     pulse.duty_position = (pulse.duty_position + advances) & 7;
                     pulse.high =
                         DUTY[usize::from(pulse.duty & 3)][usize::from(pulse.duty_position)] != 0;
@@ -1267,6 +1274,7 @@ impl Apu {
     }
 
     /// The channel's digital output, 0-15, before the terminal volume.
+    #[cfg(test)]
     fn digital(&self, channel: Channel) -> u8 {
         match channel {
             Channel::One => Self::pulse_output(&self.square1),
@@ -1291,6 +1299,7 @@ impl Apu {
         }
     }
 
+    #[cfg(test)]
     fn pulse_output(pulse: &Pulse) -> u8 {
         if !pulse.enabled {
             return 0;
@@ -1298,46 +1307,90 @@ impl Apu {
         u8::from(pulse.high) * pulse.volume
     }
 
-    /// Whether a channel's DAC is powered: the top five bits of its
-    /// envelope register, or bit 7 of NR30 for the wave channel.
-    fn dac_on(&self, channel: Channel) -> bool {
-        match channel {
-            Channel::One => self.registers[NR12] & 0xF8 != 0,
-            Channel::Two => self.registers[NR22] & 0xF8 != 0,
-            Channel::Wave => self.wave.dac,
-            Channel::Noise => self.registers[NR42] & 0xF8 != 0,
-        }
-    }
-
     /// Gambatte's sound.cpp and sound/channel*.cpp: each powered DAC
     /// maps its four-bit code to -15..15, even when the channel has
     /// stopped. The integrator removes the DC component after routing.
+    #[inline]
     fn mix(&self) -> (i16, i16) {
         if !self.power {
             return (0, 0);
         }
-        let nr50 = self.registers[NR50];
         let nr51 = self.registers[NR51];
-        let left_volume = (i16::from(nr50 >> 4 & 0x07) + 1) * 64;
-        let right_volume = (i16::from(nr50 & 0x07) + 1) * 64;
-        let mut left = 0;
-        let mut right = 0;
-        for (index, channel) in [Channel::One, Channel::Two, Channel::Wave, Channel::Noise]
-            .into_iter()
-            .enumerate()
-        {
-            if !self.dac_on(channel) {
-                continue;
+        if nr51 == 0 {
+            return (0, 0);
+        }
+        let mut left = 0i16;
+        let mut right = 0i16;
+        if nr51 & 0x11 != 0 && self.registers[NR12] & 0xF8 != 0 {
+            let dig = if self.square1.enabled && self.square1.high {
+                self.square1.volume
+            } else {
+                0
+            };
+            let level = i16::from(dig) * 2 - 15;
+            if nr51 & 0x10 != 0 {
+                left += level;
             }
-            let level = i16::from(self.digital(channel)) * 2 - 15;
-            if nr51 & 1 << (index + 4) != 0 {
-                left += level * left_volume;
-            }
-            if nr51 & 1 << index != 0 {
-                right += level * right_volume;
+            if nr51 & 0x01 != 0 {
+                right += level;
             }
         }
-        (left, right)
+        if nr51 & 0x22 != 0 && self.registers[NR22] & 0xF8 != 0 {
+            let dig = if self.square2.enabled && self.square2.high {
+                self.square2.volume
+            } else {
+                0
+            };
+            let level = i16::from(dig) * 2 - 15;
+            if nr51 & 0x20 != 0 {
+                left += level;
+            }
+            if nr51 & 0x02 != 0 {
+                right += level;
+            }
+        }
+        if nr51 & 0x44 != 0 && self.wave.dac {
+            let dig = if self.wave.enabled {
+                let sample = if self.wave.position & 1 == 0 {
+                    self.wave.sample_buffer >> 4
+                } else {
+                    self.wave.sample_buffer & 0x0F
+                };
+                match self.wave_level() {
+                    0 => 0,
+                    1 => sample,
+                    2 => sample >> 1,
+                    _ => sample >> 2,
+                }
+            } else {
+                0
+            };
+            let level = i16::from(dig) * 2 - 15;
+            if nr51 & 0x40 != 0 {
+                left += level;
+            }
+            if nr51 & 0x04 != 0 {
+                right += level;
+            }
+        }
+        if nr51 & 0x88 != 0 && self.registers[NR42] & 0xF8 != 0 {
+            let dig = if self.noise.lfsr & 1 == 0 {
+                self.noise.volume
+            } else {
+                0
+            };
+            let level = i16::from(dig) * 2 - 15;
+            if nr51 & 0x80 != 0 {
+                left += level;
+            }
+            if nr51 & 0x08 != 0 {
+                right += level;
+            }
+        }
+        let nr50 = self.registers[NR50];
+        let left_volume = (i16::from(nr50 >> 4 & 0x07) + 1) * 64;
+        let right_volume = (i16::from(nr50 & 0x07) + 1) * 64;
+        (left * left_volume, right * right_volume)
     }
 }
 

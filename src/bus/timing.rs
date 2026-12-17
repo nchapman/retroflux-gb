@@ -34,9 +34,8 @@ impl Bus {
     /// CPU-side events are measured in T-cycles. Round *up* when crossing
     /// clock domains: never deliver an edge early, even at double speed.
     fn next_deadline(&self) -> u64 {
-        if self.dma.pending() || self.hdma.active() {
-            // OAM writes can race sprite evaluation. HBlank DMA can stall
-            // the very access that crosses mode 0. Retain M-cycle ordering.
+        if self.dma.pending() {
+            // OAM writes can race sprite evaluation. Retain M-cycle ordering.
             return self.dots + u64::from(self.m_cycle_dots().0);
         }
         let cpu_deadline = self
@@ -44,7 +43,12 @@ impl Bus {
             .ticks_to_interrupt()
             .min(self.serial.ticks_to_interrupt())
             .dots_ceil(self.double_speed);
-        let dots = self.ppu.dots_to_interrupt().min(cpu_deadline.0);
+        let ppu_dots = if self.hdma.active() {
+            self.ppu.dots_to_event()
+        } else {
+            self.ppu.dots_to_interrupt()
+        };
+        let dots = ppu_dots.min(cpu_deadline.0);
         // Blits continue even with the LCD off and bound the catch-up span.
         self.blit.next.min(self.dots + u64::from(dots))
     }
@@ -162,9 +166,7 @@ impl Bus {
 
     fn advance_devices(&mut self, elapsed: Dots) {
         debug_assert_eq!(self.dots - self.window.through, u64::from(elapsed.0));
-        debug_assert!(
-            !(self.dma.pending() || self.hdma.active()) || elapsed == self.m_cycle_dots()
-        );
+        debug_assert!(!self.dma.pending() || elapsed == self.m_cycle_dots());
         #[cfg(feature = "stats")]
         {
             self.work.synchronizations += 1;

@@ -10,12 +10,12 @@ use crate::state::{Reader, StateError, StateValue, Writer};
 pub(crate) const TILE_PIXELS: usize = 8;
 pub(super) const OAM_X_OFFSET: i16 = 8;
 const FETCH_STEP_DOTS: u8 = 2;
-const ATTR_BANK: u8 = 1 << 3;
+pub(super) const ATTR_BANK: u8 = 1 << 3;
 pub(super) const ATTR_DMG_PALETTE: u8 = 1 << 4;
 pub(super) const ATTR_FLIP_X: u8 = 1 << 5;
 pub(super) const ATTR_FLIP_Y: u8 = 1 << 6;
 pub(super) const ATTR_PRIORITY: u8 = 1 << 7;
-const ATTR_PALETTE: u8 = 0b111;
+pub(super) const ATTR_PALETTE: u8 = 0b111;
 /// Map, low plane, high plane and push, without a window restart.
 pub(super) const TILE_FETCH_DOTS: u16 = 4 * FETCH_STEP_DOTS as u16;
 
@@ -74,34 +74,47 @@ impl<T: Copy + Default, const N: usize> Default for Fifo<T, N> {
 }
 
 impl<T: Copy + Default, const N: usize> Fifo<T, N> {
+    #[inline(always)]
     pub fn len(&self) -> usize {
         self.len
     }
 
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
     /// Append, dropping the pixel if the queue is full as hardware does.
+    #[inline(always)]
     pub fn push(&mut self, value: T) {
         if self.len < N {
-            self.slots[(self.head + self.len) % N] = value;
+            let sum = self.head + self.len;
+            let slot = if sum >= N { sum - N } else { sum };
+            self.slots[slot] = value;
             self.len += 1;
         }
     }
 
+    #[inline(always)]
     pub fn pop(&mut self) -> Option<T> {
         if self.len == 0 {
             return None;
         }
         let value = self.slots[self.head];
-        self.head = (self.head + 1) % N;
+        let next = self.head + 1;
+        self.head = if next == N { 0 } else { next };
         self.len -= 1;
         Some(value)
     }
 
+    #[inline(always)]
     pub fn get(&self, index: usize) -> Option<T> {
-        (index < self.len).then(|| self.slots[(self.head + index) % N])
+        if index >= self.len {
+            return None;
+        }
+        let sum = self.head + index;
+        let slot = if sum >= N { sum - N } else { sum };
+        Some(self.slots[slot])
     }
 
     #[inline(always)]
@@ -110,27 +123,24 @@ impl<T: Copy + Default, const N: usize> Fifo<T, N> {
         self.slots[(self.head + index) & (N - 1)]
     }
 
+    #[inline(always)]
     pub fn clear(&mut self) {
         self.head = 0;
         self.len = 0;
     }
 
-    #[cfg(test)]
-    fn iter(&self) -> impl Iterator<Item = T> + '_ {
-        (0..self.len).map(move |i| self.slots[(self.head + i) % N])
-    }
-}
-
-impl Fifo<BgPixel> {
-    /// Push a complete tile without checking capacity on every pixel.
-    /// A stalled pipeline may still have room for only part of a tile.
     #[inline(always)]
-    pub fn push_tile(&mut self, pixels: [BgPixel; TILE_PIXELS]) {
-        let capacity = self.slots.len();
-        let tail = self.head + self.len;
-        if self.len + TILE_PIXELS <= capacity {
-            for (i, pixel) in pixels.into_iter().enumerate() {
-                self.slots[(tail + i) % capacity] = pixel;
+    pub fn push_tile(&mut self, pixels: [T; TILE_PIXELS]) {
+        if self.len + TILE_PIXELS <= N {
+            let tail = self.head + self.len;
+            if tail + TILE_PIXELS <= N {
+                self.slots[tail..tail + TILE_PIXELS].copy_from_slice(&pixels);
+            } else {
+                for (i, pixel) in pixels.into_iter().enumerate() {
+                    let sum = tail + i;
+                    let slot = if sum >= N { sum - N } else { sum };
+                    self.slots[slot] = pixel;
+                }
             }
             self.len += TILE_PIXELS;
         } else {
@@ -140,6 +150,13 @@ impl Fifo<BgPixel> {
         }
     }
 
+    #[cfg(test)]
+    fn iter(&self) -> impl Iterator<Item = T> + '_ {
+        (0..self.len).map(move |i| self.slots[(self.head + i) % N])
+    }
+}
+
+impl Fifo<BgPixel> {
     #[inline]
     pub fn pop_tile(&mut self) -> [BgPixel; TILE_PIXELS] {
         debug_assert!(self.len >= TILE_PIXELS);
@@ -330,7 +347,7 @@ impl Fetcher {
     }
 
     #[inline(always)]
-    fn pixels(low: u8, high: u8, attributes: u8) -> [BgPixel; TILE_PIXELS] {
+    pub(super) fn pixels(low: u8, high: u8, attributes: u8) -> [BgPixel; TILE_PIXELS] {
         let flip_horizontal = attributes & ATTR_FLIP_X != 0;
         let palette = attributes & ATTR_PALETTE;
         let priority = attributes & ATTR_PRIORITY != 0;

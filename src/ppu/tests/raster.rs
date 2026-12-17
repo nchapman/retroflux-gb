@@ -67,7 +67,7 @@ fn mid_line_scx_map_reads_use_the_scrolled_position_of_the_next_tile() {
         [(Model::Dmg, 1, 4), (Model::Dmg, 2, 3), (Model::Cgb, 1, 3)]
     {
         let mut ppu = Ppu::new(model);
-        ppu.bg_palette.colors[2] = 0; // CGB palette zero, shade one
+        ppu.bg_palette.set_color(1, 0); // CGB palette zero, shade one
         let mut irq = Interrupts::default();
         ppu.bgp = 0xe4;
         ppu.scx = initial_scroll;
