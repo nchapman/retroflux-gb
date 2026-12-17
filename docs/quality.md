@@ -1,0 +1,25 @@
+# Checking a port
+
+Start with the cheapest check that can disprove your change. A green build, matching output on a recorded route and acceptable speed on a handheld answer different questions.
+
+## Without game files
+
+From the repository root, review [mise.toml](../mise.toml), then run `mise trust`, `mise install` and `mise run doctor`. The ordinary check needs the pinned Rust toolchain with Clippy and rustfmt, Python 3 for the tool tests and access to the locked Cargo dependencies on first build. On Ubuntu install `pkg-config libasound2-dev libudev-dev` for host dependencies.
+
+| Command | Evidence |
+| --- | --- |
+| `mise run check` | Formatting, [required lints](linting.md), public Rustdoc, workspace build and tests, tool tests and feature-enabled native tests. Ignored integration tests do **not** run. |
+| `mise run coverage` | Native library and integration test coverage with all features. Install `cargo-llvm-cov` and `rustup component add llvm-tools-preview` first. Inline test code contributes to totals; inspect uncovered branches rather than using the percentage as a parity score. |
+| `mise run audit` | [Dependency review](dependencies.md), including license exceptions. Needs Python 3.11+, cargo-deny and advisory data. |
+| `mise run bench:compare -- HEAD` | [Paired timings](benchmarks.md) against a trusted revision, with full digest checks. Use an idle machine. |
+
+[Linux CI](../.github/workflows/ci.yml) runs the ordinary check, a release build and coverage on pushes and pull requests. It needs neither a sibling checkout nor private files. A workflow change can be linted locally with `actionlint`. The generated [snapshot tests](save-states.md) and device differential tests run without a reference binary; they are not independent hardware validation.
+
+## Local release rehearsal
+
+1. On Apple silicon, provision the [pinned oracle and Retroflux tools](../PLAN.md#pin-the-experiment), the [15-game sample](../PLAN.md#regression-gates) and [both private gameplay locks](../suites/gameplay/README.md#install-the-private-corpus). Build the CLI and Lab at the Cargo pin, not an unrelated sibling HEAD. Set `RETROFLUX_CLI` and `RETROFLUX_LAB` to the executable paths if needed.
+2. Run `mise run doctor -- --release`. The preflight checks tool availability, sample paths and plan/lock hashes. It does not establish binary provenance, verify every movie or run the emulator. Ordinary `doctor` treats release prerequisites as optional.
+3. Run `mise run release:check`. This runs the audit, `verify` (including `check`, generated probes, smoke and export/CLI checks), coverage, then full playback, transitions and save ownership for each lock. It stops on failure. It never tags or publishes. Keep the console log private: it can include local paths and game names.
+4. For release evidence use a fresh, clean checkout. Record the revision, toolchain, binary and lock hashes, results, first differences and skips. A dirty run is a rehearsal. Independently review [remaining release criteria](../ROADMAP.md#release-checklist-in-priority-order), including device measurements, scope, license notices and [state compatibility](save-states.md). Passing the script does not qualify a release on its own.
+
+For another port, keep the public checks runnable from a clone, replace the guest programs and device invariants, and pin the reference configuration and private inputs separately. Never regenerate a failing lock to make a comparison pass.

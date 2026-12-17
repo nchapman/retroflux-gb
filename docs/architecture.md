@@ -9,8 +9,8 @@ it does not run a second scheduler or own a second set of devices.
 | --- | --- | --- |
 | CPU execution and memory access | [CPU](../src/cpu/mod.rs), [bus](../src/bus.rs) | [Bus timing tests](../src/bus/tests/timing.rs) |
 | Device deadlines and presentation | [Timing](timing.md), [blit scheduling](../src/bus/blit.rs) | [Machine tests](../src/machine/tests.rs) |
-| Display and color | [PPU](../src/ppu/mod.rs), [palettes](../src/ppu/palette.rs) | [Raster tests](../src/ppu/tests/raster.rs), [palette tests](../tests/palettes.rs) |
-| Audio | [APU](../src/apu.rs) | [Differential tests](../src/apu/differential.rs), [audio state tests](../tests/audio_state.rs) |
+| Display and color | [PPU](../src/ppu/mod.rs), [registers](../src/ppu/registers.rs), [batching](../src/ppu/timing/batching.rs), [palettes](../src/ppu/palette.rs) | [Raster tests](../src/ppu/tests/raster.rs), [palette tests](../tests/palettes.rs) |
+| Audio | [APU](../src/apu.rs), [playback](../src/apu/playback.rs), [mixer](../src/apu/mixer.rs) | [Differential tests](../src/apu/differential.rs), [audio state tests](../tests/audio_state.rs) |
 | Cartridge mapping and persistence | [Cartridge](../src/cartridge/mod.rs), [state format](../src/state.rs) | [Headless tests](../tests/headless.rs), [export parity](../libretro/tests/parity.rs) |
 
 The decisions below are specific to the [pinned Gambatte configuration](../PLAN.md#upstream-gambatte).

@@ -82,6 +82,11 @@ impl GameBoy {
     /// Advance the live machine through `frames` presentation steps with fixed
     /// input, draining audio as in SDK playback. Excludes host persistence and
     /// A/V recording. Each call reports only its own interval.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the machine unexpectedly deactivates audio measurement
+    /// during playback. Returning zero work would hide a broken counter.
     pub fn measure_frames(&mut self, frames: u32, buttons: Buttons) -> ExecutionStats {
         let start_dot = self.dots();
         let instructions_before = self.cpu.instructions;

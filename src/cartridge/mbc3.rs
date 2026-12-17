@@ -123,7 +123,11 @@ impl Rtc {
     fn decode(&mut self, bytes: &[u8]) {
         self.live.copy_from_slice(&bytes[0..5]);
         self.latched.copy_from_slice(&bytes[5..10]);
-        self.sub_second_dots = u32::from_le_bytes(bytes[10..14].try_into().unwrap());
+        self.sub_second_dots = u32::from_le_bytes(
+            bytes[10..14]
+                .try_into()
+                .expect("four-byte MBC3 clock phase"),
+        );
         self.latch_write = bytes[14];
     }
 }

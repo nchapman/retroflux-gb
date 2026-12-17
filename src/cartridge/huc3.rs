@@ -217,8 +217,7 @@ impl Huc3 {
     }
 
     fn latch_live_clock(&mut self) {
-        let live: [u8; 6] = self.registers[LIVE..LIVE + 6].try_into().unwrap();
-        self.registers[LATCHED..LATCHED + 6].copy_from_slice(&live);
+        self.registers.copy_within(LIVE..LIVE + 6, LATCHED);
     }
 
     fn read_12bit(&self, offset: usize) -> u16 {
@@ -262,8 +261,11 @@ impl Huc3 {
             *register &= 0x0F;
         }
         self.clock.seconds = bytes[0x100] % 60;
-        self.clock.sub_second_dots =
-            u32::from_le_bytes(bytes[0x101..0x105].try_into().unwrap()) % Dots::PER_SECOND;
+        self.clock.sub_second_dots = u32::from_le_bytes(
+            bytes[0x101..0x105]
+                .try_into()
+                .expect("four-byte HuC3 clock phase"),
+        ) % Dots::PER_SECOND;
         self.command = bytes[0x105] & 7;
         self.data = bytes[0x106] & 0x0F;
         self.address = bytes[0x107];

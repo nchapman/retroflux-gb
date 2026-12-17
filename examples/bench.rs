@@ -19,6 +19,14 @@ use retroflux_trace::movie::Replay;
 const WARMUP: usize = 12;
 const FRAMES: usize = 120;
 const REPEATS: usize = 5;
+const WINDOW: usize = 30;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Median,
+    Trial,
+    Windows,
+}
 
 fn synthetic(cgb: bool, program: &[u8]) -> Vec<u8> {
     let mut rom = vec![0; 32768];
@@ -55,7 +63,7 @@ fn queue_inputs(host: &mut TestHost<GameBoy>, inputs: &[Joypad]) {
     }
 }
 
-fn bench(name: &str, rom: &[u8], inputs: &[Joypad]) -> Result<f64, CoreError> {
+fn bench(mode: Mode, name: &str, rom: &[u8], inputs: &[Joypad]) -> Result<f64, CoreError> {
     let (warmup, frames) = if inputs.is_empty() {
         (WARMUP, FRAMES)
     } else {
@@ -70,11 +78,25 @@ fn bench(name: &str, rom: &[u8], inputs: &[Joypad]) -> Result<f64, CoreError> {
             assert_eq!(host.run_frames(warmup)?, Step::Continue);
         }
 
+        let mut slowest_ns = 0;
         let start = Instant::now();
-        let step = host.run_frames(frames)?;
-        *time = start.elapsed().as_secs_f64();
-
+        let step = if mode == Mode::Windows {
+            for _ in 0..frames / WINDOW {
+                let window = Instant::now();
+                assert_eq!(host.run_frames(WINDOW)?, Step::Continue);
+                slowest_ns = slowest_ns.max(window.elapsed().as_nanos());
+            }
+            if !frames.is_multiple_of(WINDOW) {
+                host.run_frames(frames % WINDOW)?
+            } else {
+                Step::Continue
+            }
+        } else {
+            host.run_frames(frames)?
+        };
+        let elapsed = start.elapsed();
         assert_eq!(step, Step::Continue);
+        *time = elapsed.as_secs_f64();
         assert_eq!(host.video.presentations(), warmup + frames);
         let mut hash = blake3::Hasher::new();
         hash.update(&host.capture_state()?);
@@ -84,6 +106,14 @@ fn bench(name: &str, rom: &[u8], inputs: &[Joypad]) -> Result<f64, CoreError> {
             hash.update(&sample.right.to_le_bytes());
         }
         let digest = hash.finalize();
+        if mode != Mode::Median {
+            // One TSV row per workload for tools/bench_compare.py. Never truncate the digest.
+            println!(
+                "{name}\t{frames}\t{}\t{digest}\t{slowest_ns}",
+                elapsed.as_nanos()
+            );
+            return Ok(*time);
+        }
         assert_eq!(*expected.get_or_insert(digest), digest, "{name} diverged");
     }
     times.sort_unstable_by(f64::total_cmp);
@@ -138,8 +168,15 @@ fn read_inputs(rom: &[u8], movie: &Path, checksum: &str) -> Result<Vec<Joypad>, 
 
 fn main() -> Result<(), CoreError> {
     let paths: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
+    let (mode, paths) = match paths.first().and_then(|p| p.to_str()) {
+        Some("--trial") => (Mode::Trial, &paths[1..]),
+        Some("--trial-windows") => (Mode::Windows, &paths[1..]),
+        _ => (Mode::Median, paths.as_slice()),
+    };
     if paths.first().is_some_and(|p| p == Path::new("--replay")) {
-        println!("SDK A/V: median of {REPEATS} complete replays from power-on");
+        if mode == Mode::Median {
+            println!("SDK A/V: median of {REPEATS} complete replays from power-on");
+        }
         let (routes, extra) = paths[1..].as_chunks::<4>();
         if routes.is_empty() || !extra.is_empty() {
             return Err("expected ID ZIP MOVIE CHECKSUM per replay".into());
@@ -150,25 +187,29 @@ fn main() -> Result<(), CoreError> {
             let checksum = checksum.to_str().ok_or("invalid movie checksum")?;
             let rom = cartridge(zip)?;
             let inputs = read_inputs(&rom, movie, checksum)?;
-            seconds += bench(&id.display().to_string(), &rom, &inputs)?;
+            seconds += bench(mode, &id.display().to_string(), &rom, &inputs)?;
             frames += inputs.len();
         }
-        println!(
-            "{frames} frames in {seconds:.3} s, {:.2} us/frame",
-            seconds * 1e6 / frames as f64
-        );
+        if mode == Mode::Median {
+            println!(
+                "{frames} frames in {seconds:.3} s, {:.2} us/frame",
+                seconds * 1e6 / frames as f64
+            );
+        }
         return Ok(());
     }
-    println!("SDK A/V: median of {REPEATS} runs, {WARMUP} warmup + {FRAMES} timed frames each");
+    if mode == Mode::Median {
+        println!("SDK A/V: median of {REPEATS} runs, {WARMUP} warmup + {FRAMES} timed frames each");
+    }
     if paths.is_empty() {
         for (name, rom) in workloads() {
-            bench(name, &rom, &[])?;
+            bench(mode, name, &rom, &[])?;
         }
     } else {
         for path in paths {
             let name = path.display().to_string();
             let rom = fs::read(path).map_err(|e| format!("{name}: {e}"))?;
-            bench(&name, &rom, &[]).map_err(|e| format!("{name}: {e}"))?;
+            bench(mode, &name, &rom, &[]).map_err(|e| format!("{name}: {e}"))?;
         }
     }
     Ok(())

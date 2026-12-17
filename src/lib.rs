@@ -61,6 +61,14 @@
 
 #![forbid(unsafe_code)]
 
+/// Build large fixed buffers on the heap without first materializing an
+/// entire frame or RAM bank array on the caller's stack in debug builds.
+fn boxed_fill<T: Clone + std::fmt::Debug, const N: usize>(value: T) -> Box<[T; N]> {
+    vec![value; N]
+        .try_into()
+        .expect("allocated exactly N entries")
+}
+
 mod apu;
 mod bus;
 mod cartridge;

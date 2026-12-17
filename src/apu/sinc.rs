@@ -72,7 +72,9 @@ impl PartialEq for Sinc {
 
 #[inline(always)]
 fn accumulate_channel(tail: &mut [i32], delta: i32, response: &[i16; TAPS]) {
-    let dst: &mut [i32; TAPS] = (&mut tail[..TAPS]).try_into().unwrap();
+    let dst: &mut [i32; TAPS] = tail
+        .first_chunk_mut()
+        .expect("sinc tail has room for a full impulse");
     for i in 0..TAPS {
         dst[i] = dst[i].wrapping_add(delta * i32::from(response[i]));
     }
@@ -80,8 +82,12 @@ fn accumulate_channel(tail: &mut [i32], delta: i32, response: &[i16; TAPS]) {
 
 #[inline(always)]
 fn accumulate_mono(tail_l: &mut [i32], tail_r: &mut [i32], delta: i32, response: &[i16; TAPS]) {
-    let dl: &mut [i32; TAPS] = (&mut tail_l[..TAPS]).try_into().unwrap();
-    let dr: &mut [i32; TAPS] = (&mut tail_r[..TAPS]).try_into().unwrap();
+    let dl: &mut [i32; TAPS] = tail_l
+        .first_chunk_mut()
+        .expect("sinc tail has room for a full impulse");
+    let dr: &mut [i32; TAPS] = tail_r
+        .first_chunk_mut()
+        .expect("sinc tail has room for a full impulse");
     for i in 0..TAPS {
         let prod = delta * i32::from(response[i]);
         dl[i] = dl[i].wrapping_add(prod);

@@ -54,6 +54,8 @@ complexity. Preserve guest slowdown; don't introduce host slowdown.
 
 ## Where it stands
 
+Start with the [quality guide](docs/quality.md) for setup, CI, coverage, dependency checks and local release rehearsals. See [snapshot compatibility](docs/save-states.md) before changing the state format.
+
 Cargo fetches the Retroflux crates from the Git revision pinned in the
 [workspace](Cargo.toml). Neither `check` nor `bench` needs a sibling checkout.
 For `verify`, use `../retroflux` to provision the [oracle and CLIs](#pin-the-experiment)
@@ -63,7 +65,8 @@ setup](suites/gameplay/README.md#install-the-private-corpus) is separate.
 ```sh
 mise trust
 mise install
-mise run check     # fmt, Clippy, build both crates, ordinary tests; no ROMs
+mise run doctor    # check tool availability; release inputs optional
+mise run check     # Rust and Python checks; no ROMs
 mise run bench     # release SDK timing and digests; synthetic workloads, no ROMs
 mise run bench:gameplay # release SDK with the six pinned v1 movies; needs jq
 mise run stats     # untimed hardware work counts; needs local 15-game sample

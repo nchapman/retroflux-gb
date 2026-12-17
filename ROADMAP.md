@@ -42,7 +42,7 @@ The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory c
 - [x] Resolve all five [original Color differences](suites/gameplay/README.md#cgb-baseline) and replay both frozen suites to their endpoints without relaxing comparisons.
 - [x] Separate save ownership from deterministic checkpoint replay. Cover the difference with a [synthetic guest](tests/headless.rs) and frozen gameplay.
 - [ ] Reproduce the baseline from a clean checkout with Git-pinned dependencies. Run `mise run verify`, then `suite:full`, `suite:transitions` and `suite:saves` for both locks. Record revisions, hashes, results and skips.
-- [ ] Automate the ROM-free `mise run check` in CI. Keep private inputs out of CI and the repository.
+- [x] Automate the ROM-free `mise run check` in [Linux CI](.github/workflows/ci.yml). Keep private inputs out of CI and the repository.
 
 ### P1 · Broaden compatibility and exercise real sessions
 
@@ -55,7 +55,7 @@ The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory c
 
 ### P2 · Qualify the release
 
-- [ ] Repeat paired release benchmarks on matching outputs. Report frame-weighted means, tail latency and slow windows, especially Mario Golf. Earlier [desktop timings](docs/timing.md) do not establish handheld performance.
+- [ ] Repeat [paired release benchmarks](docs/benchmarks.md) on matching outputs. Report frame-weighted means, tail latency and slow windows, especially Mario Golf. Earlier [desktop timings](docs/timing.md) do not establish handheld performance.
 - [ ] Choose the weakest supported device and set pacing, audio and power budgets **before** testing. Demonstrate sustained full-speed playback there without host-induced slowdown.
 - [ ] Finalize the supported models, mappers, peripherals, firmware and options. Independently review architecture, correctness, exclusions, licenses and notices.
 - [ ] Reproduce the release gates from a clean checkout, record hashes and results, retain the acceptance locks and tag `v1.0.0`.

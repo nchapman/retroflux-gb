@@ -159,7 +159,10 @@ pub fn capture<W: Write>(
         if header.rom_hash != sm83::TraceHeader::new(format, model, rom, count).rom_hash {
             return Err(io::Error::other("movie belongs to a different ROM"));
         }
-        let first = header.movie.unwrap().first;
+        let first = header
+            .movie
+            .ok_or_else(|| io::Error::other("missing movie window"))?
+            .first;
         let mut writer = movie::Writer::new(out, movie, format, model, count)?;
         run(
             gb,
@@ -239,7 +242,11 @@ fn run(
                     false
                 }
             };
-            let probe = gb.bus.probe.as_mut().unwrap();
+            let probe = gb
+                .bus
+                .probe
+                .as_mut()
+                .ok_or_else(|| io::Error::other("trace probe detached during capture"))?;
             if step >= first {
                 probe.emit(&before, format, &mut remaining, |record| push(step, record))?;
                 if remaining == 0 {

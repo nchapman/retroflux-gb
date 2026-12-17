@@ -147,3 +147,6 @@ const PRESETS: [(&str, Palette); 51] = [
     )),
     ("Special 4 (TI-83 Legacy)", uniform([0x9CA684, 0x727C5A, 0x464A35, 0x181810])),
 ];
+
+#[cfg(test)]
+mod tests;

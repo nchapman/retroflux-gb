@@ -34,15 +34,20 @@ def cartridge(ie, flags):
 
 def observations(trace):
     data = trace.read_bytes()
-    if HEADER.unpack_from(data)[:4] != (b'RFXSBUS', 1, 1, COUNT):
-        raise ValueError(f'expected a neutral v1 CGB bus trace: {trace}')
+    if len(data) < HEADER.size or HEADER.unpack_from(data)[:4] != (b'RFXSBUS', 1, 1, COUNT):
+        raise ValueError(f'expected a neutral v1 CGB bus trace with {COUNT} events: {trace}')
+    expected = HEADER.size + COUNT * EVENT.size
+    if len(data) != expected:
+        raise ValueError(f'invalid trace length (expected {expected} bytes, got {len(data)}): {trace}')
     events = list(EVENT.iter_unpack(data[HEADER.size:]))
     stops = [i for i, (_, _, value, kind) in enumerate(events) if kind == 0 and value == 0x10]
-    if len(events) != COUNT or len(stops) != 2:
+    if len(stops) != 2:
         raise ValueError(f'incomplete speed-switch probe: {trace}')
     for start, end in zip(stops, [stops[1], COUNT]):
         window = events[start + 1:end]
-        wake = next(t for t, _, _, kind in window if kind == 0)
+        wake = next((t for t, _, _, kind in window if kind == 0), None)
+        if wake is None:
+            raise ValueError(f'missing wake fetch after STOP at event {start}: {trace}')
         reads = [(addr, value) for _, addr, value, kind in window if kind == 1 and addr >= 0xFF00]
         if tuple(addr for addr, _ in reads) != REGISTERS:
             raise ValueError(f'unexpected register reads: {trace}')

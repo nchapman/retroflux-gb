@@ -1,6 +1,21 @@
 [tools]
 rust = { version = "1.99.0", components = ["rustfmt", "clippy"] }
 
+[tasks.doctor]
+description = "Check local prerequisites; add --release to require private verification tools"
+run = "sh tools/doctor.sh"
+
+[tasks.audit]
+description = "Check advisories, sources, duplicate versions and distribution licenses"
+run = [
+    "cargo deny --locked --workspace --all-features check",
+    "python3 -B tools/audit.py",
+]
+
+[tasks."release:check"]
+description = "Run local release gates including private suites; never publish or tag"
+run = "sh tools/release-check.sh"
+
 [tasks.build]
 run = "cargo build --locked --workspace"
 
@@ -10,6 +25,10 @@ run = "cargo test --locked --workspace"
 [tasks.bench]
 description = "Benchmark native SDK frames with A/V (synthetic or local GB/GBC paths)"
 run = "cargo run --locked --release --example bench --"
+
+[tasks."bench:compare"]
+description = "Compare worktree throughput and digests against a trusted Git revision"
+run = "python3 -B tools/bench_compare.py"
 
 [tasks."bench:gameplay"]
 description = "Time the pinned v1 or cgb-v1 input movies on the release SDK (requires private corpus and jq)"
@@ -48,6 +67,7 @@ run = [
     "RUSTDOCFLAGS='-D warnings -D missing-docs' cargo doc --locked --workspace --all-features --no-deps",
     { task = "build" },
     { task = "test" },
+    "python3 -B -m unittest discover -s tools -p 'test_*.py'",
     "cargo test --locked --all-features --lib",
 ]
 

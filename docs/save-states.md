@@ -1,0 +1,38 @@
+# Save-state compatibility
+
+## Current behavior
+
+Use the same core build, exact cartridge image and resolved model (DMG or CGB) for replay. Record the build revision and host options alongside the checkpoint. The file does not identify the build. **Acceptance by the reader is not a promise of identical playback across revisions.** There is no general backwards or forwards compatibility guarantee, migration path or Gambatte binary-state support.
+
+[`GameBoy::save_state` and `restore_state`](../src/machine.rs) and the [SDK serializer](../src/sdk.rs) use the same fixed-size image. Ask for `GameBoy::SAVE_STATE_BYTES` or the session's `state_bytes()` rather than hard-coding a size. Short and oversized buffers fail, including a valid image with trailing bytes.
+
+The [current format](../src/state.rs) uses little-endian integers. The 40-byte header contains:
+
+| Byte range (end exclusive) | Meaning |
+| --- | --- |
+| `0..4` | ASCII `RFGB` |
+| `4..6` | Format version, currently 8 (`u16`) |
+| `6..38` | BLAKE3 digest of the entire uncompressed ROM, not just its header |
+| `38..40` | Remaining CGB speed-switch wait in M-cycles (`u16`); zero outside a timed wait. Earlier v8 writers reserved this word. |
+
+The body includes the CPU, bus and device state (including the model), pending work and frame timing. The reader requires the exact size, magic, current version, ROM identity and model. It stages decoding and device validation on a copy; a returned `StateError` leaves the machine unchanged. A different-sized older image can fail the size check before the version is read. The digest identifies the cartridge, **not** the state payload. Some byte changes still describe valid states. Validation is not authentication or detection of every corruption.
+
+## Checkpoint versus persistent save
+
+- **Load a snapshot without rolling back a game save:** leave host save RAM and RTC storage alone. Cartridge RAM is not in the image. Headless restore does restore the mapper's working clock, but the SDK imports current host RAM and clock data before running the next frame. `run_cycles` does not perform that synchronization.
+- **Reproduce a checkpoint:** capture machine state and any host save RAM and RTC data at the same boundary. Restore the corresponding persistent data first, then the machine image. Use the same options, subsequent inputs and stepping schedule. Do this in separate storage if newer saves must be retained. [Tetris DX](investigations/cgb-parity.md#tetris-dx-what-does-restore-include) illustrates the difference.
+
+A snapshot is not a host session archive. For example, host option selections and the diagnostic serial history are not rewound.
+
+## Evidence and limits
+
+Run `cargo test --locked --test state_properties` without game files. The [generated guest](../tests/state_properties.rs) checks irregular cycle partitions with instruction overshoot, repeated fresh-machine restore on both models, and rejection late in decoding followed by continued execution. Its CGB SDK checkpoint after three frames is pinned by a whole-image BLAKE3 digest from the `8819eab` core. The test re-encodes it through the native API and resumes in a fresh SDK host. This detects byte drift for that fixture; it does not preserve an independent historical file. The v7 rejection case changes a tag, not a real v7 image.
+
+For historical evidence, `version_eight_restores_overlapping_dma_during_timer_reload` in the [machine tests](../src/machine/tests.rs) reconstructs one v8 image checked against a digest from `840d258` and tests continuation. That one case does not qualify every v8 writer or old readers loading new states. See also the [host persistence tests](../tests/headless.rs) and [native/export checks](../libretro/tests/parity.rs).
+
+## Proposed release policy (not a current guarantee)
+
+1. Treat snapshots as build-local until specific producer/reader pairs are qualified. Publish the supported direction, versions, platforms and exceptions. Do not imply that older readers accept newer images.
+2. Bump the format version for layout changes or incompatible field meanings. Reject unsupported versions explicitly rather than guessing or relabeling bytes. Document playback changes separately even if the format stays readable.
+3. Before claiming compatibility, retain generated checkpoints from the named producer, their digests, build details, matching persistence and an input script. Test the candidate reader on both models, including in-flight work and clock-backed cartridges. Compare continued video, audio, RAM and timing, check that newer persistent data survives state-only restore, and verify rejection without mutation on incompatible inputs.
+4. Investigate fixture drift before changing expected hashes. Keep historical evidence separate from new baselines and document intentional differences or dropped support in release notes.

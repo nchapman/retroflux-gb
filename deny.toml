@@ -1,0 +1,30 @@
+[advisories]
+yanked = "deny"
+unmaintained = "all"
+
+[licenses]
+include-dev = true
+allow = ["MIT", "ISC", "Zlib", "0BSD", "CC0-1.0", "Unicode-3.0"]
+exceptions = [
+    { crate = "retroflux-gb", allow = ["GPL-2.0-only"] },
+    { crate = "retroflux-gb-libretro", allow = ["GPL-2.0-only"] },
+    # Development graph only; recheck linkage before distribution (docs/dependencies.md).
+    { crate = "codespan-reporting", allow = ["Apache-2.0"] },
+    { crate = "cpal", allow = ["Apache-2.0"] },
+    { crate = "gl_generator", allow = ["Apache-2.0"] },
+    { crate = "glutin_wgl_sys", allow = ["Apache-2.0"] },
+    { crate = "khronos_api", allow = ["Apache-2.0"] },
+    { crate = "spirv", allow = ["Apache-2.0"] },
+    { crate = "triple_buffer", allow = ["MPL-2.0"] },
+]
+
+[bans]
+multiple-versions-include-dev = true
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/nchapman/retroflux.git"]
+required-git-spec = "rev"

@@ -271,6 +271,65 @@ fn writes_report_driven_bytes_even_when_ignored() {
     assert_eq!(events[4], (16, Read, 0x14d, 0xe7));
 }
 
+fn write_movie(path: &std::path::Path, guest: &[u8], masks: &[u16]) {
+    let mut bytes = retroflux_trace::movie::MAGIC.to_vec();
+    bytes.extend(
+        blake3::Hasher::new()
+            .update(&[1])
+            .update(guest)
+            .finalize()
+            .as_bytes(),
+    );
+    for mask in masks {
+        bytes.extend(mask.to_le_bytes());
+        bytes.extend([0; retroflux_trace::movie::FRAME_BYTES - 2]);
+    }
+    bytes.extend(blake3::hash(&bytes).as_bytes());
+    std::fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn invalid_counts_and_roms_fail_before_the_trace_header() {
+    let guest = rom(&[0x18, 0xfe]);
+    for (bytes, count) in [(&guest[..], 0), (&guest, 10_000_001), (&[], 1)] {
+        let mut out = Vec::new();
+        assert!(capture(&mut out, bytes, Model::Dmg, Format::Bus, count, None).is_err());
+        assert!(out.is_empty());
+    }
+}
+
+#[test]
+fn movie_start_and_rom_are_checked_before_recording() {
+    let guest = rom(&[0]);
+    let other = rom(&[1]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("one.rfm");
+    write_movie(&path, &guest, &[0]);
+    for first in [0, 2] {
+        assert!(open_movie(&path, &guest, first).is_err());
+    }
+    assert!(open_movie(&path, &other, 1).is_err());
+
+    // A verified movie can still be passed to capture with the wrong ROM.
+    let movie = open_movie(&path, &guest, 1).unwrap();
+    let mut out = Vec::new();
+    assert!(capture(&mut out, &other, Model::Dmg, Format::Bus, 1, Some(&movie)).is_err());
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_short_output_buffer_leaves_only_the_written_prefix() {
+    let guest = rom(&[0x3e, 0x42]);
+    for format in [Format::Bus, Format::Instructions] {
+        let mut complete = Vec::new();
+        capture(&mut complete, &guest, Model::Dmg, format, 2, None).unwrap();
+        let mut short = vec![0; complete.len() - 1];
+        let err = capture(&mut short[..], &guest, Model::Dmg, format, 2, None).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+        assert_eq!(short, complete[..short.len()]);
+    }
+}
+
 #[test]
 fn native_movie_uses_export_controls_including_pre_roll() {
     let guest = rom(&[0x18, 0xfe]);
@@ -278,22 +337,11 @@ fn native_movie_uses_export_controls_including_pre_roll() {
     let path = dir.path().join("controls.rfm");
     // Raw libretro P1 masks: hold X/Y and both direction pairs through
     // the start, release, then press each of the eight GB buttons.
-    let mut bytes = retroflux_trace::movie::MAGIC.to_vec();
-    bytes.extend(
-        blake3::Hasher::new()
-            .update(&[1])
-            .update(&guest)
-            .finalize()
-            .as_bytes(),
+    write_movie(
+        &path,
+        &guest,
+        &[0x2f2, 0x2f2, 0x2f2, 0x2f2, 0, 256, 1, 4, 8, 128, 64, 16, 32],
     );
-    for mask in [
-        0x2f2u16, 0x2f2, 0x2f2, 0x2f2, 0, 256, 1, 4, 8, 128, 64, 16, 32,
-    ] {
-        bytes.extend(mask.to_le_bytes());
-        bytes.extend([0; retroflux_trace::movie::FRAME_BYTES - 2]);
-    }
-    bytes.extend(blake3::hash(&bytes).as_bytes());
-    std::fs::write(&path, bytes).unwrap();
 
     let reference = Movie::open(&path, &guest, 2).unwrap();
     let native = open_movie(&path, &guest, 2).unwrap();
@@ -311,14 +359,18 @@ fn movie_preserves_prefix_time_and_samples_the_next_buttons() {
     // Select just the action row; read P1 in a loop. The port completes
     // the instruction straddling its step boundary before taking new input.
     let bytes = rom(&[0x3e, 0x10, 0xe0, 0, 0xf0, 0, 0x18, 0xfc]);
-    let gb = GameBoy::new(&bytes, ModelPreference::Auto).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("actions.rfm");
+    write_movie(&path, &bytes, &[0, 256]);
+    let movie = open_movie(&path, &bytes, 2).unwrap();
+    let mut out = Vec::new();
+    capture(&mut out, &bytes, Model::Dmg, Format::Bus, 5, Some(&movie)).unwrap();
+    let mut reader = TraceReader::new(&out[..], out.len() as u64).unwrap();
+    assert_eq!(reader.header(), movie.header(Format::Bus, Model::Dmg, 5));
     let mut events = Vec::new();
-    run(gb, Format::Bus, 5, Some(&[0, 1]), 2, |step, record| {
-        let Record::Bus(e) = record else { panic!() };
-        events.push((step, e.ticks, e.address, e.data));
-        Ok(())
-    })
-    .unwrap();
+    while let Some(Record::Bus(e)) = reader.read().unwrap() {
+        events.push((reader.frame().unwrap(), e.ticks, e.address, e.data));
+    }
     assert_eq!(
         events,
         [
@@ -333,21 +385,35 @@ fn movie_preserves_prefix_time_and_samples_the_next_buttons() {
 
 #[test]
 fn halt_wait_does_not_fill_a_short_movie_with_fake_records() {
-    let gb = GameBoy::new(&rom(&[0x76]), ModelPreference::Auto).unwrap();
-    let mut seen = Vec::new();
-    let result = run(
-        gb,
+    let guest = rom(&[0x76]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("halt.rfm");
+    write_movie(&path, &guest, &[0]);
+    let movie = open_movie(&path, &guest, 1).unwrap();
+    let mut out = Vec::new();
+    let result = capture(
+        &mut out,
+        &guest,
+        Model::Dmg,
         Format::Instructions,
         2,
-        Some(&[0]),
-        1,
-        |step, record| {
-            seen.push((step, record.ticks()));
-            Ok(())
-        },
+        Some(&movie),
     );
     assert_eq!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
-    assert_eq!(seen, [(1, 0)]);
+    assert!(TraceReader::new(&out[..], out.len() as u64).is_err());
+
+    // Supply the advertised size to inspect the prefix despite the truncation.
+    let header = movie.header(Format::Instructions, Model::Dmg, 2);
+    let mut reader = TraceReader::new(&out[..], header.file_size()).unwrap();
+    assert_eq!(reader.header(), header);
+    let Some(Record::Instruction(i)) = reader.read().unwrap() else {
+        panic!()
+    };
+    assert_eq!((reader.frame(), i.ticks, i.opcode), (Some(1), 0, 0x76));
+    assert_eq!(
+        reader.read().unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
 }
 
 #[test]
