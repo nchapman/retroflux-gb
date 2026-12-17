@@ -78,4 +78,24 @@ for v in base dot cycle apu; do
 done
 ```
 
-For the next upstream experiment, start with Zelda DX's frame 2 sample count (567 vs 566). Compare presentation and interrupt timestamps before changing filtering or scheduling. These experiments cannot rule out shared timing, mixing or filtering errors.
+## Zelda DX: why frame 2 has one fewer sample
+
+**The first divergence is a speed switch, not a filter calculation.** To reproduce, use the [movie trace procedure](PLAN.md#narrow-a-mismatch) with the unpacked `zelda-dx` cartridge, its frozen movie, `--model cgb` and `--instructions 25000`. Repeat with `--bus-events 95000`. Compare movie step labels at instruction boundaries and reads of LY (`$FF44`) before the LCDC (`$FF40`) write. The numbers below are CPU ticks from power-on, not LCD dots.
+
+| Event | Gambatte | Port |
+| --- | ---: | ---: |
+| Arm KEY1; clear interrupt enable | 100; 116 | 100; 116 |
+| Fetch STOP at `$0165` | 120 | 120 |
+| Fetch `$0167` (instruction 15) | 131,200 | 16,528 |
+| First fetch of step 2 | 140,000 | 139,992 |
+| Poll observes LY = 145 | 140,924 | 140,908 |
+| Write `$11` to LCDC | 140,972 | 140,956 |
+| First fetch of step 3 | 285,068 | 285,052 |
+
+At tick 128 the CPU switches to double speed. The pinned `Memory::stop` (`libgambatte/src/gambatte-memory.cpp`, `c29be25`) schedules wakeup 131,072 CPU ticks later; interrupts are disabled here. The port waits 8,200 dots, or 16,400 new-speed ticks. The guest polls LY every 32 ticks. That loop absorbs most of the difference but leaves the LCD-off write and the next step boundary 16 ticks (eight dots) apart.
+
+Convert these boundaries to dots with `128 + (ticks - 128) / 2`. Both first steps emit 548 stereo pairs. After step 2 the cumulative counts are `ceil(142598 / 128) = 1115` and `ceil(142590 / 128) = 1114`. The boundary at dot 142,592 falls between them: **567 vs 566** pairs for step 2. Both reach 1,663 cumulatively after step 3. Padding a buffer would introduce an extra sample.
+
+**Causal check, not a proposed fix:** in a disposable `3105811` build change only the normal-to-double `Bus::speed_switch_requested` stall to 65,536 dots. All 25,000 instruction fetches then matched. Strict first differences moved from step 2 to 15 for Zelda DX (left sample 72, −2115 vs −2116) and 9 to 98 for Mario Deluxe. Mario Golf still failed at step 3, now with 769 vs 1,007 pairs. Tetris DX and Pokémon Pinball still failed at 899 and 194. Result: **0/5**, not a parity fix.
+
+Keep production timing for now. The fixed stall does not implement Gambatte's interruptible halt. [Pan Docs](https://gbdev.io/pandocs/CGB_Registers.html#ff4d--key1spd-cgb-mode-only-prepare-speed-switch) describes a 2,050 M-cycle pause and a stopped divider, not Gambatte's timeout. That alone doesn't validate the port's clock domains or divider behavior. Next: measure a minimal KEY1/STOP guest with interrupts masked and enabled, compare timer and LCD progression against independent hardware evidence, and trace Mario Golf's early wake before deciding whether to accept a documented upstream difference.
