@@ -57,7 +57,6 @@ const NR43: usize = 0x12;
 const NR44: usize = 0x13;
 const NR50: usize = 0x14;
 const NR51: usize = 0x15;
-const NOISE_ROUTES: u8 = 0x88; // NR51: noise to either terminal
 const NR52: usize = 0x16;
 const WAVE_RAM: Range<usize> = 0x20..0x30;
 /// $FF30-$FF3F mirror the wave RAM.
@@ -90,6 +89,33 @@ enum Channel {
     Two,
     Wave,
     Noise,
+}
+
+impl Channel {
+    fn routed(self, nr51: u8) -> bool {
+        // Right and left occupy the low and high nibbles respectively.
+        nr51 & (0x11 << self as u8) != 0
+    }
+}
+
+/// Count edges in a span of at most one output sample. The first countdown
+/// can include trigger delay or a previous frequency; only reloads use the
+/// current period. Leave the timer at the distance to the next edge.
+fn advance_periodic_timer(timer: &mut u32, span: u32, period: u32) -> u8 {
+    if span < *timer {
+        *timer -= span;
+        return 0;
+    }
+    // Even the fastest wave (one edge per tick) fits with its initial
+    // 0..31 position in a byte.
+    const { assert!(sinc::PHASES + 31 <= u8::MAX as u64) }
+    let after_first = span - *timer;
+    if after_first < period {
+        *timer = period - after_first;
+        return 1;
+    }
+    *timer = period - after_first % period;
+    (1 + after_first / period) as u8
 }
 
 /// A pulse channel: the length counter, envelope and duty units.
@@ -1028,8 +1054,8 @@ impl Apu {
         }
     }
 
-    /// The mix is constant up to and including the next timer edge. Also
-    /// stop before each phase-zero tick so the resampler emits every sample.
+    /// Stop at the next edge that can change the mix, and before each
+    /// phase-zero tick so the resampler emits every sample.
     fn next_event(&self, remaining: u32) -> u32 {
         let sample = sinc::PHASES - self.now % sinc::PHASES;
         let mut span = remaining
@@ -1038,18 +1064,19 @@ impl Apu {
         if matches!(self.step, 2 | 6) && self.ticks_to_step > SWEEP_COUNTDOWN {
             span = span.min(u32::from(self.ticks_to_step - SWEEP_COUNTDOWN));
         }
-        if self.wave.enabled {
+        // Writes, sweep and sequencer edges bound the span before routing,
+        // frequency or volume can change. A powered DAC at digital zero
+        // still contributes its constant level in mix().
+        let routes = self.registers[NR51];
+        if self.wave.enabled && self.wave_level() != 0 && Channel::Wave.routed(routes) {
             span = span.min(self.wave.timer);
         }
-        for pulse in [&self.square1, &self.square2] {
-            if pulse.running {
+        for (channel, pulse) in [(Channel::One, &self.square1), (Channel::Two, &self.square2)] {
+            if pulse.running && pulse.enabled && pulse.volume != 0 && channel.routed(routes) {
                 span = span.min(pulse.timer);
             }
         }
-        // A silent shift cannot change the mix. Writes and sequencer
-        // edges still bound the span before routing or volume can change.
-        if self.noise.clocked && self.noise.volume != 0 && self.registers[NR51] & NOISE_ROUTES != 0
-        {
+        if self.noise.clocked && self.noise.volume != 0 && Channel::Noise.routed(routes) {
             span = u64::from(span).min(self.noise.timer) as u32;
         }
         span
@@ -1160,23 +1187,25 @@ impl Apu {
     }
 
     fn clock_wave(&mut self, span: u32) {
-        self.wave.timer -= span;
-        if self.wave.timer == 0 {
-            self.wave.timer = self.wave_period_ticks();
-            self.wave.position = (self.wave.position + 1) & 0x1F;
-            let byte = self.registers[WAVE_RAM.start + usize::from(self.wave.position >> 1)];
-            self.wave.sample_buffer = byte;
-            self.wave.last_read = self.now;
+        let period = self.wave_period_ticks();
+        let reads = advance_periodic_timer(&mut self.wave.timer, span, period);
+        if reads != 0 {
+            // RAM is stable within the span. Only the last byte and its
+            // precise read tick remain observable (DMG wave RAM access).
+            self.wave.position = (self.wave.position + reads) & 0x1F;
+            self.wave.sample_buffer =
+                self.registers[WAVE_RAM.start + usize::from(self.wave.position >> 1)];
+            self.wave.last_read = self.now - u64::from(period - self.wave.timer);
         }
     }
 
     fn clock_pulses_and_noise(&mut self, span: u32) {
         for pulse in [&mut self.square1, &mut self.square2] {
             if pulse.running {
-                pulse.timer -= span;
-                if pulse.timer == 0 {
-                    pulse.timer = Self::pulse_period_ticks(pulse.frequency);
-                    pulse.duty_position = (pulse.duty_position + 1) & 7;
+                let period = Self::pulse_period_ticks(pulse.frequency);
+                let advances = advance_periodic_timer(&mut pulse.timer, span, period);
+                if advances != 0 {
+                    pulse.duty_position = (pulse.duty_position + advances) & 7;
                     pulse.high =
                         DUTY[usize::from(pulse.duty & 3)][usize::from(pulse.duty_position)] != 0;
                 }
@@ -1208,6 +1237,10 @@ impl Apu {
 
     fn pulse_period_ticks(frequency: u16) -> u32 {
         (2048 - frequency as u32) * 2
+    }
+
+    fn wave_level(&self) -> u8 {
+        self.registers[NR32] >> 5 & 0x03
     }
 
     fn wave_period_ticks(&self) -> u32 {
@@ -1247,7 +1280,7 @@ impl Apu {
                 } else {
                     self.wave.sample_buffer & 0x0F
                 };
-                match self.registers[NR32] >> 5 & 0x03 {
+                match self.wave_level() {
                     0 => 0,
                     1 => sample,
                     2 => sample >> 1,

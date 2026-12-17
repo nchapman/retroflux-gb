@@ -210,6 +210,105 @@ fn coincident_length_sample_and_sweep_edges_keep_their_order() {
     }
 }
 
+#[cfg(feature = "stats")]
+#[test]
+fn silent_timers_do_not_split_a_sample_into_multiple_mixes() {
+    // The fastest duty clocks every two ticks even after its channel
+    // stops. A muted wave can fetch a new sample on every tick.
+    for (label, writes) in [
+        (
+            "disabled pulse",
+            [(NR22, 0x51), (NR23, 0xff), (NR24, 0x87), (NR22, 0)],
+        ),
+        (
+            "zero volume pulse",
+            [(NR12, 0x09), (NR13, 0xff), (NR14, 0x87), (NR51, 0xff)],
+        ),
+        (
+            "unrouted pulse",
+            [(NR22, 0xf0), (NR23, 0xff), (NR24, 0x87), (NR51, 0xdd)],
+        ),
+        (
+            "muted wave",
+            [(NR30, 0x80), (NR32, 0), (NR33, 0xff), (NR34, 0x87)],
+        ),
+    ] {
+        let mut apu = Apu::post_boot(Model::Dmg);
+        apu.write(NR51, 0xff);
+        for (register, value) in writes {
+            apu.write(register, value);
+        }
+        apu.work = Some(Default::default());
+        apu.tick(DOTS_PER_SAMPLE);
+        assert_eq!(apu.work.unwrap().spans, 1, "{label}");
+    }
+}
+
+fn compare_ticks(actual: &mut Apu, reference: &mut Apu, ticks: u32) {
+    for _ in 0..ticks {
+        reference.reference_tick();
+    }
+    actual.tick(ticks * DOTS_PER_TICK);
+    assert_eq!(actual, reference);
+}
+
+#[test]
+fn silent_duty_clocks_survive_frequency_writes_and_becoming_audible() {
+    for (volume, routes) in [(0, 0xff), (0x09, 0xff), (0xf1, 0)] {
+        let mut reference = Apu::post_boot(Model::Dmg);
+        reference.write(NR51, routes);
+        reference.write(NR22, volume);
+        reference.write(NR23, 0xff);
+        reference.write(NR24, 0x87);
+        reference.step = 6;
+        reference.ticks_to_step = 59;
+        let mut actual = reference.clone();
+        compare_ticks(&mut actual, &mut reference, 31);
+        for apu in [&mut reference, &mut actual] {
+            apu.write(NR21, 0x80); // duty write doesn't update the output latch
+            apu.write(NR23, 0xfd); // new period starts at the next reload
+        }
+        for ticks in [28, 1, 69] {
+            compare_ticks(&mut actual, &mut reference, ticks);
+        }
+        for apu in [&mut reference, &mut actual] {
+            apu.write(NR51, 0x20); // left only
+            if volume == 0 {
+                apu.write(NR22, 0xf1);
+                apu.write(NR24, 0x87);
+            }
+        }
+        compare_ticks(&mut actual, &mut reference, 257);
+    }
+}
+
+#[test]
+fn muted_wave_preserves_the_last_fetch_and_ram_access_window() {
+    for model in [Model::Dmg, Model::Cgb] {
+        for (level, routes) in [(0, 0xff), (0x20, 0)] {
+            let mut reference = Apu::post_boot(model);
+            for i in 0..16 {
+                reference.write(WAVE_RAM.start + i, (i * 13) as u8);
+            }
+            reference.write(NR51, routes);
+            reference.write(NR30, 0x80);
+            reference.write(NR32, level);
+            reference.write(NR33, 0xfd);
+            reference.write(NR34, 0x87); // first fetch at tick 6, then every 3
+            let mut actual = reference.clone();
+            for ticks in [107, 1, 1] {
+                compare_ticks(&mut actual, &mut reference, ticks);
+                assert_eq!(actual.read(WAVE_RAM.start), reference.read(WAVE_RAM.start));
+            }
+            for apu in [&mut reference, &mut actual] {
+                apu.write(NR32, 0x20);
+                apu.write(NR51, 0x04); // right only
+            }
+            compare_ticks(&mut actual, &mut reference, 257);
+        }
+    }
+}
+
 #[test]
 fn inaudible_noise_keeps_its_phase_until_routing_or_envelope_changes() {
     for width in [0, 8] {

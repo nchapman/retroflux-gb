@@ -135,9 +135,16 @@ dot at a time. Never substitute a scanline rendered from final registers.
 
 The [cartridge](src/cartridge/mod.rs) resolves both ROM windows on mapper
 writes, reset and restore. The CPU still charges the fetch cycle and checks
-DMA contention **after** advancing. The [APU](src/apu.rs) can span multiple
-noise shifts when volume is zero or neither output is routed. It still
-clocks the shifter and stops at writes, sequencer edges and output samples.
+DMA contention **after** advancing.
+
+The [APU](src/apu.rs) can span multiple duty advances, wave fetches or
+noise shifts when they cannot change either terminal's mix. A stopped
+pulse can still advance its duty position, and a powered DAC still
+contributes its constant level. Count reloads from the current countdown
+(not necessarily the current period), retain the final duty latch and
+wave byte, and timestamp the last fetch for DMG wave RAM access. Still
+clock the noise shifter and stop at writes, sequencer and sweep edges,
+and output samples.
 
 When changing a deadline or adding a peripheral:
 
@@ -176,6 +183,46 @@ above. It rotated core order for five trials per route, weighted route
 medians by frame count and checked A/V outside the timed trials. The
 export also matched `suite:full` on all 18,848 frames. These are local
 throughput measurements, not thresholds or handheld pacing results.
+
+### Measuring the v1 exports with Retroflux
+
+Use a release Retroflux CLI with `suite bench`. After `mise run suite:full`
+builds and verifies the export, time those same libraries separately:
+
+```sh
+bench() {
+    ../retroflux/target/release/retroflux suite bench .retroflux/gameplay/v1/lock.json \
+        --reference ../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib \
+        --candidate target/aarch64-apple-darwin/release/libretroflux_gb_libretro.dylib "$@"
+}
+bench --trials 5 --json > target/gameplay-bench.json
+bench --case pac-man --from-frame 1989 --frames 60 --trials 7
+```
+
+To choose a profiling target, weigh the per-frame gap by route length as
+well as checking the slowest 60-frame windows. Profile **one** core at a
+time, widening the interval for enough samples. For example:
+
+```sh
+../retroflux/target/release/retroflux suite bench .retroflux/gameplay/v1/lock.json \
+    --candidate target/aarch64-apple-darwin/release/libretroflux_gb_libretro.dylib \
+    --case pokemon-red --wait-for-profiler
+```
+
+Attach to the printed worker PID before pressing Enter. Repeat with
+`--reference` and the pinned Gambatte library instead of `--candidate`
+and the export. Never use the profiled run for timing or parity.
+
+On the M4 Max, the Pac-Man interval exposed a stopped pulse advancing
+every two APU ticks. Batching inaudible edges reduced mix spans per frame
+from 18,262 to 643 with the same 13 mix changes per frame (rounded,
+measured separately with `stats`). To control for drift, alternate the
+old (`8d3d0c1`) and new builds over four rounds, each against Gambatte.
+With two trials per interval per round, the mean fell from 339 to 195
+µs/frame there, versus about 60 for Gambatte. Across all six routes (one
+full trial per round), the pooled mean fell from 176.4 to 172.9 µs/frame,
+versus about 63 for Gambatte. Unlike the earlier local host, these means
+include every measured frame of every trial; pre-roll is untimed.
 
 ## Counting work separately from wall time
 
