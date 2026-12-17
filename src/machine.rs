@@ -338,6 +338,7 @@ impl GameBoy {
     }
 
     /// The APU carries fractional samples. A duplicate produces none.
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) fn frame_audio(&mut self) -> Vec<[i16; 2]> {
         self.bus.drain_audio_samples(usize::MAX)
     }

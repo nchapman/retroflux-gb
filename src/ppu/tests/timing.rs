@@ -505,6 +505,60 @@ fn cgb_drawing_no_sprites_snapshot_matches_dot_pipeline() {
 }
 
 #[test]
+fn cgb_sprite_fetch_and_mid_tile_batches_match_dot_snapshots() {
+    for scx in 0u8..8 {
+        let mut base = Ppu::new(Model::Cgb);
+        let mut irq = Interrupts::default();
+        base.write(0xFF40, 0x93, &mut irq); // BG + OBJ enabled
+        base.write(0xFF43, scx, &mut irq);
+        for col in 0..32usize {
+            base.vram[0x1800 + col] = (col as u8).wrapping_mul(3).wrapping_add(1);
+            base.vram[0x2000 + 0x1800 + col] = (col as u8) & 0x6F;
+        }
+        for tile in 0..128usize {
+            for row in 0..8usize {
+                let offset = tile * 16 + row * 2;
+                base.vram[offset] = (tile as u8).wrapping_mul(7).wrapping_add(row as u8);
+                base.vram[offset + 1] = (tile as u8).wrapping_mul(13) ^ 0x5A;
+                base.vram[0x2000 + offset] = (tile as u8).wrapping_mul(5);
+                base.vram[0x2000 + offset + 1] = (tile as u8) ^ 0xA5;
+            }
+        }
+        // Closely spaced and overlapping sprites on line 0.
+        for (i, x) in [20u8, 26, 35, 80, 120].into_iter().enumerate() {
+            base.oam[i * 4] = 16;
+            base.oam[i * 4 + 1] = x;
+            base.oam[i * 4 + 2] = (i as u8) + 2;
+            base.oam[i * 4 + 3] = (i as u8) & 0x07 | if i % 2 == 1 { 0x88 } else { 0 };
+        }
+        for target in [82u32, 85, 86, 95, 110, 125, 140, 160, 200, 260, 300] {
+            let mut batched = base.clone();
+            let mut reference = base.clone();
+            let mut b_irq = Interrupts::default();
+            let mut r_irq = Interrupts::default();
+            batched.advance(Dots(target), &mut b_irq);
+            for _ in 0..target {
+                reference.tick(&mut r_irq);
+            }
+            assert_eq!(b_irq, r_irq, "scx={scx} target={target}");
+            let actual = snapshot(&batched);
+            let expected = snapshot(&reference);
+            assert_eq!(
+                actual.iter().zip(&expected).position(|(a, b)| a != b),
+                None,
+                "scx={scx} target={target} dot={}/{} px={}/{} fetcher={:?}/{:?}",
+                batched.dot,
+                reference.dot,
+                batched.pixel_x,
+                reference.pixel_x,
+                batched.fetcher,
+                reference.fetcher,
+            );
+        }
+    }
+}
+
+#[test]
 fn stat_and_ly_unchanged_guards_match_dot_reads() {
     for model in [Model::Dmg, Model::Cgb] {
         for double_speed in [false, true] {

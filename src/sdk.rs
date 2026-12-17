@@ -168,7 +168,23 @@ impl Emulator for GameBoy {
         // Redraw even for a duplicate: the host's last image may belong
         // to a different timeline after restoring a snapshot.
         frame.present(Pixels::Rgb565(self.frame()));
-        frame.write_audio_pairs(&self.frame_audio())?;
+        let audio_result = {
+            let (head, tail) = self.bus.flush_audio_slices();
+            let head_result = if head.is_empty() {
+                Ok(())
+            } else {
+                frame.write_audio_pairs(head)
+            };
+            head_result.and_then(|()| {
+                if tail.is_empty() {
+                    Ok(())
+                } else {
+                    frame.write_audio_pairs(tail)
+                }
+            })
+        };
+        self.bus.clear_audio_samples();
+        audio_result?;
         self.push_persistence(frame);
         Ok(Step::Continue)
     }

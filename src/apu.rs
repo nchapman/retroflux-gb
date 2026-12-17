@@ -684,7 +684,19 @@ impl Apu {
             | (self.noise.enabled as u8) << 3
     }
 
+    /// Flush pending audio and return the queued stereo pairs as borrowed slices.
+    pub fn flush_and_slices(&mut self) -> (&[[i16; 2]], &[[i16; 2]]) {
+        self.flush();
+        self.samples.as_slices()
+    }
+
+    /// Discard all queued stereo pairs after submitting them to the host.
+    pub fn clear_samples(&mut self) {
+        self.samples.clear();
+    }
+
     /// Remove up to `count` samples for the host, in order.
+    #[cfg(any(test, feature = "stats"))]
     pub fn drain_samples(&mut self, count: usize) -> Vec<[i16; 2]> {
         self.flush();
         self.samples

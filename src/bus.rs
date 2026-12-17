@@ -241,6 +241,15 @@ impl Bus {
         }
     }
 
+    pub(crate) fn flush_audio_slices(&mut self) -> (&[[i16; 2]], &[[i16; 2]]) {
+        self.apu.flush_and_slices()
+    }
+
+    pub(crate) fn clear_audio_samples(&mut self) {
+        self.apu.clear_samples();
+    }
+
+    #[cfg(any(test, feature = "stats"))]
     pub(crate) fn drain_audio_samples(&mut self, max: usize) -> Vec<[i16; 2]> {
         self.sync_apu_to(self.dots);
         self.apu.drain_samples(max)

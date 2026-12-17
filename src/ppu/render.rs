@@ -259,6 +259,46 @@ impl Fetcher {
         self.finish_tile()
     }
 
+    /// Remaining dots until the current tile completes and pushes to the FIFO.
+    #[inline(always)]
+    pub fn dots_to_push(&self) -> u8 {
+        match self.step {
+            Some(Step::Map) => 8 - self.step_dots,
+            Some(Step::Low) => 6 - self.step_dots,
+            Some(Step::High) => 4 - self.step_dots,
+            Some(Step::Push) => 2 - self.step_dots,
+            None => 0,
+        }
+    }
+
+    /// Finish the remaining steps of the current tile without per-dot stepping.
+    #[inline(always)]
+    pub fn finish_current_tile(
+        &mut self,
+        vram: &impl Fn(u8, u16) -> u8,
+        layout: TileLayout,
+        map_row: u8,
+        tile_row: u8,
+        cgb: bool,
+    ) -> [BgPixel; TILE_PIXELS] {
+        let step = self
+            .step
+            .expect("finish_current_tile requires an active step");
+        self.step_dots = 0;
+        if matches!(step, Step::Map) {
+            self.read_map(vram, layout, map_row, cgb);
+        }
+        if matches!(step, Step::Map | Step::Low) {
+            let address = self.tile_address(layout, tile_row);
+            self.low = vram(self.tile_bank(), address);
+        }
+        if matches!(step, Step::Map | Step::Low | Step::High) {
+            let address = self.tile_address(layout, tile_row);
+            self.high = vram(self.tile_bank(), address + 1);
+        }
+        self.finish_tile()
+    }
+
     /// Fast path for the first dot of any two-dot fetch step, which only
     /// increments `step_dots` without touching VRAM.
     #[inline(always)]
@@ -406,6 +446,32 @@ impl SpriteFetcher {
     #[inline(always)]
     pub fn busy(&self) -> bool {
         self.dots != 0
+    }
+
+    #[inline(always)]
+    pub fn dots_remaining(&self) -> u8 {
+        self.dots
+    }
+
+    /// Complete the remaining dots of an active sprite fetch in one step,
+    /// leaving `low`, `high`, and `dots` identical to dot-by-dot ticking.
+    #[inline(always)]
+    pub fn finish(
+        &mut self,
+        vram: &impl Fn(u8, u16) -> u8,
+        obj_mode_8x16: bool,
+    ) -> [SpritePixel; TILE_PIXELS] {
+        debug_assert!(self.dots > 0);
+        let bank = self.bank();
+        let address = self.tile_address(obj_mode_8x16);
+        if self.dots > 3 {
+            self.low = vram(bank, address);
+        }
+        if self.dots > 1 {
+            self.high = vram(bank, address + 1);
+        }
+        self.dots = 0;
+        self.pixels()
     }
 
     /// Advance one dot; returns the sprite's pixels on the final dot.

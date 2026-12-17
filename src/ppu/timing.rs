@@ -321,6 +321,78 @@ impl Ppu {
                     {
                         continue;
                     }
+                    if self.mode == Mode::Drawing
+                        && self.fetch_delay > 0
+                        && !self.sprite_fetcher.busy()
+                        && self.bg_fifo.is_empty()
+                        && (self.next_sprite == self.sprite_count
+                            || i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET
+                                > i16::from(self.pixel_x) + SPRITE_LOOKAHEAD)
+                        && !(!self.window_active
+                            && self.window_triggered
+                            && self.lcdc & LCDC_WIN_ENABLE != 0
+                            && self.wx <= (WIDTH as u8 - 1) + WX_OFFSET
+                            && self.wx.saturating_sub(WX_OFFSET) == self.pixel_x)
+                    {
+                        let stop = end.min(self.hblank_irq_dot().saturating_sub(1));
+                        if self.dot < stop {
+                            let skip = self.fetch_delay.min(stop - self.dot);
+                            self.fetch_delay -= skip;
+                            self.dot += skip;
+                            continue;
+                        }
+                    }
+                    if self.dmg_pixels.is_none()
+                        && self.mode == Mode::Drawing
+                        && self.fetch_delay == 0
+                        && !self.window_active
+                        && self.pixel_x == 0
+                        && self.discarded == 0
+                        && self.bg_fifo.is_empty()
+                        && self.fetcher.at_tile_start()
+                        && !self.sprite_fetcher.busy()
+                        && self.tiles_pushed < LINE_TILES
+                        && self.discarding_fine_scroll()
+                        && (self.next_sprite == self.sprite_count
+                            || i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET
+                                > SPRITE_LOOKAHEAD)
+                        && !(self.window_triggered
+                            && self.lcdc & LCDC_WIN_ENABLE != 0
+                            && self.wx <= WX_OFFSET)
+                    {
+                        let fine_scroll = self.scx & 7;
+                        let need = TILE_FETCH_DOTS + u16::from(fine_scroll - 1);
+                        let stop = end.min(self.hblank_irq_dot().saturating_sub(1));
+                        if self.dot + need <= stop {
+                            let bg_y = self.line.wrapping_add(self.scy);
+                            let bg_layout = self.bg_layout();
+                            let map_row = bg_y >> 3;
+                            let tile_row = bg_y & 7;
+                            let vram = &self.vram;
+                            let read = |bank: u8, address: u16| {
+                                vram[((bank as usize) * 0x2000) | (address as usize & 0x1FFF)]
+                            };
+                            let tile0 = self
+                                .fetcher
+                                .fetch_tile(&read, bg_layout, map_row, tile_row, true);
+                            self.bg_fifo.push_tile(tile0);
+                            self.tiles_pushed += 1;
+                            self.fetch_column = (self.fetch_column + 1) % MAP_COLUMNS;
+                            if self.tiles_pushed < LINE_TILES {
+                                self.fetcher.restart(self.fetch_column);
+                            }
+                            for _ in 0..fine_scroll {
+                                let _ = self.bg_fifo.pop();
+                            }
+                            self.discarded = fine_scroll;
+                            for _ in 0..(fine_scroll - 1) {
+                                let _ =
+                                    self.fetcher.tick(&read, bg_layout, map_row, tile_row, true);
+                            }
+                            self.dot += need;
+                            continue;
+                        }
+                    }
                     if self.dmg_pixels.is_none()
                         && self.mode == Mode::Drawing
                         && self.fetch_delay == 0
@@ -540,100 +612,153 @@ impl Ppu {
                     self.dot = stop;
                     break;
                 }
-            } else if !self.sprite_fetcher.busy() && self.fetcher.at_tile_start() {
-                let tiles = self.batchable_tiles(stop);
-                if tiles != 0 {
-                    if !self.bg_fifo.is_empty() {
-                        self.batch_cgb_tiles(tiles);
-                    } else {
-                        self.batch_tile();
-                    }
-                    continue;
-                }
-                // Even when an already-fetched sprite overlaps `pixel_x`, we
-                // can batch one full 8-dot tile if no new sprite fetch can
-                // start during the next 8 pixels.
-                if (TILE_PIXELS - 1..=15).contains(&self.bg_fifo.len())
-                    && self.tiles_pushed < LINE_TILES
-                    && self.dot + TILE_FETCH_DOTS <= stop
-                    && self.pixel_x + TILE_PIXELS as u8 <= win_x
-                    && self.obj_fifo.len() == self.next_sprite * TILE_PIXELS
-                    && (self.next_sprite == self.sprite_count
-                        || i16::from(self.sprites[self.next_sprite].x)
-                            - OAM_X_OFFSET
-                            - SPRITE_LOOKAHEAD
-                            >= i16::from(self.pixel_x) + TILE_PIXELS as i16)
+            } else if self.sprite_fetcher.busy() {
+                let rem = self.sprite_fetcher.dots_remaining();
+                if self.dot + u16::from(rem) <= stop
+                    && (win_x == WIDTH as u8 || self.pixel_x + rem <= win_x)
                 {
-                    let fetched = self.next_sprite;
+                    let mut fetched = self.obj_fifo.len() / TILE_PIXELS;
+                    let limit_x = if fetched < self.sprite_count {
+                        self.sprites[fetched]
+                            .x
+                            .saturating_sub(OAM_X_OFFSET as u8)
+                            .min(WIDTH as u8)
+                    } else {
+                        WIDTH as u8
+                    };
+                    let pre_out = (rem - 1)
+                        .min(self.bg_fifo.len() as u8)
+                        .min(limit_x.saturating_sub(self.pixel_x));
+                    for _ in 0..pre_out {
+                        let bg = self.bg_fifo.pop().unwrap();
+                        self.emit_cgb_pixel(line_idx, bg, fetched, obj_enabled, bg_priority_master);
+                    }
                     let vram = &self.vram;
                     let read = |bank: u8, address: u16| {
                         vram[((bank as usize) * 0x2000) | (address as usize & 0x1FFF)]
                     };
-                    let next_tile = self
-                        .fetcher
-                        .fetch_tile(&read, bg_layout, map_row, tile_row, true);
-                    let mut bg_pixels = [super::render::BgPixel::default(); TILE_PIXELS];
-                    for slot in &mut bg_pixels[..TILE_PIXELS - 1] {
-                        *slot = self.bg_fifo.pop().unwrap();
+                    let pixels = self.sprite_fetcher.finish(&read, obj_8x16);
+                    self.obj_fifo.push_tile(pixels);
+                    fetched += 1;
+                    if (self.pixel_x as usize) < WIDTH
+                        && !(fetched < self.sprite_count
+                            && self.sprites[fetched].x <= self.pixel_x + OAM_X_OFFSET as u8)
+                        && let Some(bg) = self.bg_fifo.pop()
+                    {
+                        self.emit_cgb_pixel(line_idx, bg, fetched, obj_enabled, bg_priority_master);
                     }
-                    self.bg_fifo.push_tile(next_tile);
-                    bg_pixels[TILE_PIXELS - 1] = self.bg_fifo.pop().unwrap();
-                    self.tiles_pushed += 1;
-                    self.fetch_column = (self.fetch_column + 1) % MAP_COLUMNS;
-                    if self.tiles_pushed < LINE_TILES {
-                        self.fetcher.restart(self.fetch_column);
+                    self.dot += u16::from(rem);
+                    continue;
+                }
+            } else {
+                if self.fetcher.at_tile_start() {
+                    let tiles = self.batchable_tiles(stop);
+                    if tiles != 0 {
+                        if !self.bg_fifo.is_empty() {
+                            self.batch_cgb_tiles(tiles);
+                        } else {
+                            self.batch_tile();
+                        }
+                        continue;
                     }
-                    let base_x = self.pixel_x;
-                    let bg_rgb565 = self.bg_palette.rgb565_table();
-                    let obj_rgb565 = self.obj_palette.rgb565_table();
-                    for (dx, bg) in bg_pixels.into_iter().enumerate() {
-                        let px = base_x + dx as u8;
-                        let color =
-                            if obj_enabled && fetched != 0 && self.sprites[fetched - 1].x > px {
-                                let screen_x = px + OAM_X_OFFSET as u8;
-                                let mut best: Option<(u8, super::render::SpritePixel)> = None;
-                                let mut i = fetched;
-                                while i > 0 {
-                                    i -= 1;
-                                    let sprite = self.sprites[i];
-                                    if sprite.x <= px {
-                                        break;
+                }
+                // Finish the current tile (whether at tile start or mid-tile
+                // after a sprite fetch) in one step if no new sprite fetch can
+                // start during the remaining dots and the FIFO won't overflow.
+                let rem = self.fetcher.dots_to_push();
+                if rem != 0
+                    && self.tiles_pushed < LINE_TILES
+                    && self.dot + u16::from(rem) <= stop
+                    && self.obj_fifo.len() == self.next_sprite * TILE_PIXELS
+                {
+                    let pre_pops = usize::from(rem - 1).min(self.bg_fifo.len());
+                    let out_count = pre_pops + 1;
+                    if self.bg_fifo.len() - pre_pops <= TILE_PIXELS
+                        && usize::from(self.pixel_x) + out_count <= usize::from(win_x)
+                        && (self.next_sprite == self.sprite_count
+                            || i16::from(self.sprites[self.next_sprite].x)
+                                - OAM_X_OFFSET
+                                - SPRITE_LOOKAHEAD
+                                > i16::from(self.pixel_x) + pre_pops as i16)
+                    {
+                        let fetched = self.next_sprite;
+                        let vram = &self.vram;
+                        let read = |bank: u8, address: u16| {
+                            vram[((bank as usize) * 0x2000) | (address as usize & 0x1FFF)]
+                        };
+                        let next_tile = self
+                            .fetcher
+                            .finish_current_tile(&read, bg_layout, map_row, tile_row, true);
+                        let mut bg_pixels = [super::render::BgPixel::default(); TILE_PIXELS];
+                        for slot in &mut bg_pixels[..pre_pops] {
+                            *slot = self.bg_fifo.pop().unwrap();
+                        }
+                        self.bg_fifo.push_tile(next_tile);
+                        bg_pixels[pre_pops] = self.bg_fifo.pop().unwrap();
+                        self.tiles_pushed += 1;
+                        self.fetch_column = (self.fetch_column + 1) % MAP_COLUMNS;
+                        if self.tiles_pushed < LINE_TILES {
+                            self.fetcher.restart(self.fetch_column);
+                        }
+                        let base_x = self.pixel_x;
+                        let bg_rgb565 = self.bg_palette.rgb565_table();
+                        if obj_enabled && fetched != 0 && self.sprites[fetched - 1].x > base_x {
+                            let obj_rgb565 = self.obj_palette.rgb565_table();
+                            for (dx, &bg) in bg_pixels[..out_count].iter().enumerate() {
+                                let px = base_x + dx as u8;
+                                let color = if self.sprites[fetched - 1].x > px {
+                                    let screen_x = px + OAM_X_OFFSET as u8;
+                                    let mut best: Option<(u8, super::render::SpritePixel)> = None;
+                                    let mut i = fetched;
+                                    while i > 0 {
+                                        i -= 1;
+                                        let sprite = self.sprites[i];
+                                        if sprite.x <= px {
+                                            break;
+                                        }
+                                        if sprite.x > screen_x {
+                                            continue;
+                                        }
+                                        let offset = usize::from(screen_x - sprite.x);
+                                        if let Some(pixel) =
+                                            self.obj_fifo.get(TILE_PIXELS * i + offset)
+                                            && pixel.shade != 0
+                                            && best.is_none_or(|(idx, _)| sprite.index < idx)
+                                        {
+                                            best = Some((sprite.index, pixel));
+                                        }
                                     }
-                                    if sprite.x > screen_x {
-                                        continue;
-                                    }
-                                    let offset = usize::from(screen_x - sprite.x);
-                                    if let Some(pixel) = self.obj_fifo.get(TILE_PIXELS * i + offset)
-                                        && pixel.shade != 0
-                                        && best.is_none_or(|(idx, _)| sprite.index < idx)
+                                    if let Some((_, obj)) = best
+                                        && (!bg_priority_master
+                                            || bg.shade == 0
+                                            || (!bg.priority && !obj.behind_background))
                                     {
-                                        best = Some((sprite.index, pixel));
+                                        obj_rgb565[usize::from(obj.palette & 7) * 4
+                                            + usize::from(obj.shade & 3)]
+                                    } else {
+                                        bg_rgb565[usize::from(bg.palette & 7) * 4
+                                            + usize::from(bg.shade & 3)]
                                     }
-                                }
-                                if let Some((_, obj)) = best
-                                    && (!bg_priority_master
-                                        || bg.shade == 0
-                                        || (!bg.priority && !obj.behind_background))
-                                {
-                                    obj_rgb565[usize::from(obj.palette & 7) * 4
-                                        + usize::from(obj.shade & 3)]
                                 } else {
                                     bg_rgb565[usize::from(bg.palette & 7) * 4
                                         + usize::from(bg.shade & 3)]
-                                }
-                            } else {
-                                bg_rgb565
-                                    [usize::from(bg.palette & 7) * 4 + usize::from(bg.shade & 3)]
-                            };
-                        self.frame[line_idx][usize::from(px)] = color;
+                                };
+                                self.frame[line_idx][usize::from(px)] = color;
+                            }
+                        } else {
+                            for (dx, &bg) in bg_pixels[..out_count].iter().enumerate() {
+                                self.frame[line_idx][usize::from(base_x) + dx] = bg_rgb565
+                                    [usize::from(bg.palette & 7) * 4 + usize::from(bg.shade & 3)];
+                            }
+                        }
+                        self.advance_output(out_count as u8);
+                        self.dot += u16::from(rem);
+                        #[cfg(feature = "stats")]
+                        {
+                            self.work.fast_tiles += 1;
+                        }
+                        continue;
                     }
-                    self.advance_output(TILE_PIXELS as u8);
-                    self.dot += TILE_FETCH_DOTS;
-                    #[cfg(feature = "stats")]
-                    {
-                        self.work.fast_tiles += 1;
-                    }
-                    continue;
                 }
             }
 
@@ -695,51 +820,63 @@ impl Ppu {
             let Some(bg) = self.bg_fifo.pop() else {
                 continue;
             };
-            let color = if obj_enabled && fetched != 0 && self.sprites[fetched - 1].x > self.pixel_x
-            {
-                let screen_x = self.pixel_x + OAM_X_OFFSET as u8;
-                let mut best: Option<(u8, super::render::SpritePixel)> = None;
-                let mut i = fetched;
-                while i > 0 {
-                    i -= 1;
-                    let sprite = self.sprites[i];
-                    if sprite.x <= self.pixel_x {
-                        break;
-                    }
-                    if sprite.x > screen_x {
-                        continue;
-                    }
-                    let offset = usize::from(screen_x - sprite.x);
-                    if let Some(pixel) = self.obj_fifo.get(TILE_PIXELS * i + offset)
-                        && pixel.shade != 0
-                        && best.is_none_or(|(idx, _)| sprite.index < idx)
-                    {
-                        best = Some((sprite.index, pixel));
-                    }
-                }
-                if let Some((_, obj)) = best
-                    && (!bg_priority_master
-                        || bg.shade == 0
-                        || (!bg.priority && !obj.behind_background))
-                {
-                    self.obj_palette.rgb565_table()
-                        [usize::from(obj.palette & 7) * 4 + usize::from(obj.shade & 3)]
-                } else {
-                    self.bg_palette.rgb565_table()
-                        [usize::from(bg.palette & 7) * 4 + usize::from(bg.shade & 3)]
-                }
-            } else {
-                self.bg_palette.rgb565_table()
-                    [usize::from(bg.palette & 7) * 4 + usize::from(bg.shade & 3)]
-            };
             #[cfg(feature = "stats")]
             {
                 self.work.detailed_pixels += 1;
                 self.work.pixels_after_sprite_start += u64::from(self.next_sprite != 0);
             }
-            self.frame[line_idx][usize::from(self.pixel_x)] = color;
-            self.advance_output(1);
+            self.emit_cgb_pixel(line_idx, bg, fetched, obj_enabled, bg_priority_master);
         }
+    }
+
+    #[inline(always)]
+    fn emit_cgb_pixel(
+        &mut self,
+        line_idx: usize,
+        bg: super::render::BgPixel,
+        fetched: usize,
+        obj_enabled: bool,
+        bg_priority_master: bool,
+    ) {
+        let px = self.pixel_x;
+        let color = if obj_enabled && fetched != 0 && self.sprites[fetched - 1].x > px {
+            let screen_x = px + OAM_X_OFFSET as u8;
+            let mut best: Option<(u8, super::render::SpritePixel)> = None;
+            let mut i = fetched;
+            while i > 0 {
+                i -= 1;
+                let sprite = self.sprites[i];
+                if sprite.x <= px {
+                    break;
+                }
+                if sprite.x > screen_x {
+                    continue;
+                }
+                let offset = usize::from(screen_x - sprite.x);
+                if let Some(pixel) = self.obj_fifo.get(TILE_PIXELS * i + offset)
+                    && pixel.shade != 0
+                    && best.is_none_or(|(idx, _)| sprite.index < idx)
+                {
+                    best = Some((sprite.index, pixel));
+                }
+            }
+            if let Some((_, obj)) = best
+                && (!bg_priority_master
+                    || bg.shade == 0
+                    || (!bg.priority && !obj.behind_background))
+            {
+                self.obj_palette.rgb565_table()
+                    [usize::from(obj.palette & 7) * 4 + usize::from(obj.shade & 3)]
+            } else {
+                self.bg_palette.rgb565_table()
+                    [usize::from(bg.palette & 7) * 4 + usize::from(bg.shade & 3)]
+            }
+        } else {
+            self.bg_palette.rgb565_table()
+                [usize::from(bg.palette & 7) * 4 + usize::from(bg.shade & 3)]
+        };
+        self.frame[line_idx][usize::from(px)] = color;
+        self.advance_output(1);
     }
 
     /// Number of consecutive 8-dot tiles safe to batch right now.
