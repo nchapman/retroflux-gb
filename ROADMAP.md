@@ -33,7 +33,7 @@ Baseline: core `780b833`, sibling checkout `171b8ff`, macOS ARM64. These are mea
 
 - [x] [Reproduce Tetris DX's restore divergence](SPIKE.md). State-only replay fails at step 1,794 after restoring at 1,792; restoring checkpoint battery RAM too matches 60 steps. Neither smaller bus windows nor dot-by-dot LCD execution changed the frozen gameplay outputs.
 - [x] Isolate the first changed battery read (`$AC06`) and reproduce the frame 1,794 difference with only `$AF80` newer. Cover host-owned RAM and replay with a [synthetic guest](tests/headless.rs).
-- [ ] Review the state-only failure against the policy of preserving newer saves. Do not silently rewind battery data.
+- [x] Check that state-only restore preserves newer saves and that [full checkpoint replay](SPIKE.md#tetris-dx-what-does-restore-include) reproduces the original output.
 - [x] [Trace Zelda DX's missing sample](SPIKE.md#zelda-dx-why-frame-2-has-one-fewer-sample) to STOP wake timing and the guest's LCD-off write. A longer fixed stall did not achieve parity.
 - [x] [Trace Gambatte's STOP wake and Mario Golf's frame boundary](SPIKE.md#which-stop-behavior-should-we-trust).
 - [ ] Match the oracle's interruptible wait, timer phase and wake timing in both directions. Resume across presentation and save/load, clear on reset, and rerun the probes and full suites.

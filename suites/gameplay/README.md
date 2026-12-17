@@ -38,6 +38,14 @@ Set `GB_SUITE=cgb-v1` for the separate [Color plan](cgb-v1.json):
 )
 ```
 
+For both suites, rebuild sibling Retroflux Lab at `7cfdf34` or later.
+`suite:transitions` uses `--host-owned-saves`: state-only load must
+preserve current save RAM and RTC, while exact playback uses the checkpoint's
+storage in a separate worker. Check individual probe results: no storage or
+no change during the replay window means **skip**, not proof against rollback.
+See [Tetris DX](../../SPIKE.md#tetris-dx-what-does-restore-include) for the
+original state-only playback comparison and why it still differs.
+
 The `qwen4-35b-a3b` decision player chose all inputs from power-on on
 pinned Gambatte, 128 decisions per case. The [presets](cgb-presets.json)
 include Top Gear Pocket 2, excluded from the lock because it stayed in menus.

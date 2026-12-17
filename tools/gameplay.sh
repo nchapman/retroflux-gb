@@ -105,6 +105,8 @@ case $action in
         esac
         [ -f "$lock" ] || fail "Missing $lock; see suites/gameplay/README.md"
         if [ -n "$reviewed" ]; then shasum -a 256 -c "$reviewed.sha256" >&2 || exit 2; fi
+        # GB snapshots deliberately exclude host-owned save RAM and RTC.
+        if [ "$command" = transitions ]; then set -- --host-owned-saves "$@"; fi
         if [ "$action" = fast ]; then set -- --fast "$@"; fi
         if [ "$action" = case ]; then set -- "--case=$id" "$@"; fi
         # Cargo configuration must not redirect the build away from $port.

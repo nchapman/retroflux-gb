@@ -85,7 +85,13 @@ After the [Pokémon Pinball STAT fixes](SPIKE.md#pokémon-pinball-stat-polls) on
 | --- | --- | --- |
 | `suite:full` (DMG) | 6/6 match | 18,848 steps, all four channels |
 | `suite:full` (CGB) | 5/5 match | 18,944 steps, all four channels |
-| `suite:transitions` (CGB) | 4/5 pass all probes | All cold transfers and resets pass; Tetris DX diverges after state-only restore |
+| `suite:transitions` (DMG + CGB) | 11/11 cases pass | All resets and full-context replays match; Tetris DX and Pokémon Red exercise save ownership |
+
+Lab `7cfdf34` or later is required for the [host-owned save checks](SPIKE.md#tetris-dx-what-does-restore-include).
+Five routes lack persistent storage and four leave it unchanged during the
+60-step window. Those nine ownership probes skip; they do not prove rollback
+protection. The original state-only playback comparison still differs at
+step 1,794 in Tetris DX with newer saves.
 
 The [integration gates](#regression-gates) include short oracle comparisons,
 not the private gameplay suites. Both full locks must match for acceptance.
@@ -332,7 +338,7 @@ own export, not as part of the upstream comparison.
 - [x] Add [CGB routes and battery RAM transitions](suites/gameplay/README.md#cgb-baseline)
   in a separate suite. Track hashes, inputs, reached checkpoints and agreement **per channel**.
 - [x] Match all five frozen Color routes on video, audio, AV and system RAM.
-- [ ] Resolve the [Tetris DX state-only replay mismatch](SPIKE.md#tetris-dx-what-does-restore-include) without rewinding host saves.
+- [x] Resolve the [Tetris DX state-only replay mismatch](SPIKE.md#tetris-dx-what-does-restore-include) without rewinding host saves.
   The 15-game smoke gate and neutral movies do not establish gameplay parity.
 - [x] Match initial physical WRAM and localize its next differences to step boundaries.
 - [x] Match Gambatte's [CGB STOP wake and presentation](SPIKE.md#which-stop-behavior-should-we-trust)

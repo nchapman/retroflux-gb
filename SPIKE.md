@@ -36,7 +36,7 @@ Separate `suite bench` runs paired each build with Gambatte for three trials (56
 
 ## Tetris DX: what does restore include?
 
-Both base and dot failed the **state-only** test at frame 1,794 (video) after restoring the 106,540-byte checkpoint at 1,792. Both passed all 60 replay steps with `--full-context` (114,732 bytes). The extra 8,192 bytes are battery RAM; this cartridge has no RTC. Reset and cold RAM transfer passed in both runs. The overall transition result remains **failed**.
+Both base and dot failed the **state-only** test at frame 1,794 (video) after restoring the 106,540-byte checkpoint at 1,792. Both passed all 60 replay steps with `--full-context` (114,732 bytes). The extra 8,192 bytes are battery RAM; this cartridge has no RTC. Reset and cold RAM transfer passed in both runs. Lab's strict state-only playback test still exits 1.
 
 **One changed byte is sufficient.** In a disposable worker, capture the RAM at serialization and compare it with the first host RAM pulled after restore, before execution. There were 41 changed bytes. The first read of a changed location was `$AC06` on step 1,793. To distinguish an early read from a visible cause, restore all checkpoint bytes except one, once, before that first resumed step:
 
@@ -47,7 +47,17 @@ Both base and dot failed the **state-only** test at frame 1,794 (video) after re
 | `$AF80` only (`05` → `03`) | 1,794 |
 | `$AF82`, `$AF85` or `$AF89` individually | 1,794 |
 
-These are sufficient causes for a difference at the same step, not proof of identical pixels or a unique cause. The [synthetic MBC1 test](tests/headless.rs) changes one banked byte feeding a tile. State-only restore preserves that byte and produces different video; supplying checkpoint RAM before restoring the same state reproduces the expected frame. Keep host ownership and the strict failure visible pending review. This is separate from the upstream audio difference at frame 899.
+These are sufficient causes for a difference at the same step, not proof of identical pixels or a unique cause. The [synthetic MBC1 test](tests/headless.rs) changes one banked byte feeding a tile. State-only restore preserves that byte and produces different video; supplying checkpoint RAM before restoring the same state reproduces the expected frame. This is separate from the upstream audio difference at frame 899.
+
+**Resolution: test two different promises.** The SDK leaves persistent memory
+with the host. Loading machine state at 1,792 must preserve newer saves;
+it cannot promise the old picture with different inputs from RAM. The GB
+transition task uses Lab's `--host-owned-saves` contract (Retroflux
+`7cfdf34`). In one worker it checks the live bytes immediately before and
+after state load. In another it supplies checkpoint RAM and RTC before
+loading state, then compares all 60 steps of video, audio and AV metadata.
+Neither experiment touches a user's files. The command below retains the
+original mixed-context comparison for diagnosis.
 
 ## Reproduce
 
