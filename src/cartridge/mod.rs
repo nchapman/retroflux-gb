@@ -218,6 +218,8 @@ pub struct Cartridge {
     pub header: Header,
     rom: Arc<[u8]>,
     rom_digest: [u8; 32],
+    /// Derived byte offsets of the two CPU windows, not snapshot state.
+    rom_offsets: [usize; 2],
     /// Battery-backed RAM. Initially erased unless replaced by the host.
     pub ram: Box<[u8]>,
     mapper: Mapper,
@@ -277,7 +279,7 @@ impl Cartridge {
             MapperKind::HuC1 => Mapper::HuC1(huc1::HuC1::default()),
             MapperKind::HuC3 => Mapper::HuC3(Box::default()),
         };
-        Ok(Self {
+        let mut cartridge = Self {
             header: Header {
                 title,
                 cgb_flag,
@@ -287,9 +289,12 @@ impl Cartridge {
             },
             rom: Arc::from(bytes),
             rom_digest: *blake3::hash(bytes).as_bytes(),
+            rom_offsets: [0; 2],
             ram: vec![POWER_ON_RAM; ram_bytes].into_boxed_slice(),
             mapper,
-        })
+        };
+        cartridge.refresh_rom_windows();
+        Ok(cartridge)
     }
 
     // Gambatte keys colorization on the original 16-byte C string, even
@@ -383,24 +388,22 @@ impl Cartridge {
         }
     }
 
-    fn rom_banks(&self) -> usize {
-        self.rom.len() / ROM_BANK_BYTES
-    }
-
-    fn rom_offset(&self, bank: u16, address: u16) -> usize {
-        ((bank as usize % self.rom_banks()) * ROM_BANK_BYTES) | (address as usize & 0x3FFF)
+    /// Resolve bank selection and mirroring when the mapper changes,
+    /// rather than on every instruction fetch. Overdumps need not have
+    /// a power-of-two bank count.
+    fn refresh_rom_windows(&mut self) {
+        let count = self.rom.len() / ROM_BANK_BYTES;
+        let banks = self.banking().map_or([0, 1], |mapper| {
+            [mapper.rom_bank_low(), mapper.rom_bank_high()]
+        });
+        self.rom_offsets = banks.map(|bank| usize::from(bank) % count * ROM_BANK_BYTES);
     }
 
     /// Read from `$0000-$7FFF`.
+    #[inline]
     pub fn read_rom(&self, address: u16) -> u8 {
-        let bank = match (address, self.banking()) {
-            (0x0000..=0x3FFF, Some(banking)) => banking.rom_bank_low(),
-            (_, Some(banking)) => banking.rom_bank_high(),
-            // A ROM-only cartridge is two fixed banks.
-            (0x0000..=0x3FFF, None) => 0,
-            (_, None) => 1,
-        };
-        self.rom[self.rom_offset(bank, address)]
+        let address = usize::from(address);
+        self.rom[self.rom_offsets[address / ROM_BANK_BYTES] + address % ROM_BANK_BYTES]
     }
 
     /// Write to `$0000-$7FFF`: mapper control.
@@ -414,6 +417,7 @@ impl Cartridge {
             Mapper::HuC1(mbc) => mbc.write(address, value),
             Mapper::HuC3(mbc) => mbc.write(address, value),
         }
+        self.refresh_rom_windows();
     }
 
     /// Read from `$A000-$BFFF`.
@@ -497,6 +501,7 @@ impl Cartridge {
             Mapper::HuC1(mbc) => *mbc = huc1::HuC1::default(),
             Mapper::HuC3(mbc) => mbc.reset(),
         }
+        self.refresh_rom_windows();
     }
 }
 
@@ -551,6 +556,7 @@ impl Cartridge {
             Mapper::HuC3(huc3) => huc3.load(&mut section)?,
         }
         self.mapper = mapper;
+        self.refresh_rom_windows();
         Ok(())
     }
 }
@@ -700,6 +706,23 @@ mod tests {
         cart.load(&mut reader).unwrap();
         assert_eq!(reader.position(), saved.len());
         assert_eq!(state(cart), saved);
+    }
+
+    #[test]
+    fn both_mbc1_rom_windows_follow_writes_reset_and_restore_on_odd_bank_counts() {
+        let mut cart = banked_cart(0x01, 0, 5);
+        let windows = |cart: &Cartridge| [cart.read_rom(0), cart.read_rom(0x4000)];
+        assert_eq!(windows(&cart), [0, 1]);
+        cart.write_rom(0x2000, 2);
+        cart.write_rom(0x4000, 1);
+        assert_eq!(windows(&cart), [0, 4]); // bank 34 modulo 5
+        cart.write_rom(0x6000, 1);
+        assert_eq!(windows(&cart), [2, 4]); // low window switches to bank 32
+        let saved = state(&cart);
+        cart.reset_mapper();
+        assert_eq!(windows(&cart), [0, 1]);
+        cart.load(&mut Reader::new(&saved)).unwrap();
+        assert_eq!(windows(&cart), [2, 4]);
     }
 
     #[test]

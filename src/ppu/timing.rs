@@ -90,10 +90,6 @@ impl Ppu {
                     }
                     if self.can_batch_tile(end) {
                         self.batch_tile();
-                        #[cfg(feature = "stats")]
-                        {
-                            self.work.fast_tiles += 1;
-                        }
                     } else {
                         self.dot += 1;
                         self.tick_visible(interrupts);
@@ -122,12 +118,13 @@ impl Ppu {
         self.dot = end;
     }
 
-    /// The steady pipeline has seven queued pixels after each tile push.
+    /// The first fetch starts empty. Steady fetches have seven queued pixels.
     /// Stay strictly before STAT, sprite lookahead and any window restart.
+    #[inline]
     fn can_batch_tile(&self, end: u16) -> bool {
         let tile_end_dot = self.dot + TILE_FETCH_DOTS;
-        if self.bg_fifo.len() != TILE_PIXELS - 1
-            || tile_end_dot > end
+        if tile_end_dot > end
+            || (!self.bg_fifo.is_empty() && self.bg_fifo.len() != TILE_PIXELS - 1)
             || tile_end_dot >= self.hblank_irq_dot()
             || self.mode != Mode::Drawing
             || self.pixel_x > (WIDTH - TILE_PIXELS) as u8
@@ -135,13 +132,18 @@ impl Ppu {
             || self.tiles_pushed >= LINE_TILES
             || !self.fetcher.at_tile_start()
             || self.sprite_fetcher.busy()
-            || self.next_sprite != 0
+            || self.obj_fifo.len() != self.next_sprite * TILE_PIXELS
         {
             return false;
         }
         let last_pixel_x = self.pixel_x + (TILE_PIXELS - 1) as u8;
-        if self.sprite_count != 0
-            && i16::from(self.sprites[0].x)
+        // Fetches are sorted by X. OAM X is also the exclusive end
+        // of an eight-pixel object, so batching can resume after it.
+        if self.next_sprite != 0 && self.sprites[self.next_sprite - 1].x > self.pixel_x {
+            return false;
+        }
+        if self.next_sprite < self.sprite_count
+            && i16::from(self.sprites[self.next_sprite].x)
                 <= i16::from(last_pixel_x) + OAM_X_OFFSET + SPRITE_LOOKAHEAD
         {
             return false;
@@ -156,11 +158,40 @@ impl Ppu {
     fn batch_tile(&mut self) {
         // 7 + 8 fits the FIFO. Moving the push before the seven pops
         // preserves even the backing slots and head saved in a snapshot.
+        let empty = self.bg_fifo.is_empty();
         self.fetch_background(true);
-        for _ in 0..TILE_PIXELS {
-            let bg = self.bg_fifo.pop().expect("complete tile");
-            self.emit_pixel(bg, None);
-        }
         self.dot += TILE_FETCH_DOTS;
+        if empty {
+            // Only the final dot can output a pixel on the first fetch.
+            self.tick_pixel_output();
+            return;
+        }
+        #[cfg(feature = "stats")]
+        {
+            self.work.fast_tiles += 1;
+        }
+        self.emit_background_tile();
+    }
+
+    fn emit_background_tile(&mut self) {
+        let pixels = self.bg_fifo.pop_tile();
+        let start = usize::from(self.pixel_x);
+        let line = usize::from(self.line);
+        let columns = start..start + TILE_PIXELS;
+        let colors = if let Some(indices) = &mut self.dmg_pixels {
+            // Disabled DMG background is mapped shade zero, regardless of BGP.
+            let bgp = if self.lcdc & super::LCDC_BG_ENABLE != 0 {
+                self.bgp
+            } else {
+                0
+            };
+            let shades = pixels.map(|bg| (bgp >> (bg.shade * 2)) & 3);
+            indices[line][columns.clone()].copy_from_slice(&shades);
+            shades.map(|shade| self.dmg_palette[0][usize::from(shade)])
+        } else {
+            pixels.map(|bg| self.cgb_color(bg, None))
+        };
+        self.frame[line][columns].copy_from_slice(&colors);
+        self.advance_output(TILE_PIXELS as u8);
     }
 }

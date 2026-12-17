@@ -889,7 +889,7 @@ impl Ppu {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn fetch_background(&mut self, whole_tile: bool) {
         if self.pixel_x as usize == WIDTH {
             return;
@@ -923,9 +923,7 @@ impl Ppu {
             tile = self.fetcher.push_ready();
         }
         if let Some(pixels) = tile {
-            for pixel in pixels {
-                self.bg_fifo.push(pixel);
-            }
+            self.bg_fifo.push_tile(pixels);
             self.tiles_pushed += 1;
             self.fetch_column = (self.fetch_column + 1) % MAP_COLUMNS;
             if self.tiles_pushed < LINE_TILES {
@@ -1066,7 +1064,12 @@ impl Ppu {
         } else {
             self.cgb_color(bg, sprite)
         };
-        self.pixel_x += 1;
+        self.advance_output(1);
+    }
+
+    #[inline]
+    fn advance_output(&mut self, pixels: u8) {
+        self.pixel_x += pixels;
         if self.pixel_x == WIDTH as u8 {
             self.bg_fifo.clear();
             self.obj_fifo.clear();

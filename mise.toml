@@ -11,6 +11,10 @@ run = "cargo test --locked --workspace"
 description = "Benchmark native SDK frames with A/V (synthetic or local GB/GBC paths)"
 run = "cargo run --locked --release --example bench --"
 
+[tasks."bench:gameplay"]
+description = "Time the six pinned v1 input movies on the release SDK (requires private corpus and jq)"
+run = "sh tools/bench-gameplay.sh"
+
 [tasks.stats]
 description = "Count emulation work over the pinned local game sample (requires ROMs)"
 run = "cargo test --locked --release --features stats --test smoke -- --ignored --exact execution_work --nocapture"

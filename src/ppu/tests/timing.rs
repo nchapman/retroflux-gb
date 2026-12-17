@@ -101,6 +101,41 @@ fn mid_tile_observations_match_the_dot_pipeline() {
 }
 
 #[test]
+fn tile_runs_between_objects_match_each_dot_through_the_last_pixel() {
+    for model in [Model::Dmg, Model::Cgb] {
+        for scroll in 0..8 {
+            let mut reference = Ppu::new(model);
+            reference.scx = scroll;
+            reference.lcdc |= LCDC_OBJ_ENABLE | LCDC_WIN_ENABLE;
+            reference.wx = 86;
+            reference.bgp = 0x1b;
+            for (i, x) in [143, 8, 9, 48, 48, 167].into_iter().enumerate() {
+                reference.oam[i * 4..][..4].copy_from_slice(&[16, x, i as u8, 0]);
+            }
+            for (i, byte) in reference.vram.iter_mut().enumerate() {
+                *byte = (i as u8).wrapping_mul(37);
+            }
+            let mut actual = reference.clone();
+            let mut irq = Interrupts::default();
+            let mut expected = Interrupts::default();
+            for span in [112, 31, 72, 33, 64, 48] {
+                for _ in 0..span {
+                    reference.tick(&mut expected);
+                }
+                actual.advance(Dots(span), &mut irq);
+                assert!(
+                    snapshot(&actual) == snapshot(&reference),
+                    "{model:?} scroll {scroll} dot {}",
+                    actual.dot
+                );
+                assert_eq!(irq, expected);
+                assert!(actual.frame() == reference.frame());
+            }
+        }
+    }
+}
+
+#[test]
 fn dmg_stat_and_memory_access_have_distinct_edges_after_lcd_enable() {
     // Mooneye lcdon_timing-GS and lcdon_write_timing-GS, in dots
     // from the LCDC write. A blocked read need not block a write.

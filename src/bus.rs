@@ -199,20 +199,22 @@ impl Bus {
 
     // ----- CPU access ---------------------------------------------------------
 
+    #[inline]
     pub fn read(&mut self, address: u16) -> u8 {
         #[cfg(feature = "trace")]
         let ticks = self.probe.as_ref().map(|probe| probe.ticks);
-        // DIV and TIMA are sampled before this M-cycle's ticks. In
-        // particular, reading zero on overflow can end with IF set.
-        let (value, elapsed) = if TIMER_REGISTERS.contains(&address) {
-            self.synchronize();
-            (self.peek(address), self.cpu_cycle(Access::Read(address)))
-        } else {
+        // Keep instruction fetches out of the device decoder. Check
+        // contention *after* the cycle, which can start or finish DMA.
+        let (value, elapsed) = if address < 0x8000 {
             let elapsed = self.cpu_cycle(Access::Read(address));
-            if (APU_START..=APU_END).contains(&address) {
-                self.apu.flush();
-            }
-            (self.peek(address), elapsed)
+            let value = if self.dma.is_blocking() {
+                self.peek(address)
+            } else {
+                self.cartridge.read_rom(address)
+            };
+            (value, elapsed)
+        } else {
+            self.read_device(address)
         };
         #[cfg(feature = "trace")]
         if let (Some(probe), Some(ticks)) = (&mut self.probe, ticks) {
@@ -220,6 +222,20 @@ impl Bus {
         }
         self.apu.defer(elapsed);
         value
+    }
+
+    fn read_device(&mut self, address: u16) -> (u8, Dots) {
+        // DIV and TIMA are sampled before this M-cycle's ticks. In
+        // particular, reading zero on overflow can end with IF set.
+        if TIMER_REGISTERS.contains(&address) {
+            self.synchronize();
+            return (self.peek(address), self.cpu_cycle(Access::Read(address)));
+        }
+        let elapsed = self.cpu_cycle(Access::Read(address));
+        if (APU_START..=APU_END).contains(&address) {
+            self.apu.flush();
+        }
+        (self.peek(address), elapsed)
     }
 
     pub fn write(&mut self, address: u16, value: u8) {

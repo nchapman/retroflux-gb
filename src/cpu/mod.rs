@@ -136,6 +136,7 @@ impl Cpu {
     }
 
     /// Read the byte at `pc` and advance.
+    #[inline(always)]
     fn fetch(&mut self, bus: &mut Bus) -> u8 {
         let byte = bus.read(self.pc);
         self.pc = self.pc.wrapping_add(1);

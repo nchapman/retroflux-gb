@@ -211,6 +211,34 @@ fn coincident_length_sample_and_sweep_edges_keep_their_order() {
 }
 
 #[test]
+fn inaudible_noise_keeps_its_phase_until_routing_or_envelope_changes() {
+    for width in [0, 8] {
+        for volume in [0, 13] {
+            let mut reference = Apu::post_boot(Model::Dmg);
+            reference.write(NR51, if volume == 0 { 0xff } else { 0 });
+            reference.write(NR42, (volume << 4) | 0x09);
+            reference.write(NR43, width);
+            reference.write(NR44, 0x80);
+            reference.step = 6;
+            reference.ticks_to_step = 59;
+            let mut actual = reference.clone();
+            for ticks in [58, 1, 5, 67, 257] {
+                for _ in 0..ticks {
+                    reference.reference_tick();
+                }
+                actual.tick(ticks * DOTS_PER_TICK);
+                assert_eq!(actual, reference);
+                if ticks == 1 {
+                    assert_eq!(actual.noise.volume, volume + 1, "envelope edge");
+                    actual.write(NR51, 0xff);
+                    reference.write(NR51, 0xff);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_long_noise_timer_is_not_truncated_to_a_zero_span() {
     let mut reference = Apu::post_boot(Model::Cgb);
     reference.now = 1 << 32;

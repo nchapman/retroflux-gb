@@ -193,6 +193,22 @@ fn hblank_stall_does_not_reopen_an_invalidated_window() {
 }
 
 #[test]
+fn rom_fetch_observes_the_first_and_last_contended_dma_cycles() {
+    for model in [Model::Dmg, Model::Cgb] {
+        let mut bus = bus(model);
+        for offset in 0..crate::dma::LENGTH {
+            bus.write(0xc000 + u16::from(offset), offset + 1);
+        }
+        bus.write(0xff46, 0xc0);
+        assert_eq!(bus.read(0x4000), 0);
+        for byte in 1..=crate::dma::LENGTH {
+            assert_eq!(bus.read(0x4000), byte);
+        }
+        assert_eq!(bus.read(0x4000), 0);
+    }
+}
+
+#[test]
 fn non_barrier_reads_observe_dma_contention_and_hblank_stalls() {
     const WRAM: u16 = 0xc000;
     const CONTENDED_ADDRESS: u16 = WRAM + 1;

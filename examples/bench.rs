@@ -1,13 +1,20 @@
 //! `mise run bench` runs synthetic cartridges. To measure local games instead:
 //! `mise run bench -- game.gb game.gbc` (uncompressed, auto model, no input).
+//! `mise run bench:gameplay` measures complete v1 routes from power-on.
 //! Only SDK frame execution including host A/V recording is timed. Compare
 //! digests before comparing timings on the same machine and build profile.
 
-use std::{env, fs, path::PathBuf, time::Instant};
+use std::{
+    env, fs,
+    io::Read,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 use retroflux_gb::GameBoy;
-use retroflux_sdk::{Content, CoreError, Step};
+use retroflux_sdk::{Button, Content, CoreError, Joypad, Step};
 use retroflux_test_host::TestHost;
+use retroflux_trace::movie::Replay;
 
 const WARMUP: usize = 12;
 const FRAMES: usize = 120;
@@ -36,19 +43,39 @@ fn workloads() -> [(&'static str, Vec<u8>); 4] {
     ]
 }
 
-fn bench(name: &str, rom: &[u8]) -> Result<(), CoreError> {
+fn queue_inputs(host: &mut TestHost<GameBoy>, inputs: &[Joypad]) {
+    for pad in inputs {
+        host.input.push(
+            Button::ALL
+                .into_iter()
+                .filter(|&b| pad.pressed(b))
+                .map(|b| ((0, b.control()), 1))
+                .collect(),
+        );
+    }
+}
+
+fn bench(name: &str, rom: &[u8], inputs: &[Joypad]) -> Result<f64, CoreError> {
+    let (warmup, frames) = if inputs.is_empty() {
+        (WARMUP, FRAMES)
+    } else {
+        (0, inputs.len())
+    };
     let mut times = [0.0; REPEATS];
     let mut expected = None;
     for time in &mut times {
         let mut host = TestHost::<GameBoy>::load(Content::Bytes(rom))?;
-        assert_eq!(host.run_frames(WARMUP)?, Step::Continue);
+        queue_inputs(&mut host, inputs);
+        if warmup != 0 {
+            assert_eq!(host.run_frames(warmup)?, Step::Continue);
+        }
 
         let start = Instant::now();
-        let step = host.run_frames(FRAMES)?;
+        let step = host.run_frames(frames)?;
         *time = start.elapsed().as_secs_f64();
 
         assert_eq!(step, Step::Continue);
-        assert_eq!(host.video.presentations(), WARMUP + FRAMES);
+        assert_eq!(host.video.presentations(), warmup + frames);
         let mut hash = blake3::Hasher::new();
         hash.update(&host.capture_state()?);
         hash.update(host.video.last_frame().unwrap().data);
@@ -60,31 +87,145 @@ fn bench(name: &str, rom: &[u8]) -> Result<(), CoreError> {
         assert_eq!(*expected.get_or_insert(digest), digest, "{name} diverged");
     }
     times.sort_unstable_by(f64::total_cmp);
-    let seconds = times[REPEATS / 2] / FRAMES as f64;
+    let seconds = times[REPEATS / 2] / frames as f64;
     println!(
         "{name:20} {:8.2} us/frame  {:8.1} fps  {:.16}",
         seconds * 1e6,
         1.0 / seconds,
         expected.unwrap().to_hex(),
     );
-    Ok(())
+    Ok(times[REPEATS / 2])
+}
+
+fn cartridge(zip: &Path) -> Result<Vec<u8>, CoreError> {
+    let mut archive = zip::ZipArchive::new(fs::File::open(zip)?)?;
+    if archive.len() != 1 {
+        return Err("expected one cartridge per archive".into());
+    }
+    // Limit actual decompressed bytes, not just the ZIP header. Even
+    // the largest MBC5 cartridge addresses 512 banks of 16 KiB.
+    const MAX_ROM_BYTES: usize = 512 * 16 * 1024;
+    let mut rom = Vec::new();
+    archive
+        .by_index(0)?
+        .take(MAX_ROM_BYTES as u64 + 1)
+        .read_to_end(&mut rom)?;
+    if rom.len() > MAX_ROM_BYTES {
+        return Err("replay cartridge exceeds 8 MiB".into());
+    }
+    Ok(rom)
+}
+
+fn read_inputs(rom: &[u8], movie: &Path, checksum: &str) -> Result<Vec<Joypad>, CoreError> {
+    let mut replay = Replay::open(movie)?;
+    replay.check_content(
+        *blake3::Hasher::new()
+            .update(&[1])
+            .update(rom)
+            .finalize()
+            .as_bytes(),
+    )?;
+    if replay.checksum != *blake3::Hash::from_hex(checksum)?.as_bytes() {
+        return Err("movie does not match the v1 lock".into());
+    }
+    let mut inputs = Vec::new();
+    for _ in 0..replay.frames {
+        let frame = replay.read_frame()?;
+        inputs.push(Joypad(u16::from_le_bytes([frame[0], frame[1]])));
+    }
+    Ok(inputs)
 }
 
 fn main() -> Result<(), CoreError> {
+    let paths: Vec<_> = env::args_os().skip(1).map(PathBuf::from).collect();
+    if paths.first().is_some_and(|p| p == Path::new("--replay")) {
+        println!("SDK A/V: median of {REPEATS} complete replays from power-on");
+        let (routes, extra) = paths[1..].as_chunks::<4>();
+        if routes.is_empty() || !extra.is_empty() {
+            return Err("expected ID ZIP MOVIE CHECKSUM per replay".into());
+        }
+        let mut seconds = 0.0;
+        let mut frames = 0;
+        for [id, zip, movie, checksum] in routes {
+            let checksum = checksum.to_str().ok_or("invalid movie checksum")?;
+            let rom = cartridge(zip)?;
+            let inputs = read_inputs(&rom, movie, checksum)?;
+            seconds += bench(&id.display().to_string(), &rom, &inputs)?;
+            frames += inputs.len();
+        }
+        println!(
+            "{frames} frames in {seconds:.3} s, {:.2} us/frame",
+            seconds * 1e6 / frames as f64
+        );
+        return Ok(());
+    }
     println!("SDK A/V: median of {REPEATS} runs, {WARMUP} warmup + {FRAMES} timed frames each");
-    let paths = env::args_os().skip(1).map(PathBuf::from);
-    if paths.len() == 0 {
+    if paths.is_empty() {
         for (name, rom) in workloads() {
-            bench(name, &rom)?;
+            bench(name, &rom, &[])?;
         }
     } else {
         for path in paths {
             let name = path.display().to_string();
             let rom = fs::read(path).map_err(|e| format!("{name}: {e}"))?;
-            bench(&name, &rom).map_err(|e| format!("{name}: {e}"))?;
+            bench(&name, &rom, &[]).map_err(|e| format!("{name}: {e}"))?;
         }
     }
     Ok(())
+}
+
+#[test]
+fn replay_rejects_oversized_cartridge_entries() {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut zip = ZipWriter::new(file.as_file());
+    zip.start_file(
+        "too-large.gb",
+        SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
+    )
+    .unwrap();
+    zip.write_all(&vec![0; 8 * 1024 * 1024 + 1]).unwrap();
+    zip.finish().unwrap();
+    assert!(cartridge(file.path()).is_err());
+}
+
+#[test]
+fn replay_samples_player_one_from_the_first_frame_and_checks_the_lock() {
+    use retroflux_trace::movie::{FRAME_BYTES, MAGIC};
+
+    // Select action buttons and copy JOYP to WRAM in a loop.
+    let rom = synthetic(
+        false,
+        &[0x3e, 0x10, 0xe0, 0, 0xf0, 0, 0xea, 0, 0xc0, 0x18, 0xf9],
+    );
+    let mut movie = MAGIC.to_vec();
+    movie.extend(
+        blake3::Hasher::new()
+            .update(&[1])
+            .update(&rom)
+            .finalize()
+            .as_bytes(),
+    );
+    for [low, high] in [[0, 1], [1, 0], [0, 0]] {
+        // A, B, released
+        let mut frame = [0; FRAME_BYTES];
+        frame[..2].copy_from_slice(&[low, high]);
+        movie.extend(frame);
+    }
+    let checksum = blake3::hash(&movie);
+    movie.extend(checksum.as_bytes());
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), movie).unwrap();
+    assert!(read_inputs(&rom, file.path(), &"0".repeat(64)).is_err());
+    let inputs = read_inputs(&rom, file.path(), checksum.to_hex().as_str()).unwrap();
+    let mut host = TestHost::<GameBoy>::load(Content::Bytes(&rom)).unwrap();
+    queue_inputs(&mut host, &inputs);
+    for expected in [0x0e, 0x0d, 0x0f] {
+        host.run_frames(1).unwrap();
+        assert_eq!(host.session().system_ram()[0] & 0x0f, expected);
+    }
 }
 
 #[test]

@@ -124,11 +124,20 @@ and the separate persistent save regions aren't scheduler state.
 ## Proving a fast path
 
 The [LCD](src/ppu/timing.rs) can skip quiet dots, scan pairs of dots or draw
-an eight-dot tile. The tile case requires seven queued pixels and a new map
-fetch, room before the next observation, and no intervening sprite, clipping,
-window or mode transition. Moving the push ahead of seven pops fits the FIFO
-and preserves its head and backing slots. Otherwise the same pipeline advances
-one dot at a time. Never substitute a scanline rendered from final registers.
+an eight-dot tile. A full fetch needs room before the next observation and
+no intervening sprite, clipping, window or mode transition. With an empty
+queue only the last dot emits a pixel. With seven queued pixels, pushing
+eight before the pops fits the FIFO and preserves its head and backing
+slots. Map and store all eight together, including the DMG palette indices
+used by snapshots. Resume after an object only once its last pixel has
+passed and the next object is outside fetch range. Otherwise advance one
+dot at a time. Never substitute a scanline rendered from final registers.
+
+The [cartridge](src/cartridge/mod.rs) resolves both ROM windows on mapper
+writes, reset and restore. The CPU still charges the fetch cycle and checks
+DMA contention **after** advancing. The [APU](src/apu.rs) can span multiple
+noise shifts when volume is zero or neither output is routed. It still
+clocks the shifter and stops at writes, sequencer edges and output samples.
 
 When changing a deadline or adding a peripheral:
 
@@ -150,6 +159,23 @@ When changing a deadline or adding a peripheral:
   benchmark times SDK frame execution and A/V recording, not loading or
   hashing. Its digest covers final state, last picture and recorded audio;
   it does not replace a frame-by-frame differential or measure host pacing.
+- With the [private v1 corpus](suites/gameplay/README.md) and `jq`, run
+  `mise run bench:gameplay`. The benchmark checks the pinned plan and lock,
+  movie checksums and cartridge identities. It queues player one's inputs
+  before timing each replay from power-on. The overall time is the sum of
+  five-run medians per route, divided by the total frame count for µs/frame.
+  Run `mise run suite:full` separately for exact export parity.
+
+### First v1 performance comparison
+
+On an Apple M4 Max, the six-route release **libretro** comparison measured
+271 µs/frame at `f21fd54`, 174 µs/frame with tile output, ROM windows and
+silent noise batching, and 60 µs/frame for pinned Gambatte. This was a
+separate local headless host timing `retro_run`, not the SDK benchmark
+above. It rotated core order for five trials per route, weighted route
+medians by frame count and checked A/V outside the timed trials. The
+export also matched `suite:full` on all 18,848 frames. These are local
+throughput measurements, not thresholds or handheld pacing results.
 
 ## Counting work separately from wall time
 

@@ -57,6 +57,7 @@ const NR43: usize = 0x12;
 const NR44: usize = 0x13;
 const NR50: usize = 0x14;
 const NR51: usize = 0x15;
+const NOISE_ROUTES: u8 = 0x88; // NR51: noise to either terminal
 const NR52: usize = 0x16;
 const WAVE_RAM: Range<usize> = 0x20..0x30;
 /// $FF30-$FF3F mirror the wave RAM.
@@ -1045,7 +1046,10 @@ impl Apu {
                 span = span.min(pulse.timer);
             }
         }
-        if self.noise.clocked {
+        // A silent shift cannot change the mix. Writes and sequencer
+        // edges still bound the span before routing or volume can change.
+        if self.noise.clocked && self.noise.volume != 0 && self.registers[NR51] & NOISE_ROUTES != 0
+        {
             span = u64::from(span).min(self.noise.timer) as u32;
         }
         span
@@ -1185,10 +1189,13 @@ impl Apu {
             let nr43 = self.registers[NR43];
             let period = Self::noise_period_ticks(nr43);
             if self.noise.clocked {
-                // Length expiry above can suppress a shift on this edge.
-                debug_assert_eq!(self.noise.timer, elapsed);
-                self.noise.shift(nr43);
-                self.noise.timer = period;
+                // Advance even inaudible shifts: a later write can expose
+                // the shifter. At most one output sample fits in a span.
+                while self.noise.timer <= elapsed {
+                    self.noise.shift(nr43);
+                    self.noise.timer += period;
+                }
+                self.noise.timer -= elapsed;
             } else {
                 // The divider keeps its phase even when the shifter stops.
                 // Several reloads may have fallen inside this span.

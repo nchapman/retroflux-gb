@@ -114,6 +114,35 @@ impl<T: Copy + Default, const N: usize> Fifo<T, N> {
     }
 }
 
+impl Fifo<BgPixel> {
+    /// Push a complete tile without checking capacity on every pixel.
+    /// A stalled pipeline may still have room for only part of a tile.
+    #[inline(always)]
+    pub fn push_tile(&mut self, pixels: [BgPixel; TILE_PIXELS]) {
+        let capacity = self.slots.len();
+        let tail = self.head + self.len;
+        if self.len + TILE_PIXELS <= capacity {
+            for (i, pixel) in pixels.into_iter().enumerate() {
+                self.slots[(tail + i) % capacity] = pixel;
+            }
+            self.len += TILE_PIXELS;
+        } else {
+            for pixel in pixels {
+                self.push(pixel);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn pop_tile(&mut self) -> [BgPixel; TILE_PIXELS] {
+        debug_assert!(self.len >= TILE_PIXELS);
+        let pixels = std::array::from_fn(|i| self.slots[(self.head + i) % self.slots.len()]);
+        self.head = (self.head + TILE_PIXELS) % self.slots.len();
+        self.len -= TILE_PIXELS;
+        pixels
+    }
+}
+
 /// Which tile map and tile data area LCDC selects.
 #[derive(Clone, Copy, Debug)]
 pub struct TileLayout {
@@ -171,6 +200,7 @@ impl Fetcher {
 
     /// The same three reads and push when all eight dots are unobserved.
     /// Leave the latches intact, including on the final tile of the line.
+    #[inline(always)]
     pub fn fetch_tile(
         &mut self,
         vram: &impl Fn(u8, u16) -> u8,
@@ -234,6 +264,7 @@ impl Fetcher {
         Some(self.finish_tile())
     }
 
+    #[inline]
     fn finish_tile(&mut self) -> [BgPixel; TILE_PIXELS] {
         self.step = None;
         self.column = self.column.wrapping_add(1);
@@ -257,6 +288,7 @@ impl Fetcher {
         }
     }
 
+    #[inline(always)]
     fn pixels(low: u8, high: u8, attributes: u8) -> [BgPixel; TILE_PIXELS] {
         let flip_horizontal = attributes & ATTR_FLIP_X != 0;
         let palette = attributes & ATTR_PALETTE;
