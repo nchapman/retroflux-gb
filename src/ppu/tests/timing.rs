@@ -101,20 +101,149 @@ fn mid_tile_observations_match_the_dot_pipeline() {
 }
 
 #[test]
+fn dmg_stat_and_memory_access_have_distinct_edges_after_lcd_enable() {
+    // Mooneye lcdon_timing-GS and lcdon_write_timing-GS, in dots
+    // from the LCDC write. A blocked read need not block a write.
+    let mut ppu = Ppu::new(Model::Dmg);
+    let mut irq = Interrupts::default();
+    ppu.write(0xff40, 0, &mut irq);
+    ppu.write(0xff40, 0x91, &mut irq);
+    let mut previous_dot = 0;
+    for (dot, stat, oam_read, oam_write, vram_read, vram_write) in [
+        (76, 0x84, true, true, true, true),
+        (80, 0x87, false, false, false, false),
+        (248, 0x87, false, false, false, false),
+        (252, 0x84, true, true, true, true),
+        (448, 0x84, true, true, true, true),
+        (452, 0x80, false, true, true, true),
+        (456, 0x82, false, false, true, true),
+        (528, 0x82, false, false, true, true),
+        (532, 0x82, false, true, false, true),
+        (536, 0x83, false, false, false, false),
+        (704, 0x83, false, false, false, false),
+        (708, 0x80, true, true, true, true),
+    ] {
+        ppu.advance(Dots(dot - previous_dot), &mut irq);
+        previous_dot = dot;
+        assert_eq!(ppu.read(0xff41), stat, "STAT at {dot}");
+        ppu.oam[0] = 0;
+        ppu.vram[0] = 0;
+        assert_eq!(ppu.read_oam(0xfe00) == 0, oam_read, "OAM read at {dot}");
+        assert_eq!(ppu.read_vram(0x8000) == 0, vram_read, "VRAM read at {dot}");
+        ppu.write_oam(0xfe00, 1);
+        ppu.write_vram(0x8000, 1);
+        assert_eq!(ppu.oam[0] == 1, oam_write, "OAM write at {dot}");
+        assert_eq!(ppu.vram[0] == 1, vram_write, "VRAM write at {dot}");
+    }
+}
+
+#[test]
+fn dmg_vblank_ends_with_one_cycle_of_mode_zero_before_oam() {
+    let mut ppu = Ppu::new(Model::Dmg);
+    let mut irq = Interrupts::default();
+    ppu.advance(Dots(153 * 456 + 4), &mut irq);
+    assert_eq!(ppu.read(0xff41), 0x81);
+    ppu.advance(Dots(4), &mut irq);
+    assert_eq!(ppu.read(0xff41), 0x85);
+    ppu.advance(Dots(444), &mut irq);
+    assert_eq!(ppu.read(0xff41), 0x84);
+    ppu.advance(Dots(4), &mut irq);
+    assert_eq!(ppu.read(0xff41), 0x86);
+}
+
+#[test]
+fn dmg_stat_polling_groups_fine_scroll_by_machine_cycle() {
+    // Independent STAT reads on the second line after enabling the LCD:
+    // at dot 252 only SCX 0..=3 are in HBlank (Gambatte bus traces).
+    for scroll in 0..8 {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.write(0xff40, 0, &mut irq);
+        ppu.write(0xff43, scroll, &mut irq);
+        ppu.write(0xff40, 0x91, &mut irq);
+        ppu.advance(Dots(456 + 248), &mut irq);
+        assert_eq!(ppu.read(0xff41) & 3, 3);
+        ppu.advance(Dots(4), &mut irq);
+        assert_eq!(
+            ppu.read(0xff41) & 3,
+            if scroll < 4 { 0 } else { 3 },
+            "SCX={scroll}"
+        );
+        ppu.advance(Dots(4), &mut irq);
+        assert_eq!(ppu.read(0xff41) & 3, 0);
+    }
+}
+
+#[test]
+fn dmg_hblank_request_and_status_follow_fine_scroll_in_dots() {
+    for fine_scroll in 0..8 {
+        let mut ppu = Ppu::new(Model::Dmg);
+        ppu.stat = STAT_HBLANK_INT;
+        ppu.scx = fine_scroll;
+        let mut irq = Interrupts::default();
+        ppu.advance(Dots(247 + u32::from(fine_scroll)), &mut irq);
+        assert_eq!(irq.flagged & STAT, 0);
+        ppu.advance(Dots(1), &mut irq);
+        assert_eq!(irq.flagged & STAT, STAT);
+        assert_eq!(ppu.read(0xff41) & 3, 3);
+        ppu.advance(Dots(1), &mut irq);
+        assert_eq!(ppu.read(0xff41) & 3, 0);
+    }
+}
+
+#[test]
+fn lyc_write_between_request_and_mode_change_cannot_repeat_stat() {
+    for (source, request_dot) in [(STAT_HBLANK_INT, 248), (STAT_OAM_INT, 452)] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        ppu.stat = source;
+        let mut irq = Interrupts::default();
+        ppu.advance(Dots(request_dot), &mut irq);
+        assert_eq!(irq.flagged & STAT, STAT);
+        irq.flagged = 0;
+        ppu.write(0xff45, 10, &mut irq);
+        ppu.advance(Dots(8), &mut irq);
+        assert_eq!(irq.flagged & STAT, 0, "second edge after dot {request_dot}");
+    }
+}
+
+#[test]
+fn a_window_on_the_last_pixel_delays_both_dmg_hblank_edges() {
+    let mut ppu = Ppu::new(Model::Dmg);
+    ppu.stat = STAT_HBLANK_INT;
+    ppu.lcdc |= LCDC_WIN_ENABLE;
+    ppu.wx = 166;
+    let mut irq = Interrupts::default();
+    ppu.advance(Dots(250), &mut irq);
+    assert_eq!(irq.flagged & STAT, 0);
+    assert_eq!(ppu.read(0xff41) & 3, 3);
+    ppu.advance(Dots(4), &mut irq);
+    assert_eq!(irq.flagged & STAT, STAT);
+    assert_eq!(ppu.read(0xff41) & 3, 3);
+    ppu.advance(Dots(2), &mut irq);
+    assert_eq!(ppu.read(0xff41) & 3, 0);
+}
+
+#[test]
 fn deadlines_distinguish_draw_start_hblank_stat_and_hdma() {
     for (model, lead) in [(Model::Dmg, 4), (Model::Cgb, 4), (Model::Cgb, 2)] {
         let mut ppu = Ppu::new(model);
         ppu.irq_lead = lead;
         ppu.stat = STAT_HBLANK_INT;
         let mut irq = Interrupts::default();
-        // Unscrolled line with no sprites or window. STAT leads mode 0
-        // and HDMA by one dot, independently of the line interrupt lead.
-        for deadline in [81, 252, 253, 456 - lead, 456] {
+        // Unscrolled line. DMG requests HBlank a cycle earlier than
+        // CGB. The renderer still drains the final queued pixels.
+        let irq_dot = if model.is_cgb() { 252 } else { 248 };
+        let mut deadlines = vec![81];
+        if model == Model::Dmg {
+            deadlines.push(irq_dot);
+        }
+        deadlines.extend([252, 253, 456 - lead, 456]);
+        for deadline in deadlines {
             let span = ppu.dots_to_event();
             assert_eq!(span, u32::from(deadline - ppu.dot));
             irq.flagged = 0;
             ppu.advance(Dots(span), &mut irq);
-            assert_eq!(irq.flagged & STAT != 0, deadline == 252);
+            assert_eq!(irq.flagged & STAT != 0, deadline == irq_dot);
             assert_eq!(ppu.take_hdma_request(), deadline == 253);
         }
         assert_eq!((ppu.line, ppu.dot), (1, 0));

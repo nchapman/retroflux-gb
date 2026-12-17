@@ -140,10 +140,13 @@ fn version_eight_restores_overlapping_dma_during_timer_reload() {
     // Drive the bus directly while the CPU sleeps. Line zero begins at
     // 4400; both transfers are armed during drawing, before mode 0.
     gb.bus.write(0xff46, 0xc0);
+    // Reset DIV at dot 4516. Timer writes now land at cycle start,
+    // not cycle end; keep the exact v8 snapshot and both DMA phases.
+    gb.bus.idle();
     gb.bus.write(0xff04, 0);
     gb.bus.write(0xff05, 0xff);
     gb.bus.write(0xff07, 5);
-    gb.run_cycles(8);
+    gb.run_cycles(4);
     assert_eq!(gb.dots(), 4532);
     assert_eq!(gb.peek(0xff05), 0);
     assert_eq!(gb.peek(0xff0f) & 4, 0);

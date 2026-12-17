@@ -73,6 +73,36 @@ fn check_next_request(normal: &mut Bus, request: u8) {
 }
 
 #[test]
+fn boot_div_and_timer_interrupt_share_the_same_edge() {
+    // In boot_div-dmgABCmgb the DIV read at T=48 (mod 256) still
+    // samples the old value, but the read at T=52 sees the next one.
+    const DIV: u16 = 0xff04;
+    const DIV_TIMER: u8 = 0x07; // TIMA ticks on the DIV increment.
+    let mut dmg = bus(Model::Dmg);
+    dmg.write(TIMA, 0xff);
+    dmg.write(TAC, DIV_TIMER);
+    while dmg.dots() < 48 {
+        dmg.idle();
+    }
+    assert_eq!(dmg.read(DIV), 0xab);
+    assert_eq!(dmg.interrupts().flagged & TIMER, 0);
+    assert_eq!(dmg.read(DIV), 0xac);
+    assert_eq!(dmg.interrupts().flagged & TIMER, TIMER, "reload at T=56");
+}
+
+#[test]
+fn disabling_tac_on_a_high_bit_can_request_an_interrupt_before_the_next_fetch() {
+    for model in [Model::Dmg, Model::Cgb] {
+        let mut b = bus(model);
+        b.write(TIMA, 0xff);
+        b.write(0xff04, 0);
+        b.write(TAC, FAST_TIMER);
+        b.write(TAC, 0); // bit 3 high, eight T-cycles after the DIV write
+        assert_eq!(b.interrupts().flagged & TIMER, TIMER);
+    }
+}
+
+#[test]
 fn timer_reload_and_serial_completion_are_visible_without_an_io_read() {
     const TWO_TICKS_TO_OVERFLOW: u8 = 0xfe;
     for (model, double_speed) in [(Model::Dmg, false), (Model::Cgb, false), (Model::Cgb, true)] {

@@ -22,22 +22,25 @@ pub const DOTS_PER_LINE: u16 = 456;
 pub const VISIBLE_LINES: u8 = 144;
 pub const LINE_COUNT: u8 = 154;
 
-/// Dots of OAM scan at the start of every visible line: the CPU reads mode 2
-/// through dot 80 and mode 3 from dot 81. OAM is inaccessible meanwhile.
+/// The last OAM entry is scanned on dot 80. Bus locks can change earlier.
 const OAM_SCAN_DOTS: u16 = 80;
 const OAM_ENTRY_DOTS: u16 = 2;
 const OAM_ENTRY_BYTES: usize = 4;
 const OAM_Y_OFFSET: u8 = 16;
 const NORMAL_IRQ_LEAD_DOTS: u16 = CpuTicks::M_CYCLE.dots_ceil(false).0 as u16;
 const DOUBLE_IRQ_LEAD_DOTS: u16 = CpuTicks::M_CYCLE.dots_ceil(true).0 as u16;
-/// Scroll and sprite penalties are quantized in LCD dots, even at double speed.
+/// Sprite and CGB fine-scroll penalties are quantized in base dots.
 const HBLANK_DELAY_QUANTUM: u16 = 4;
 const MAX_SPRITE_WAIT_DOTS: u8 = 5;
-/// Dots from the start of mode 3 to the HBlank interrupt request, which the
-/// CPU sees at dot 252; the mode register reads 0 from dot 253.
+/// Nominal drawing duration, before scroll, window and sprite stalls.
 const DRAW_DOTS: u16 = 172;
-/// Five startup dots plus the first eight-dot fetch put pixel zero at dot 93.
-const DRAW_START_DELAY: u16 = 5;
+const LINE_153_LYC_RESET_DOT: u16 = 8;
+/// On DMG the mixer sees pixel zero at dot 92: 80 dots of OAM scan,
+/// four startup dots and one eight-dot tile. A BGP write on that dot
+/// affects the next pixel (Gambatte M3Start and dmgBgPaletteChange).
+const DMG_DRAW_START_DELAY: u16 = 4;
+const CGB_DRAW_START_DELAY: u16 = 5;
+const MAP_COLUMNS: u8 = 32;
 /// The first window tile needs only the three two-dot VRAM reads.
 const WINDOW_FETCH_DOTS: u16 = 6;
 /// WX encodes the left edge plus seven pixels, unrelated to fine scrolling.
@@ -202,8 +205,8 @@ pub struct Ppu {
     /// requested on its rising edges only, so a source that stays active
     /// blocks the next one until the line has gone low.
     stat_line: bool,
-    /// Dot at which the current line requests its HBlank interrupt and turns
-    /// to mode 0 one dot later.
+    /// Nominal end of drawing. The renderer, STAT request and readable
+    /// mode use distinct edges relative to this dot.
     hblank_dot: u16,
     /// LCD enable replaces the first OAM scan with mode 0.
     brief_hblank: bool,
@@ -363,7 +366,6 @@ impl Ppu {
 
     // On line 153 the comparator sees LY=0 before the line ends.
     fn lyc_zero_dot(&self) -> u16 {
-        const LINE_153_LYC_RESET_DOT: u16 = 8;
         LINE_153_LYC_RESET_DOT - self.irq_lead
     }
 
@@ -393,8 +395,12 @@ impl Ppu {
         match address {
             0xFF40 => self.lcdc,
             0xFF41 => {
-                let mode = if self.enabled() { self.mode.bits() } else { 0 };
-                (self.stat & 0x78) | 0x80 | if self.lyc_match { 4 } else { 0 } | mode
+                let mode = if self.enabled() {
+                    self.bus_mode().bits()
+                } else {
+                    0
+                };
+                (self.stat & 0x78) | 0x80 | if self.visible_coincidence() { 4 } else { 0 } | mode
             }
             0xFF42 => self.scy,
             0xFF43 => self.scx,
@@ -429,7 +435,7 @@ impl Ppu {
                 self.evaluate_stat(interrupts);
             }
             0xFF42 => self.scy = value,
-            0xFF43 => self.scx = value,
+            0xFF43 => self.write_scx(value),
             0xFF45 => {
                 self.lyc = value;
                 if self.enabled() {
@@ -457,18 +463,57 @@ impl Ppu {
         }
     }
 
-    /// True while the CPU cannot access video RAM (during drawing) or OAM
-    /// (during OAM scan and drawing).
+    /// The internal pipeline can still be draining when the CPU sees
+    /// mode 0. Don't end the renderer early to change a STAT read.
+    fn bus_mode(&self) -> Mode {
+        if self.model.is_cgb() {
+            return self.mode;
+        }
+        match self.mode {
+            Mode::OamScan if self.dot == OAM_SCAN_DOTS => Mode::Drawing,
+            // As on CGB, the mode follows the request by one dot.
+            // SCX 0..=3 all reach mode 0 by the CPU read at dot 252.
+            Mode::Drawing if self.dot > self.hblank_irq_dot() && !self.window_pending() => {
+                Mode::Hblank
+            }
+            Mode::Vblank if self.line == LINE_COUNT - 1 && self.in_line_lead() => Mode::Hblank,
+            _ => self.mode,
+        }
+    }
+
+    fn in_line_lead(&self) -> bool {
+        self.dot >= DOTS_PER_LINE - self.irq_lead
+    }
+
+    // The coincidence source can already have raised STAT during the
+    // one-cycle gap in bit 2. Line 153 compares as zero through the wrap.
+    fn visible_coincidence(&self) -> bool {
+        let gap = if self.line == LINE_COUNT - 1 {
+            (self.lyc_zero_dot()..LINE_153_LYC_RESET_DOT).contains(&self.dot)
+        } else {
+            self.in_line_lead()
+        };
+        self.lyc_match && (self.model.is_cgb() || !gap)
+    }
+
+    // Mooneye lcdon_timing-GS and lcdon_write_timing-GS distinguish
+    // reads from writes during the last DMG cycle of the OAM scan.
+    fn last_scan_cycle(&self) -> bool {
+        !self.model.is_cgb()
+            && self.mode == Mode::OamScan
+            && (OAM_SCAN_DOTS - NORMAL_IRQ_LEAD_DOTS..OAM_SCAN_DOTS).contains(&self.dot)
+    }
+
     pub fn vram_blocked(&self) -> bool {
-        self.enabled() && self.mode == Mode::Drawing
+        self.enabled() && self.bus_mode() == Mode::Drawing
     }
 
     pub fn oam_blocked(&self) -> bool {
-        self.enabled() && matches!(self.mode, Mode::OamScan | Mode::Drawing)
+        self.enabled() && matches!(self.bus_mode(), Mode::OamScan | Mode::Drawing)
     }
 
     pub fn read_vram(&self, address: u16) -> u8 {
-        if self.vram_blocked() {
+        if self.vram_blocked() || self.last_scan_cycle() {
             return 0xFF;
         }
         self.vram[((self.vram_bank as usize) * 0x2000) | (address as usize & 0x1FFF)]
@@ -482,7 +527,9 @@ impl Ppu {
     }
 
     pub fn read_oam(&self, address: u16) -> u8 {
-        if self.oam_blocked() {
+        let scan_pending =
+            !self.model.is_cgb() && self.line < VISIBLE_LINES - 1 && self.in_line_lead();
+        if self.oam_blocked() || scan_pending {
             0xFF
         } else {
             self.oam[(address & 0xFF) as usize]
@@ -490,9 +537,28 @@ impl Ppu {
     }
 
     pub fn write_oam(&mut self, address: u16, value: u8) {
-        if !self.oam_blocked() {
+        if !self.oam_blocked() || self.last_scan_cycle() {
             self.oam[(address & 0xFF) as usize] = value;
         }
+    }
+
+    fn write_scx(&mut self, value: u8) {
+        self.scx = value;
+        if self.mode != Mode::Drawing || self.window_active {
+            return;
+        }
+        // A tile push already put the next map address in the fetcher.
+        // Rebase the column counter, not that address or the queued pixels.
+        // At a tile boundary the map lookup includes the left-edge discard;
+        // DMG samples one pixel ahead of CGB (Gambatte Tile::f0).
+        let tile_x = self.tiles_pushed * TILE_PIXELS as u8;
+        let mut map_x = tile_x.wrapping_add(self.scx);
+        if self.pixel_x != 0 {
+            map_x = map_x
+                .wrapping_sub(self.discarded)
+                .wrapping_add(u8::from(!self.model.is_cgb()));
+        }
+        self.fetch_column = map_x / TILE_PIXELS as u8;
     }
 
     pub(crate) fn write_lcdc(&mut self, value: u8, interrupts: &mut Interrupts, cycle_dots: u16) {
@@ -556,7 +622,7 @@ impl Ppu {
         // renderer's delayed LY latch. Line 153 compares as zero after
         // eight dots. Adapted from Gambatte video/lyc_irq.cpp,
         // Copyright (C) 2007 by sinamas, GPL-2.0-only.
-        let next_line = self.dot >= DOTS_PER_LINE - self.irq_lead;
+        let next_line = self.in_line_lead();
         let line = if self.line == LINE_COUNT - 1 && self.dot >= self.lyc_zero_dot() {
             0
         } else {
@@ -579,8 +645,23 @@ impl Ppu {
 
     /// Track the STAT interrupt line, requesting the interrupt on a rising edge.
     fn evaluate_stat(&mut self, interrupts: &mut Interrupts) {
-        let mode = self.mode;
-        self.evaluate_line_as(mode, interrupts);
+        // A register write in the lead interval must not drop an
+        // already-high source and synthesize another rising edge.
+        let source = if self.in_line_lead() {
+            if self.line < VISIBLE_LINES - 1 || self.line == LINE_COUNT - 1 {
+                Mode::OamScan
+            } else {
+                Mode::Vblank
+            }
+        } else if self.mode == Mode::Drawing
+            && self.dot >= self.hblank_irq_dot()
+            && !self.window_pending()
+        {
+            Mode::Hblank
+        } else {
+            self.mode
+        };
+        self.evaluate_line_as(source, interrupts);
     }
 
     fn evaluate_line_as(&mut self, mode: Mode, interrupts: &mut Interrupts) {
@@ -651,11 +732,9 @@ impl Ppu {
                 }
                 interrupts.request(VBLANK);
                 self.evaluate_line_as(Mode::Vblank, interrupts);
-            } else if self.line == LINE_COUNT - 1
-                || (self.model.is_cgb() && self.line < VISIBLE_LINES)
-            {
-                // CGB also leads on regular OAM scans and spends one
-                // more M-cycle waking the CPU from HALT.
+            } else if self.line == LINE_COUNT - 1 || self.line < VISIBLE_LINES {
+                // The OAM source leads the readable mode on both models.
+                // Only CGB spends an extra M-cycle waking from HALT.
                 self.evaluate_line_as(Mode::OamScan, interrupts);
             }
         }
@@ -673,6 +752,22 @@ impl Ppu {
         }
     }
 
+    fn hblank_irq_dot(&self) -> u16 {
+        if self.model.is_cgb() {
+            self.hblank_dot
+        } else {
+            self.hblank_dot.saturating_sub(self.irq_lead)
+        }
+    }
+
+    fn draw_start_delay(&self) -> u16 {
+        if self.model.is_cgb() {
+            CGB_DRAW_START_DELAY
+        } else {
+            DMG_DRAW_START_DELAY
+        }
+    }
+
     fn tick_visible(&mut self, interrupts: &mut Interrupts) {
         if self.brief_hblank {
             if self.dot < OAM_SCAN_DOTS {
@@ -685,22 +780,25 @@ impl Ppu {
         if self.mode == Mode::OamScan || self.brief_hblank {
             let first_line = self.brief_hblank;
             self.brief_hblank = false;
-            // Round the fine-scroll penalty up, independently of sprite waits.
             self.mode = Mode::Drawing;
             self.evaluate_stat(interrupts);
-            self.fetch_column = self.scx >> 3;
+            self.fetch_column = self.scx / TILE_PIXELS as u8;
             self.fetcher.restart(self.fetch_column);
-            self.fetch_delay = DRAW_START_DELAY;
+            self.fetch_delay = self.draw_start_delay();
             // Selection is in OAM order; fetches are in screen order.
             self.sprites[..self.sprite_count].sort_unstable_by_key(|s| (s.x, s.index));
-            self.hblank_dot = OAM_SCAN_DOTS
-                + DRAW_DOTS
-                + u16::from(self.scx % TILE_PIXELS as u8).next_multiple_of(HBLANK_DELAY_QUANTUM)
-                + self.sprite_delay()
-                - u16::from(first_line);
+            // Keep DMG fine scroll in dots: quantizing before applying
+            // the STAT lead moves polling loops by an entire M-cycle.
+            let fine_scroll = u16::from(self.scx % TILE_PIXELS as u8);
+            let scroll_delay = if self.model.is_cgb() {
+                fine_scroll.next_multiple_of(HBLANK_DELAY_QUANTUM)
+            } else {
+                fine_scroll
+            };
+            self.hblank_dot = OAM_SCAN_DOTS + DRAW_DOTS + scroll_delay + self.sprite_delay()
+                - u16::from(self.model.is_cgb() && first_line);
         }
-        if self.dot == self.hblank_dot {
-            // STAT leads the readable mode and HDMA request by one dot.
+        if self.dot == self.hblank_irq_dot() && !self.window_pending() {
             self.evaluate_line_as(Mode::Hblank, interrupts);
         }
         if self.dot == self.hblank_dot + 1 {
@@ -829,7 +927,7 @@ impl Ppu {
                 self.bg_fifo.push(pixel);
             }
             self.tiles_pushed += 1;
-            self.fetch_column = (self.fetch_column.wrapping_add(1)) & 31;
+            self.fetch_column = (self.fetch_column + 1) % MAP_COLUMNS;
             if self.tiles_pushed < LINE_TILES {
                 self.fetcher.restart(self.fetch_column);
             }
@@ -889,6 +987,25 @@ impl Ppu {
         winner.map(|(_, pixel)| pixel)
     }
 
+    fn discarding_fine_scroll(&self) -> bool {
+        // Changing SCX after the left edge cannot discard pixels again.
+        self.pixel_x == 0 && self.discarded < self.scx % TILE_PIXELS as u8
+    }
+
+    // The DMG HBlank edges can precede the last pixel. A window still
+    // ahead of the beam will move both edges when the fetcher restarts.
+    fn window_pending(&self) -> bool {
+        !self.window_active && self.window_starts_in(self.pixel_x..=WIDTH as u8 - 1)
+    }
+
+    fn window_starts_in(&self, columns: std::ops::RangeInclusive<u8>) -> bool {
+        // Moving WX behind the beam misses this line and does not advance
+        // the window's row. A clipped window still starts at column zero.
+        self.window_triggered
+            && self.lcdc & LCDC_WIN_ENABLE != 0
+            && columns.contains(&self.wx.saturating_sub(WX_OFFSET))
+    }
+
     fn tick_pixel_output(&mut self) {
         // Don't emit a column until all objects covering it have arrived.
         let fetched = self.obj_fifo.len() / TILE_PIXELS;
@@ -906,15 +1023,10 @@ impl Ppu {
                 self.discarded -= 1;
                 return;
             }
-        } else if self.discarded < self.scx % TILE_PIXELS as u8 {
+        } else if self.discarding_fine_scroll() {
             self.discarded += 1;
             return;
-        } else if self.window_triggered
-            && self.lcdc & LCDC_WIN_ENABLE != 0
-            && self.pixel_x + WX_OFFSET >= self.wx
-        {
-            // Compare WX at output, not at the next tile boundary. Discard
-            // background pixels prefetched past the left edge of the window.
+        } else if self.window_starts_in(self.pixel_x..=self.pixel_x) {
             self.window_active = true;
             self.discarded = WX_OFFSET.saturating_sub(self.wx);
             self.hblank_dot += WINDOW_FETCH_DOTS + u16::from(self.discarded);
@@ -1168,12 +1280,12 @@ impl Ppu {
             || self.window_line > VISIBLE_LINES
             || sprite_count > MAX_SPRITES
             || next_sprite > sprite_count
-            || self.fetch_column >= 32
+            || self.fetch_column >= MAP_COLUMNS
             || self.tiles_pushed > LINE_TILES
             || self.pixel_x as usize > WIDTH
             || (self.pixel_x as usize == WIDTH && !self.bg_fifo.is_empty())
             || self.discarded > 7
-            || self.fetch_delay > DRAW_START_DELAY
+            || self.fetch_delay > self.draw_start_delay()
             || (!self.model.is_cgb() && !self.sprite_fetcher.valid_for_dmg(&self.obj_fifo))
         {
             return Err(StateError::Corrupt);
@@ -1212,6 +1324,7 @@ mod tests {
         bytes
     }
 
+    mod raster;
     mod timing;
 
     #[test]
@@ -1284,7 +1397,7 @@ mod tests {
                 p.bg_fifo.push(render::BgPixel::default());
             },
             |p| p.discarded = 8,
-            |p| p.fetch_delay = DRAW_START_DELAY + 1,
+            |p| p.fetch_delay = p.draw_start_delay() + 1,
             |p| {
                 p.bg_fifo.push(render::BgPixel {
                     shade: 4,
@@ -1475,8 +1588,8 @@ mod tests {
     }
 
     #[test]
-    fn mode_interrupts_are_requested_at_their_transitions() {
-        let mut ppu = Ppu::new(Model::Dmg);
+    fn cgb_mode_interrupts_are_requested_at_their_transitions() {
+        let mut ppu = Ppu::new(Model::Cgb);
         ppu.stat = 0x28; // HBlank and OAM interrupts
         let mut interrupts = Interrupts::default();
         for _ in 0..DOTS_PER_LINE {
@@ -1523,8 +1636,8 @@ mod tests {
     }
 
     #[test]
-    fn a_scrolled_tile_boundary_lengthens_mode_3() {
-        let mut ppu = Ppu::new(Model::Dmg);
+    fn cgb_fine_scroll_rounds_the_hblank_delay_up_to_four_dots() {
+        let mut ppu = Ppu::new(Model::Cgb);
         ppu.scx = 5;
         ppu.stat = STAT_HBLANK_INT;
         let mut interrupts = Interrupts::default();
@@ -1570,7 +1683,8 @@ mod tests {
                     entry[1] = x;
                 }
                 let mut interrupts = Interrupts::default();
-                for _ in 0..OAM_SCAN_DOTS + DRAW_DOTS + delay - 1 {
+                let irq_dot = if model.is_cgb() { 252 } else { 248 };
+                for _ in 0..irq_dot + delay - 1 {
                     ppu.tick(&mut interrupts);
                 }
                 assert_eq!(interrupts.flagged & STAT, 0, "{model:?} {xs:?}");
@@ -1604,9 +1718,7 @@ mod tests {
                 452 => assert_eq!(ppu.read(0xFF44), 1),
                 _ => {}
             }
-            if dot < DOTS_PER_LINE {
-                assert_eq!(interrupts.flagged & STAT, 0);
-            }
+            assert_eq!(interrupts.flagged & STAT != 0, dot >= 452, "dot {dot}");
         }
         assert_eq!(interrupts.flagged & STAT, STAT);
         assert_eq!(ppu.line, 1);

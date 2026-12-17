@@ -151,13 +151,7 @@ fn open_failure(name: &str) -> bool {
         name,
         "interrupts/ie_push"
             | "oam_dma/sources-GS"
-            | "ppu/hblank_ly_scx_timing-GS"
-            | "ppu/lcdon_timing-GS"
-            | "ppu/lcdon_write_timing-GS"
             | "ppu/stat_lyc_onoff"
-            | "timer/rapid_toggle"
-            | "timer/tima_write_reloading"
-            | "timer/tma_write_reloading"
             | "mbc1/multicart_rom_8Mb"
             | "mbc2/ram"
     )

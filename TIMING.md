@@ -25,12 +25,33 @@ first CPU observation, not to update the timer itself.
   to the pixel pipeline, not the timer. Each device advances through those
   transitions locally when given a span of unobserved time.
 
-For example, after a TIMA write the bus discards its old prediction. On the
-next cycle the timer computes the distance to overflow from the divider phase,
-selected bit and current count, then adds the four-cycle reload delay. ROM
-fetches can proceed without ticking TIMA. A read of TIMA before that deadline
-forces catch-up first, so software can still observe zero during the reload
-window. A DIV or TAC write can itself cause a falling edge and move the deadline.
+The timer predicts overflow from the divider phase, selected bit and current
+count, then adds four CPU ticks for reload. ROM fetches can proceed without
+ticking TIMA. For DIV through TAC the bus settles **before** the access, then
+charges its M-cycle. A read can sample zero and end with IF set. A DIV or TAC
+write can cause a falling edge and finish reloading before the next fetch.
+
+A TIMA write during the zero interval cancels the reload. At the reload
+boundary the write is lost; a TMA write there updates both registers. The
+v8 timer word still encodes idle as 0 and a pending reload as 1–4 ticks.
+Code 5 records that collision boundary; older builds reject this new value.
+
+### LCD edges on DMG
+
+Keep the renderer, the interrupt source and CPU readback separate. On a
+regular unscrolled line without sprites or a window, the last OAM entry is
+scanned at dot 80 and pixel zero reaches the mixer at dot 92. The HBlank
+request is at dot 248. Mode 0 follows one dot later, so a CPU sampling every
+four dots first sees it at 252. Fine scroll delays both edges in **dots**:
+at dot 252 a STAT poll sees mode 0 for SCX 0–3 and mode 3 for 4–7.
+The next OAM request is at dot 452, before mode 2 at the line boundary.
+Moving just the mode read breaks the relative timing measured by Mooneye.
+
+[Bus-edge tests](src/ppu/tests/timing.rs) also pin the distinct VRAM and OAM
+read/write permissions around LCD enable. [Raster tests](src/ppu/tests/raster.rs)
+exercise writes between tile fetches: a change to SCX cannot retroactively
+replace a latched map address or restart the left-edge discard, and a window
+moved behind the output column misses the line.
 
 ## Names, units and ownership
 
@@ -74,7 +95,7 @@ timing question. It doesn't grant access to locked memory.
    a byte and HBlank DMA consumes the LCD request. Pending OAM DMA and active
    HBlank DMA restrict the window to one M-cycle to preserve contention and
    stalls. I/O writes invalidate predictions before the next cycle.
-3. Audio registers are special: the [APU](src/apu.rs) applies the access
+3. The [APU](src/apu.rs) also applies a register access
    **before** charging that M-cycle to audio. It catches up on register access
    and sample drain. Between channel, sequencer, sweep and output edges it
    skips repeated equal inputs to the sinc filter, not output samples.

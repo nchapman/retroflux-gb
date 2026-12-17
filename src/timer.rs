@@ -14,11 +14,20 @@ use crate::state::{Reader, StateError, StateValue, Writer};
 /// 4096 Hz, 262144 Hz, 65536 Hz and 16384 Hz respectively.
 const COUNTER_BITS: [u16; 4] = [9, 3, 5, 7];
 /// TIMA stays at zero this many T-cycles before reloading from TMA.
-const RELOAD_DELAY_TICKS: u32 = 4;
+const RELOAD_DELAY_TICKS: u32 = CpuTicks::M_CYCLE.0;
 const TIMA_MODULUS: u32 = 1 << u8::BITS;
 const TAC_ENABLE: u8 = 1 << 2;
 const TAC_CLOCK_SELECT: u8 = 0b11;
 const TAC_MASK: u8 = TAC_ENABLE | TAC_CLOCK_SELECT;
+
+/// CPU writes distinguish the overflow cycle from the following reload.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Reload {
+    #[default]
+    Idle,
+    Pending(u32),
+    Reloading,
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Timer {
@@ -28,15 +37,14 @@ pub struct Timer {
     pub tac: u8,
     /// Falling-edge detector state: was the selected, enabled bit high?
     edge_was_high: bool,
-    /// T-cycles left before an overflowed TIMA reloads; zero when not reloading.
-    reload_ticks_left: u32,
+    reload: Reload,
 }
 
 /// Value of the free-running counter when the DMG boot ROM hands over to
-/// the cartridge. Mooneye's `boot_div` pins DIV to $AB with its next
-/// increment 53 to 56 dots after the handoff; the bits above DIV are
-/// arbitrary.
-pub const DMG_BOOT_COUNTER: u16 = 0xABC9;
+/// the cartridge. With register accesses at M-cycle start, Mooneye's
+/// boot_div-dmgABCmgb sees the old DIV at T=48 and the new one at T=52
+/// (modulo 256). Use the M-cycle-aligned edge, as in Gambatte.
+const DMG_BOOT_COUNTER: u16 = 0xabcc;
 
 impl Timer {
     /// The counter as the boot ROM leaves it, so DIV and its phase match a
@@ -63,8 +71,8 @@ impl Timer {
     /// Distance in CPU T-cycles, not LCD dots. A write can move the
     /// deadline, including starting a reload while disabling the clock.
     pub fn ticks_to_interrupt(&self) -> CpuTicks {
-        CpuTicks(if self.reload_ticks_left != 0 {
-            self.reload_ticks_left
+        CpuTicks(if let Reload::Pending(ticks) = self.reload {
+            ticks
         } else if self.tac & TAC_ENABLE != 0 {
             self.ticks_to_overflow() + RELOAD_DELAY_TICKS
         } else {
@@ -88,13 +96,17 @@ impl Timer {
     /// falling edge inside it, even on the reload cycle itself.
     pub fn advance(&mut self, CpuTicks(mut ticks): CpuTicks, interrupts: &mut Interrupts) {
         while ticks != 0 {
-            if self.reload_ticks_left != 0 {
+            if self.reload != Reload::Idle {
                 self.counter = self.counter.wrapping_add(1);
-                self.reload_ticks_left -= 1;
-                if self.reload_ticks_left == 0 {
-                    self.tima = self.tma;
-                    interrupts.request(TIMER);
-                }
+                self.reload = match self.reload {
+                    Reload::Pending(1) => {
+                        self.tima = self.tma;
+                        interrupts.request(TIMER);
+                        Reload::Reloading
+                    }
+                    Reload::Pending(remaining) => Reload::Pending(remaining - 1),
+                    Reload::Reloading | Reload::Idle => Reload::Idle,
+                };
                 self.detect_edge(interrupts);
                 ticks -= 1;
             } else if self.tac & TAC_ENABLE == 0 {
@@ -110,7 +122,7 @@ impl Timer {
                 let tima = u32::from(self.tima) + edges;
                 self.tima = tima as u8;
                 if tima == TIMA_MODULUS {
-                    self.reload_ticks_left = RELOAD_DELAY_TICKS;
+                    self.reload = Reload::Pending(RELOAD_DELAY_TICKS);
                 }
                 ticks -= span;
             }
@@ -123,15 +135,17 @@ impl Timer {
     }
 
     pub fn write_tima(&mut self, value: u8) {
-        // A write during the reload window is lost; the reload wins.
-        if self.reload_ticks_left == 0 {
+        if self.reload != Reload::Reloading {
+            self.reload = Reload::Idle;
             self.tima = value;
         }
     }
 
     pub fn write_tma(&mut self, value: u8) {
-        // A pending reload reads TMA when it fires, so it picks up this value.
         self.tma = value;
+        if self.reload == Reload::Reloading {
+            self.tima = value;
+        }
     }
 
     pub fn write_tac(&mut self, value: u8, interrupts: &mut Interrupts) {
@@ -157,7 +171,7 @@ impl Timer {
         match self.tima {
             0xFF => {
                 self.tima = 0;
-                self.reload_ticks_left = RELOAD_DELAY_TICKS;
+                self.reload = Reload::Pending(RELOAD_DELAY_TICKS);
             }
             value => self.tima = value + 1,
         }
@@ -165,6 +179,9 @@ impl Timer {
 }
 
 impl Timer {
+    // Keep the v8 countdown word: 0 is idle, 1..=4 are pending. The
+    // next unused code marks the boundary where writes still collide.
+    const RELOADING: u32 = RELOAD_DELAY_TICKS + 1;
     pub const STATE_BYTES: usize = u16::SIZE + 3 * u8::SIZE + bool::SIZE + u32::SIZE;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
@@ -173,7 +190,11 @@ impl Timer {
         writer.put(self.tma);
         writer.put(self.tac);
         writer.put(self.edge_was_high);
-        writer.put(self.reload_ticks_left);
+        writer.put(match self.reload {
+            Reload::Idle => 0,
+            Reload::Pending(ticks) => ticks,
+            Reload::Reloading => Self::RELOADING,
+        });
     }
 
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
@@ -182,11 +203,13 @@ impl Timer {
         self.tma = reader.get()?;
         self.tac = reader.get()?;
         self.edge_was_high = reader.get()?;
-        self.reload_ticks_left = reader.get()?;
-        if self.tac > TAC_MASK
-            || self.reload_ticks_left > RELOAD_DELAY_TICKS
-            || self.edge_was_high != self.input_high()
-        {
+        self.reload = match reader.get::<u32>()? {
+            0 => Reload::Idle,
+            ticks @ 1..=RELOAD_DELAY_TICKS => Reload::Pending(ticks),
+            Self::RELOADING => Reload::Reloading,
+            _ => return Err(StateError::Corrupt),
+        };
+        if self.tac > TAC_MASK || self.edge_was_high != self.input_high() {
             return Err(StateError::Corrupt);
         }
         Ok(())
@@ -237,12 +260,16 @@ mod tests {
             timer.advance(CpuTicks(span), &mut irq);
             for _ in 0..span {
                 reference.counter = reference.counter.wrapping_add(1);
-                if reference.reload_ticks_left != 0 {
-                    reference.reload_ticks_left -= 1;
-                    if reference.reload_ticks_left == 0 {
+                if let Reload::Pending(ticks) = reference.reload {
+                    if ticks == 1 {
                         reference.tima = reference.tma;
                         expected_irq.request(TIMER);
+                        reference.reload = Reload::Reloading;
+                    } else {
+                        reference.reload = Reload::Pending(ticks - 1);
                     }
+                } else {
+                    reference.reload = Reload::Idle;
                 }
                 reference.detect_edge(&mut expected_irq);
             }
@@ -341,17 +368,52 @@ mod tests {
     }
 
     #[test]
-    fn tima_write_during_reload_is_lost() {
+    fn tima_write_on_overflow_cancels_the_reload_and_interrupt() {
+        let mut timer = overflowing_timer();
+        let mut irq = Interrupts::default();
+        timer.write_tima(0x99);
+        timer.advance(CpuTicks::M_CYCLE, &mut irq);
+        assert_eq!(timer.read_tima(), 0x99);
+        assert_eq!(irq.flagged, 0);
+    }
+
+    fn overflowing_timer() -> Timer {
         let mut timer = Timer {
             tac: 0x05,
-            tima: 0xFF,
+            tima: 0xff,
             tma: 0x10,
             ..Timer::default()
         };
-        let mut interrupts = Interrupts::default();
-        timer.advance(CpuTicks(16), &mut interrupts);
+        timer.advance(CpuTicks(16), &mut Interrupts::default());
+        timer
+    }
+
+    #[test]
+    fn restoring_the_reload_boundary_preserves_write_collisions() {
+        let mut timer = overflowing_timer();
+        timer.advance(CpuTicks::M_CYCLE, &mut Interrupts::default());
+        let mut bytes = [0; Timer::STATE_BYTES];
+        timer.save(&mut Writer::new(&mut bytes));
+        let mut restored = Timer::default();
+        restored.load(&mut Reader::new(&bytes)).unwrap();
+        restored.write_tima(0x99);
+        assert_eq!(restored.read_tima(), 0x10);
+    }
+
+    #[test]
+    fn on_reload_tima_writes_are_lost_and_tma_writes_reach_both_registers() {
+        let mut timer = overflowing_timer();
+        let mut irq = Interrupts::default();
+        timer.advance(CpuTicks::M_CYCLE, &mut irq);
+        assert_eq!(irq.flagged, TIMER);
         timer.write_tima(0x99);
-        timer.advance(CpuTicks(4), &mut interrupts);
-        assert_eq!(timer.tima, 0x10);
+        assert_eq!(timer.read_tima(), 0x10);
+        timer.write_tma(0x42);
+        assert_eq!(timer.read_tima(), 0x42);
+        timer.advance(CpuTicks::M_CYCLE, &mut irq);
+        timer.write_tma(0x11);
+        assert_eq!(timer.read_tima(), 0x42);
+        timer.write_tima(0x99);
+        assert_eq!(timer.read_tima(), 0x99);
     }
 }

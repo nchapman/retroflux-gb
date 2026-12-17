@@ -34,11 +34,36 @@ channel's failure.
 | `pokemon-red` | 7,680 | 2,534 | match | match | SNES dialogue, downstairs room |
 | `catrap` | 2,080 | 570 | match | match | Round 2 clear, PLAY 3 menu |
 
-Start with `suite:case -- super-mario-land`: sample 464 left at frame 87
-was −12 on Gambatte vs −11 on the port. For a video-only discrepancy try
-`catrap`, pixel (24, 5) at frame 570. See the [trace workflow](../../PLAN.md#comparing-with-gambatte).
-The observations identify differences, not their causes or which emulator is
-more accurate. Don't change the lock or relax channels to accommodate the port.
+The first audio difference was Super Mario Land sample 464 left at frame 87
+(−12 on Gambatte vs −11 on the port). Catrap first differed at pixel (24, 5)
+at frame 570. See the [trace workflow](../../PLAN.md#comparing-with-gambatte).
+
+## Matching baseline
+
+With Retroflux `65629f9` and the same v1 lock, **6 matched, 0 differed,
+0 blocked**. Both the combined comparison and 24 separate channel replays
+matched through every frame count above: 18,848 frames each for video,
+stereo audio, physical WRAM and AV metadata. The tested macOS ARM64 export's
+BLAKE3 was `6be9105d57eab6cc809451ed943742bd7f88590a7241ae88450b3d9fcb73da43`.
+
+The first differing output wasn't always the first timing error:
+
+- **Super Mario Land and Kirby's Dream Land:** timer interrupt entry was
+  four CPU ticks late at frames 83 and 533 respectively, shifting sound
+  register writes. Correcting timer access and reload timing fixed the
+  audio without changing the mixer or resampler.
+- **Tetris:** a STAT poll changed the return address pushed to WRAM at
+  frame 1,045. A later difference at 2,044 exposed the line 153 wrap.
+  A separate STAT probe with all eight fine-scroll offsets also caught a
+  transient Super Mario Land trace difference at frame 129. After the fix,
+  the first 500,000 Super Mario Land instruction fetches matched.
+- **Catrap and Super Mario Land:** mid-line SCX writes change future tile
+  lookups, not pixels already queued. **Pokémon Red** exposed a window moved
+  behind the beam at frame 2,534 and a palette write at 6,541.
+
+These are [timing regressions](../../TIMING.md), not title-specific rules.
+The movies establish agreement on these DMG routes, not hardware accuracy
+or CGB gameplay parity. Keep the lock and all four comparisons intact.
 
 ## Install the private corpus
 

@@ -67,8 +67,9 @@ The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
 same Rust implementation. Neither depends on C++ or a frontend device.
 See [How the Game Boy advances time](TIMING.md) for the scheduler, clock
 domains, synchronization rules and differential tests.
-**We have no full upstream-equivalent revision for the workloads below.**
-A passing `verify` is not a passing `compare`.
+The six recorded DMG routes and the shorter neutral comparisons now match.
+That is not a claim of general upstream equivalence. Run `verify`, `compare`
+and `suite:full` separately; none implies that the others pass.
 
 ### Regression gates
 
@@ -94,8 +95,8 @@ A passing `verify` is not a passing `compare`.
 
 | Selection | Rust | Gambatte | What was compared |
 | --- | ---: | ---: | --- |
-| Mooneye DMG acceptance | 57/66 | 40/66 | Terminal serial verdict |
-| Mooneye CGB acceptance | 48/53 | 36/53 | Separate model selection |
+| Mooneye DMG acceptance | 63/66 | 40/66 | Terminal serial verdict |
+| Mooneye CGB acceptance | 51/53 | 36/53 | Separate model selection |
 | Mooneye emulator-only mappers (DMG) | 26/28 | 18/28 | MBC1, MBC2, MBC5 |
 | Blargg | 47/52 | 47/52 | RAM, serial or screen verdict; includes both sound suites at 12/12 each |
 | Matt Currie acid2 | 2/2 | 2/2 | Exact settled image vs recorded reference, **not** a hardware verdict |
@@ -142,9 +143,9 @@ No ROMs, firmware, saves, movies, traces, frame dumps or binaries in Git.
 - **Interrupt entry at presentation.** The LCDC write cycle separates
   VBlank entry and exit interrupts from the readable mode changes. Keep
   the line-144 OAM pulse with the VBlank and mode-1 STAT requests (Mooneye
-  `vblank_stat_intr-GS` and `intr_1_2_timing-GS`). On CGB, account for
-  the OAM interrupt lead and one M-cycle
-  of HALT wake time together. A VBlank dispatch due at presentation must
+  `vblank_stat_intr-GS` and `intr_1_2_timing-GS`). Regular OAM requests also
+  lead the readable mode on both models, but only CGB adds an M-cycle
+  of HALT wake time. A VBlank dispatch due at presentation must
   push the return address in this step, before the next handler fetch.
 - **Double speed.** The PPU and HDMA stay on the base clock (the bus steps in
   4-dot units normally, 2 at double speed) while the CPU, timer, serial and
@@ -226,10 +227,11 @@ checked at load (frame 0) and after each step.
 
 For the [reviewed gameplay suite](suites/gameplay/README.md), use
 `mise run suite:fast` during development, `mise run suite:full` for the
-whole lock or `mise run suite:case -- super-mario-land` to reproduce one
-difference. The first six-game comparison found five mismatches despite
-the shorter probes matching. These opt-in comparisons are not part of
-`check` or `verify`. Keep the strict checks even when a difference is known.
+whole lock or `mise run suite:case -- super-mario-land` for one route.
+The first run caught five mismatches despite the shorter probes matching.
+The [v1 results](suites/gameplay/README.md#matching-baseline) cover 18,848
+recorded frames with exact video, stereo audio, WRAM and AV metadata. These
+opt-in comparisons are not part of `check` or `verify`.
 
 For additional interactive coverage, record a [movie](../retroflux/docs/movies.md)
 without `--headless` on a game you can use. Replay the same file on both sides
@@ -371,10 +373,11 @@ oracle are patched. Its bounded `runFor` calls are not frontend steps.
 
 - [x] Pin the oracle and options, check self-replays and measure the neutral
   baseline independently by channel. Guard native/export RAM and input.
-- [ ] Record deterministic DMG and CGB gameplay, including a battery save
-  transition. Track hashes, inputs, reached checkpoints, and the first
-  difference or matching revision and duration **per channel**. The 15-game
-  smoke gate and three neutral movies do not establish gameplay parity.
+- [x] Replay the six frozen DMG movies and record matching durations for
+  every channel. Retain the original first differences for diagnosis.
+- [ ] Add CGB routes and a battery save transition in a separate suite.
+  Track hashes, inputs, reached checkpoints and agreement **per channel**.
+  The 15-game smoke gate and neutral movies do not establish gameplay parity.
 - [x] Match initial physical WRAM and localize its next differences to step boundaries.
 - [x] Match cartridge entry, step boundaries and input sampling on the
   measured probes. Preserve the two 50,000-instruction matches.
@@ -396,8 +399,8 @@ oracle are patched. Its bounded `runFor` calls are not frontend steps.
    RAM sizing, bank folding and reset. Probe HDMA when the LCD stops,
    serial shifting and interrupt entry. Keep SDK persistence independent.
 3. Track shared Mooneye failures by name in `tests/mooneye.rs::open_failure`:
-   IE push, OAM DMA sources, LCD enable/STAT/HBlank timing, timer reload
-   writes and rapid toggles, MBC1 multicart and MBC2 RAM. Also check palette
+   IE push, OAM DMA sources, STAT/LYC across LCD off/on, MBC1 multicart
+   and MBC2 RAM. Also check palette
    access blocking and OPRI. Replace each exception with a protected pass
    when independently justified. Link, printer, infrared and SGB are later.
 

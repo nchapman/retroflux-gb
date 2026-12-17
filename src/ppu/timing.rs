@@ -4,9 +4,8 @@
 
 use super::render::{OAM_X_OFFSET, TILE_FETCH_DOTS, TILE_PIXELS};
 use super::{
-    DOTS_PER_LINE, Dots, Interrupts, LCDC_OBJ_ENABLE, LCDC_WIN_ENABLE, LINE_COUNT, LINE_TILES,
-    LY_UPDATE_DOT, MAX_SPRITES, Mode, OAM_ENTRY_DOTS, OAM_SCAN_DOTS, Ppu, SPRITE_LOOKAHEAD,
-    VISIBLE_LINES, WIDTH, WX_OFFSET,
+    DOTS_PER_LINE, Dots, Interrupts, LCDC_OBJ_ENABLE, LINE_COUNT, LINE_TILES, LY_UPDATE_DOT,
+    MAX_SPRITES, Mode, OAM_ENTRY_DOTS, OAM_SCAN_DOTS, Ppu, SPRITE_LOOKAHEAD, VISIBLE_LINES, WIDTH,
 };
 
 impl Ppu {
@@ -32,10 +31,12 @@ impl Ppu {
         } else if self.mode == Mode::OamScan || self.brief_hblank {
             // HBlank timing isn't latched until drawing starts.
             self.last_pre_draw_dot() + 1
+        } else if self.dot < self.hblank_irq_dot() {
+            self.hblank_irq_dot().min(line_irq_dot)
         } else if self.dot < self.hblank_dot {
             self.hblank_dot.min(line_irq_dot)
         } else if self.dot == self.hblank_dot || self.pixel_x < WIDTH as u8 {
-            // Mode 0 and HDMA follow STAT by one dot. A late window
+            // On CGB, HDMA follows STAT by one dot. A late window
             // trigger can still change hblank_dot until output finishes.
             self.dot + 1
         } else {
@@ -127,7 +128,7 @@ impl Ppu {
         let tile_end_dot = self.dot + TILE_FETCH_DOTS;
         if self.bg_fifo.len() != TILE_PIXELS - 1
             || tile_end_dot > end
-            || tile_end_dot >= self.hblank_dot
+            || tile_end_dot >= self.hblank_irq_dot()
             || self.mode != Mode::Drawing
             || self.pixel_x > (WIDTH - TILE_PIXELS) as u8
             || self.fetch_delay != 0
@@ -148,10 +149,7 @@ impl Ppu {
         if self.window_active {
             self.discarded == 0 && self.fetch_column != 0
         } else {
-            self.discarded >= self.scx % TILE_PIXELS as u8
-                && !(self.window_triggered
-                    && self.lcdc & LCDC_WIN_ENABLE != 0
-                    && last_pixel_x + WX_OFFSET >= self.wx)
+            !self.discarding_fine_scroll() && !self.window_starts_in(self.pixel_x..=last_pixel_x)
         }
     }
 

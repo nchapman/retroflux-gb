@@ -23,6 +23,7 @@ use crate::timer::Timer;
 
 const LCD_STATUS: u16 = 0xff41;
 const LCD_LINE: u16 = 0xff44;
+const TIMER_REGISTERS: std::ops::RangeInclusive<u16> = 0xff04..=0xff07;
 const APU_START: u16 = 0xff10;
 const APU_END: u16 = 0xff3f;
 const CGB_UNUSED_BYTES: usize = 6;
@@ -201,11 +202,18 @@ impl Bus {
     pub fn read(&mut self, address: u16) -> u8 {
         #[cfg(feature = "trace")]
         let ticks = self.probe.as_ref().map(|probe| probe.ticks);
-        let elapsed = self.cpu_cycle(Access::Read(address));
-        if (APU_START..=APU_END).contains(&address) {
-            self.apu.flush();
-        }
-        let value = self.peek(address);
+        // DIV and TIMA are sampled before this M-cycle's ticks. In
+        // particular, reading zero on overflow can end with IF set.
+        let (value, elapsed) = if TIMER_REGISTERS.contains(&address) {
+            self.synchronize();
+            (self.peek(address), self.cpu_cycle(Access::Read(address)))
+        } else {
+            let elapsed = self.cpu_cycle(Access::Read(address));
+            if (APU_START..=APU_END).contains(&address) {
+                self.apu.flush();
+            }
+            (self.peek(address), elapsed)
+        };
         #[cfg(feature = "trace")]
         if let (Some(probe), Some(ticks)) = (&mut self.probe, ticks) {
             probe.read(ticks, address, value);
@@ -220,9 +228,17 @@ impl Bus {
             probe.write(address, value);
         }
         let write_dot = self.dots;
-        let elapsed = self.cpu_cycle(Access::Write(address));
-        self.poke_at(address, value, write_dot);
-        self.apu.defer(elapsed);
+        // A falling edge caused by this write can finish reloading
+        // before the CPU decides whether to fetch another opcode.
+        if TIMER_REGISTERS.contains(&address) {
+            self.synchronize();
+            self.poke_at(address, value, write_dot);
+            self.idle();
+        } else {
+            let elapsed = self.cpu_cycle(Access::Write(address));
+            self.poke_at(address, value, write_dot);
+            self.apu.defer(elapsed);
+        }
     }
 
     /// Read without advancing time, honouring an OAM DMA transfer in progress.

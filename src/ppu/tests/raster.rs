@@ -1,0 +1,123 @@
+//! Visible effects of register writes while a scanline is being drawn.
+
+use super::*;
+
+#[test]
+fn dmg_palette_write_follows_the_pixel_on_the_write_dot() {
+    for (window, last_old_pixel) in [(false, 24), (true, 18)] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        if window {
+            ppu.lcdc |= LCDC_WIN_ENABLE;
+            ppu.wx = 7;
+        }
+        ppu.bgp = 0;
+        ppu.advance(Dots(116), &mut irq);
+        ppu.write(0xff47, 0xff, &mut irq);
+        ppu.advance(Dots(200), &mut irq);
+        assert_eq!(ppu.frame[0][last_old_pixel], DMG_SHADES[0]);
+        assert_eq!(ppu.frame[0][last_old_pixel + 1], DMG_SHADES[3]);
+    }
+}
+
+#[test]
+fn moving_wx_behind_output_misses_the_window_for_this_line() {
+    for (wx, expected_start) in [(15, None), (39, Some(32))] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+        ppu.wx = 47;
+        ppu.bgp = 0xe4;
+        ppu.vram[0x1c00..0x1c20].fill(1);
+        ppu.vram[16] = 0xff;
+        ppu.advance(Dots(116), &mut irq);
+        ppu.write(0xff4b, wx, &mut irq);
+        ppu.advance(Dots(200), &mut irq);
+        assert_eq!(
+            ppu.frame[0].iter().position(|&p| p == DMG_SHADES[1]),
+            expected_start
+        );
+        assert_eq!(ppu.window_line, u8::from(expected_start.is_some()));
+        ppu.advance(Dots(456), &mut irq);
+        if expected_start.is_none() {
+            assert_eq!(ppu.frame[1][8], DMG_SHADES[1]);
+        }
+    }
+}
+
+#[test]
+fn mid_line_scx_does_not_discard_more_background_pixels() {
+    let mut ppu = Ppu::new(Model::Dmg);
+    let mut irq = Interrupts::default();
+    ppu.bgp = 0xe4;
+    ppu.vram[0] = 0xf0;
+    ppu.vram[2] = 0xf0;
+    ppu.advance(Dots(116), &mut irq);
+    ppu.write(0xff43, 4, &mut irq);
+    ppu.advance(Dots(200), &mut irq);
+    assert_eq!(ppu.frame[0][25], DMG_SHADES[1]);
+    assert_eq!(ppu.frame[0][28], DMG_SHADES[0]);
+    ppu.advance(Dots(456), &mut irq);
+    assert_eq!(ppu.frame[1][0], DMG_SHADES[0]);
+}
+
+#[test]
+fn mid_line_scx_map_reads_use_the_scrolled_position_of_the_next_tile() {
+    for (model, initial_scroll, next_column) in
+        [(Model::Dmg, 1, 4), (Model::Dmg, 2, 3), (Model::Cgb, 1, 3)]
+    {
+        let mut ppu = Ppu::new(model);
+        ppu.bg_palette.colors[2] = 0; // CGB palette zero, shade one
+        let mut irq = Interrupts::default();
+        ppu.bgp = 0xe4;
+        ppu.scx = initial_scroll;
+        ppu.vram[0x1800 + next_column] = 1;
+        ppu.vram[16] = 0xff;
+        ppu.advance(Dots(112), &mut irq);
+        ppu.write(0xff43, 0, &mut irq);
+        ppu.advance(Dots(200), &mut irq);
+        let start = 4 * TILE_PIXELS - usize::from(initial_scroll);
+        let expected = if model.is_cgb() {
+            cgb_to_rgb565(0)
+        } else {
+            DMG_SHADES[1]
+        };
+        assert_eq!(
+            ppu.frame[0][start..start + TILE_PIXELS],
+            [expected; TILE_PIXELS]
+        );
+    }
+}
+
+#[test]
+fn scx_write_on_a_tile_push_does_not_redirect_the_next_map_address() {
+    // Only column 3 is dark. A one-tile shift at dot 96
+    // reaches x=16, but at dot 100 the address is already on the bus.
+    for (write_dot, shade_at_16) in [(96, 1), (100, 0)] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.bgp = 0xe4;
+        ppu.vram[0x1803] = 1;
+        ppu.vram[16] = 0xff;
+        ppu.advance(Dots(write_dot), &mut irq);
+        ppu.write(0xff43, 8, &mut irq);
+        ppu.advance(Dots(200), &mut irq);
+        assert_eq!(ppu.frame[0][16], DMG_SHADES[shade_at_16]);
+        assert_eq!(ppu.frame[0][24], DMG_SHADES[0]);
+    }
+}
+
+#[test]
+fn mid_line_scx_changes_future_map_reads_not_the_latched_tile() {
+    let mut ppu = Ppu::new(Model::Dmg);
+    let mut irq = Interrupts::default();
+    ppu.bgp = 0xe4;
+    ppu.vram[0x1803] = 1;
+    ppu.vram[0x1805] = 1;
+    ppu.vram[16] = 0xff;
+    // Column 3 has been read, but its pixels aren't on screen yet.
+    ppu.advance(Dots(112), &mut irq);
+    ppu.write(0xff43, 8, &mut irq);
+    ppu.advance(Dots(200), &mut irq);
+    assert_eq!(ppu.frame[0][24..40], [DMG_SHADES[1]; 16]);
+}
