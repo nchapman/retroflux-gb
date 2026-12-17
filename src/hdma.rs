@@ -130,7 +130,9 @@ impl Hdma {
             }
             copied += 1;
         }
-        bus.pass_dots(BLOCK_DOTS * copied as u32);
+        // Gambatte charges one final CPU cycle per DMA request: once for
+        // a whole general transfer, or once per requested HBlank block.
+        bus.pass_dots(BLOCK_DOTS * copied as u32 + bus.m_cycle_dots().0);
     }
 }
 

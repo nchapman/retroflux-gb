@@ -175,3 +175,16 @@ Zelda DX also passes reset, state and battery probes. The other four routes
 retain their previous first strict results. In Mario Golf the first fetch
 difference on steps 5–6 is a timer vector at tick 745,336 vs 745,332,
 immediately after a 2,048-byte general VRAM DMA.
+
+## VRAM DMA completion
+
+Gambatte adds four CPU ticks after each VRAM DMA request, not after each
+block. A generated program writing 0, 1 and 127 to HDMA5 measured 40, 72
+and 4,104 CPU ticks from write to next fetch at normal speed; double speed
+gave 72, 136 and 8,200. The port was four ticks short in all six cases.
+
+With the completion cycle, Mario Golf matches all 4,096 steps. Mario Deluxe
+matches audio, AV and system RAM across 3,072 steps; video first differs at
+step 450, pixel (40, 113), #108a00 vs #de0000. Pokémon Pinball still differs
+first in system RAM at 194 (offset $1FEF), then audio at 404 and video at 416.
+Tetris DX and Zelda DX remain exact on full playback.

@@ -210,7 +210,7 @@ fn version_eight_restores_overlapping_dma_during_timer_reload() {
 
     // Reconstitute the old v8 image at 4532: interrupt not yet requested,
     // counter=16, TIMA=TMA=0, TAC=5, edge low, four ticks to reload.
-    // The historical digests from 840d258 guard both the fixture and replay.
+    // The historical digest from 840d258 guards the fixture.
     current.save_state(&mut bytes).unwrap();
     let timer = state::HEADER_BYTES + Cpu::STATE_BYTES + crate::interrupt::Interrupts::STATE_BYTES;
     bytes[timer - 1] &= !crate::interrupt::TIMER;
@@ -227,13 +227,14 @@ fn version_eight_restores_overlapping_dma_during_timer_reload() {
     assert_eq!(resumed.peek(0xff0f) & 4, 4);
     assert_eq!(resumed.peek(0xff55), 0);
     resumed.run_cycles(4);
-    assert_eq!(resumed.dots(), 4656 + 32);
+    assert_eq!(resumed.dots(), 4656 + 32 + 4);
     assert_eq!(resumed.peek(0xff55), 0xff);
     assert_eq!(resumed.peek_raw(0x8000), 0x5a);
+    // Replay now includes Gambatte’s final M-cycle after the HBlank block.
     resumed.save_state(&mut bytes).unwrap();
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
-        "9fcfc99b76641126929653fe2e09eb04f2dac2678c272eacd933af4519850796"
+        "57090ae8328ae62fe353c1790a8352913c5514e611a0a0acff16fe3df89181da"
     );
 }
 

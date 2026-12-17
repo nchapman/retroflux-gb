@@ -79,13 +79,13 @@ The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
 same Rust implementation. Neither depends on C++ or a frontend device.
 See [How the Game Boy advances time](TIMING.md) for the scheduler, clock
 domains, synchronization rules and differential tests.
-After the [pulse trigger fix](SPIKE.md#pulse-trigger-phase) on macOS ARM64:
+After the [VRAM DMA correction](SPIKE.md#vram-dma-completion) on macOS ARM64:
 
 | Diagnostic | Result | Scope |
 | --- | --- | --- |
 | `suite:full` (DMG) | 6/6 match | 18,848 steps, all four channels |
-| `suite:full` (CGB) | 2/5 match | Tetris DX and Zelda DX match; first differences at steps 6–194; none blocked |
-| `suite:transitions` (CGB) | 3/5 pass all probes | 5 cold transfers pass; Tetris DX diverges after restore; 1 reset prefix differs |
+| `suite:full` (CGB) | 3/5 match | Tetris DX, Zelda DX and Mario Golf match; first differences at steps 194 and 450; none blocked |
+| `suite:transitions` (CGB) | 4/5 pass all probes | All cold transfers and resets pass; Tetris DX diverges after state-only restore |
 
 The [integration gates](#regression-gates) include short oracle comparisons,
 not the private gameplay suites. Both full locks must match for acceptance.
@@ -162,7 +162,8 @@ binaries out of Git.
 - **Double speed.** The PPU and HDMA stay on the base clock (the bus steps in
   4-dot units normally, 2 at double speed) while the CPU, timer, serial and
   OAM DMA run at the CPU rate.
-- **HDMA.** 32 dots per block; HBlank DMA runs one block per visible line
+- **HDMA.** 32 dots per block plus one CPU M-cycle per request.
+  HBlank DMA runs one block per visible line
   through a PPU request flag. Audit the remainder on LCD-off and wrap.
 - **HuC3.** Modelled from MAME's mailbox protocol (also in Pandocs), including
   the handshake Robopon waits for at boot; Gambatte's HuC3 lacks it. This is a
@@ -330,7 +331,7 @@ own export, not as part of the upstream comparison.
   every channel. Retain the original first differences for diagnosis.
 - [x] Add [CGB routes and battery RAM transitions](suites/gameplay/README.md#cgb-baseline)
   in a separate suite. Track hashes, inputs, reached checkpoints and agreement **per channel**.
-- [ ] Resolve the three remaining CGB gameplay differences and Tetris DX state replay mismatch.
+- [ ] Resolve the two remaining CGB gameplay differences and Tetris DX state replay mismatch.
   The 15-game smoke gate and neutral movies do not establish gameplay parity.
 - [x] Match initial physical WRAM and localize its next differences to step boundaries.
 - [x] Match Gambatte's [CGB STOP wake and presentation](SPIKE.md#which-stop-behavior-should-we-trust)

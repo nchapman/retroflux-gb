@@ -197,7 +197,7 @@ impl Bus {
 
     /// Base-clock dots in one M-cycle right now: four at normal speed, two
     /// at double speed, where the CPU runs twice per dot.
-    fn m_cycle_dots(&self) -> Dots {
+    pub(crate) fn m_cycle_dots(&self) -> Dots {
         CpuTicks::M_CYCLE.dots_ceil(self.double_speed)
     }
 
@@ -972,7 +972,7 @@ mod tests {
     }
 
     #[test]
-    fn general_dma_targets_the_selected_vram_bank_and_costs_base_clock_dots() {
+    fn general_dma_targets_the_selected_vram_bank_and_finishes_at_cpu_speed() {
         for double_speed in [false, true] {
             let mut bus = bus(Model::Cgb);
             bus.double_speed = double_speed;
@@ -980,7 +980,7 @@ mod tests {
             setup_vram_copy(&mut bus);
             let start = bus.dots();
             bus.poke_raw(0xFF55, 1);
-            assert_eq!(bus.dots() - start, 64);
+            assert_eq!(bus.dots() - start, if double_speed { 66 } else { 68 });
             assert_eq!(bus.peek_raw(0xFF55), 0xFF);
             for n in 0..32 {
                 assert_eq!(bus.peek_raw(0x8340 + n), n as u8 + 1);
@@ -998,10 +998,10 @@ mod tests {
         bus.pass_dots(10 * 456 - 160 + 252);
         let write_start = bus.dots();
         bus.write(0xff40, 0);
-        assert_eq!(bus.dots() - write_start, 4 + 32);
+        assert_eq!(bus.dots() - write_start, 4 + 32 + 4);
         // Re-enable just past the four-line off event, not four lines
         // after the DMA finished. The next scan must be blank.
-        bus.pass_dots(4 * 456 - 36);
+        bus.pass_dots(4 * 456 - 40);
         assert!(!bus.take_blit());
         bus.write(0xff40, 0x91);
         bus.pass_dots(144 * 456 - 4);

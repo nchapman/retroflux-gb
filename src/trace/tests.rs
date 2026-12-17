@@ -197,6 +197,26 @@ fn timer_overflow_wakes_the_switch_on_the_oracle_tick() {
 }
 
 #[test]
+fn general_dma_charges_one_completion_cycle_per_request() {
+    // Write-to-fetch gaps from the pinned adapter for 1, 2 and 128 blocks.
+    let program = [
+        0xaf, 0xe0, 0x55, 0x3e, 1, 0xe0, 0x55, 0x3e, 127, 0xe0, 0x55, 0,
+    ];
+    for (prefix, expected) in [
+        (&[][..], [40, 72, 4104]),
+        (&[0x3e, 1, 0xe0, 0x4d, 0x10, 0][..], [72, 136, 8200]),
+    ] {
+        let events = accesses(&[prefix, &program].concat(), Model::Cgb, 24);
+        let gaps: Vec<_> = events
+            .windows(2)
+            .filter(|pair| pair[0].2 == 0xff55)
+            .map(|pair| pair[1].0 - pair[0].0)
+            .collect();
+        assert_eq!(gaps, expected);
+    }
+}
+
+#[test]
 fn double_speed_and_dma_wait_use_cpu_ticks_not_dots() {
     // Arm KEY1; STOP; XOR A; start a one-block GDMA; NOP.
     let program = [0xe0, 0x4d, 0x10, 0, 0xaf, 0xe0, 0x55, 0];
@@ -208,7 +228,7 @@ fn double_speed_and_dma_wait_use_cpu_ticks_not_dots() {
             (131096, Fetch, 0x105, 0xe0),
             (131100, Read, 0x106, 0x55),
             (131104, Write, 0xff55, 0),
-            (131172, Fetch, 0x107, 0),
+            (131176, Fetch, 0x107, 0),
         ]
     );
 }
