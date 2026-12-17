@@ -98,4 +98,43 @@ Convert these boundaries to dots with `128 + (ticks - 128) / 2`. Both first step
 
 **Causal check, not a proposed fix:** in a disposable `3105811` build change only the normal-to-double `Bus::speed_switch_requested` stall to 65,536 dots. All 25,000 instruction fetches then matched. Strict first differences moved from step 2 to 15 for Zelda DX (left sample 72, −2115 vs −2116) and 9 to 98 for Mario Deluxe. Mario Golf still failed at step 3, now with 769 vs 1,007 pairs. Tetris DX and Pokémon Pinball still failed at 899 and 194. Result: **0/5**, not a parity fix.
 
-Keep production timing for now. The fixed stall does not implement Gambatte's interruptible halt. [Pan Docs](https://gbdev.io/pandocs/CGB_Registers.html#ff4d--key1spd-cgb-mode-only-prepare-speed-switch) describes a 2,050 M-cycle pause and a stopped divider, not Gambatte's timeout. That alone doesn't validate the port's clock domains or divider behavior. Next: measure a minimal KEY1/STOP guest with interrupts masked and enabled, compare timer and LCD progression against independent hardware evidence, and trace Mario Golf's early wake before deciding whether to accept a documented upstream difference.
+## Which STOP behavior should we trust?
+
+**The evidence favors a long, interruptible wait, not our fixed 8,200 dots.** It does not establish an exact timeout, divider phase or behavior with a request already pending. Do not mark this difference as an intentional hardware improvement.
+
+- [Pan Docs, CGB registers](https://gbdev.io/pandocs/CGB_Registers.html) says 2,050 M-cycles and a stopped divider. Its [STOP diagram](https://raw.githubusercontent.com/gbdev/pandocs/master/src/imgs/stop_diagram.svg) instead says roughly `0x20000` T-cycles unless interrupted. These are different durations, not different units for the same duration.
+- AntonioND's [The Cycle-Accurate Game Boy Docs, §3.8](https://github.com/AntonioND/giibiiadvance/blob/master/docs/TCAGBD.pdf) reports a timer measurement of 131,072 − 76 clocks including STOP in both directions and cautions about clock behavior during the switch. This is independent support for the scale, not proof of Gambatte's exact values. We did not run a physical console.
+
+### Mario Golf crosses a presentation boundary
+
+Trace the first 150,000 bus events of `mario-golf`. LCDC is off; IE is cleared at tick 205,972. Gambatte fetches STOP at 205,996 on step 3 and the next opcode at 337,076 on **step 4**. That's the full timeout, not an early interrupt. The old fixed-delay experiment ran past presentation before returning to the host. That explains why matching the duration alone made step 3 worse.
+
+In a disposable build from `94e6375`, arm a deadline after STOP (65,536 dots into double speed; 131,084 into normal speed), refresh the bus event prediction at the new rate, and enter HALT. Cap each wait by the deadline, next device event and caller horizon. Preserve the wait across presentations. Wake on a pending enabled request or expiry; charge the extra CGB wake cycle only for a request. Leave DIV and timer behavior unchanged. **Not state-safe:** the experimental deadline was not serialized. No production change or save format change was retained.
+
+| First mismatch vs pinned Gambatte | Production | Frame-aware experiment |
+| --- | ---: | ---: |
+| Mario Golf audio / WRAM | 3 / 3 | 5 / 5 |
+| Mario Golf video | 40 | 3,916 |
+| Mario Deluxe audio | 9 | 98 |
+| Zelda DX audio | 2 | 15 |
+
+All other first channel outcomes stayed as in the [frozen baseline](suites/gameplay/README.md#cgb-baseline), including exact Zelda DX video and WRAM across 5,120 steps. Use **all four** `reference_options` from `cgb-v1.json` for `diff --first-per-channel`; default color correction changes the first pixel. Strict result still **0/5**. Native Mooneye counts stayed 63/66 DMG, 51/53 Color and 26/28 mappers. Three paired Color trials measured 52.48 vs 63.16 µs/frame (control rerun 61.68 vs 62.98). Different guest execution means this is not a speedup claim. Experimental BLAKE3: `46c3d44d4801810dfeb40d9cc2661e1a24ab398f7905c32911779cea177e7075`.
+
+### Reproduce without a game
+
+With the [trace writers](PLAN.md#narrow-a-mismatch) and release Lab built, run from the repository root:
+
+```sh
+cargo build --locked --release --features trace --example rft
+python3 tools/speed-switch.py
+```
+
+The synthetic guest keeps IME clear, resets DIV, starts TIMA at `$FE` with TAC=4, sets IE/IF, arms KEY1 and executes `STOP 00` twice. It samples KEY1, DIV, TIMA, LY, STAT and IF sequentially, not simultaneously. Times are CPU ticks from STOP fetch to next opcode fetch, **normal→double / double→normal**. The probe describes emulator behavior; it is not a bootable hardware test or an assertion that the reference is right.
+
+| Timer IE / IF at setup | Gambatte | Production | Frame-aware experiment |
+| --- | ---: | ---: | ---: |
+| 0 / 0 (masked) | 131080 / 131092 | 16408 / 8208 | 131080 / 131092 |
+| 4 / 0 (overflow during wait) | 1232 / 1844 | 16408 / 8208 | 1948 / 1948 |
+| 4 / 4 (already pending) | 12 / 16 | 16408 / 8208 | 16 / 16 |
+
+Even matching the masked duration doesn't settle timer phase: the second masked TIMA read was `$7F` upstream vs `$7E` experimentally. Reusing the old-speed event prediction also caused a spurious 3,884-tick first armed wait before the deadline refresh. Next, isolate timer progression from wake timing with a non-timer interrupt and a hardware-readable probe. Require deterministic mid-wait capture/restore and reset, plus the normal regression gates, before shipping a change.

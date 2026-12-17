@@ -16,6 +16,8 @@
 | L5 · Production-ready | Close lifecycle, compatibility, target-device and release review gates below. | v1.0 finish line |
 | L6 · Beyond upstream | Extend accuracy and capabilities with independent evidence. | Ongoing, not a release gate |
 
+**When to diverge:** prefer reproducible hardware behavior over upstream agreement. Require independent evidence for the specific behavior, a reduced regression test, a before/after check of affected games and lifecycle paths, and explicit review. Conflicting sources or a better benchmark alone do not justify an exception.
+
 A later-level improvement does not waive an earlier gate. Keep a strict mismatch visible even if a reviewer accepts an intentional departure. Missing evidence is **blocked**, not passed.
 
 ## What we've demonstrated
@@ -37,7 +39,8 @@ Baseline: core `780b833`, sibling checkout `171b8ff`, macOS ARM64. These are mea
 - [x] Isolate the first changed battery read (`$AC06`) and reproduce the frame 1,794 difference with only `$AF80` newer. Cover host-owned RAM and replay with a [synthetic guest](tests/headless.rs).
 - [ ] Review the state-only failure against the policy of preserving newer saves. Do not silently rewind battery data.
 - [x] [Trace Zelda DX's missing sample](SPIKE.md#zelda-dx-why-frame-2-has-one-fewer-sample) to STOP wake timing and the guest's LCD-off write. A longer fixed stall did not achieve parity.
-- [ ] Check speed-switch duration, divider behavior and interrupt wake against independent hardware evidence before changing the core or accepting an exception.
+- [x] [Compare STOP timing evidence and isolate Mario Golf's frame boundary](SPIKE.md#which-stop-behavior-should-we-trust). Published measurements favor a long wait. The short fixed stall is **not** an accepted hardware exception.
+- [ ] Verify interrupt wake and divider behavior independently. Make any new wait resumable across presentation, save/load and reset, and rerun all gates.
 - [ ] Resolve the Color first differences: Zelda DX (2, audio count), Mario Golf (3, audio and WRAM), Mario Deluxe (9, audio), Pokémon Pinball (194, WRAM), Tetris DX (899, audio). Reduce each cause to a failing test before fixing it; replay beyond the first failure.
 - [ ] From clean builds, rerun self-replays and both full locks from load through their endpoints. Require exact video, stereo samples and counts, AV metadata and physical WRAM. No tolerances, trimmed prefixes or dropped channels. Preserve all six DMG matches.
 - [ ] For each intentional difference, record the last match if known, independent evidence, affected observations, regression test and reviewer decision. Do not undo proven hardware improvements for a green report.
