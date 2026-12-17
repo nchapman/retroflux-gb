@@ -116,23 +116,22 @@ impl Hdma {
     /// Copy `blocks` blocks, spending the time the hardware takes. The
     /// transfer stops if the destination runs past the end of VRAM.
     fn copy(&mut self, bus: &mut Bus, blocks: usize) {
-        let mut copied = 0;
-        'blocks: for _ in 0..blocks {
-            for _ in 0..BLOCK {
+        for block in 1..=blocks {
+            for byte in 1..=BLOCK {
                 let data = bus.hdma_source(self.source);
-                bus.ppu.dma_write_vram(self.destination, data);
+                bus.ppu
+                    .dma_write_vram(self.destination, data, byte as u16 * 2);
                 self.source = self.source.wrapping_add(1);
                 self.destination = self.destination.wrapping_add(1);
-                if self.destination & 0x1FFF == 0 {
-                    copied += 1;
-                    break 'blocks;
-                }
             }
-            copied += 1;
+            // Re-evaluate LCD access each block. Gambatte charges one
+            // completion cycle per request, not per block.
+            if block == blocks || self.destination & 0x1FFF == 0 {
+                bus.pass_dots(BLOCK_DOTS + bus.m_cycle_dots().0);
+                break;
+            }
+            bus.pass_dots(BLOCK_DOTS);
         }
-        // Gambatte charges one final CPU cycle per DMA request: once for
-        // a whole general transfer, or once per requested HBlank block.
-        bus.pass_dots(BLOCK_DOTS * copied as u32 + bus.m_cycle_dots().0);
     }
 }
 

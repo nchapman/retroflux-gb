@@ -343,8 +343,37 @@ impl Ppu {
         core::mem::take(&mut self.hdma_request)
     }
 
-    /// Write VRAM for a DMA engine, which is not blocked by drawing.
-    pub fn dma_write_vram(&mut self, address: u16, value: u8) {
+    /// A 32-dot DMA block cannot reach drawing on the next line. By the
+    /// time it can reach HBlank, drawing timing is latched.
+    fn dma_write_blocked(&self, offset: u16) -> bool {
+        if !self.enabled() || self.line >= VISIBLE_LINES {
+            return false;
+        }
+        let dot = self.dot + offset;
+        if dot < OAM_SCAN_DOTS - self.irq_lead {
+            return false;
+        }
+        if self.mode == Mode::OamScan || self.brief_hblank {
+            return true;
+        }
+        // The VRAM gate follows fine scroll, not the rounded STAT deadline.
+        let fine = u16::from(self.scx & 7);
+        let rounded = fine.next_multiple_of(HBLANK_DELAY_QUANTUM);
+        // LCD restart shortens the first line by one dot. DMA samples
+        // every two dots. On an empty line Gambatte accepts bytes again
+        // at dot 246 (normal) or 250 (double), before the STAT change.
+        let lead = if self.irq_lead == NORMAL_IRQ_LEAD_DOTS {
+            7
+        } else {
+            2
+        };
+        dot + lead + rounded < self.hblank_dot.next_multiple_of(2) + fine
+    }
+
+    pub fn dma_write_vram(&mut self, address: u16, value: u8, offset: u16) {
+        if self.dma_write_blocked(offset) {
+            return;
+        }
         let index = (self.vram_bank as usize * 0x2000) | (address as usize & 0x1FFF);
         self.vram[index] = value;
     }
@@ -939,7 +968,7 @@ impl Ppu {
         if self.tiles_pushed >= LINE_TILES || self.sprite_fetcher.busy() {
             return;
         }
-        if !whole_tile && self.fetcher.try_tick_wait() {
+        if !whole_tile && self.fetcher.try_tick_wait(self.model.is_cgb()) {
             return;
         }
         let (layout, map_row, tile_row) = if self.window_active {
@@ -1333,7 +1362,7 @@ impl Ppu {
         let sprite_count = reader.get::<u8>()? as usize;
         let next_sprite = reader.get::<u8>()? as usize;
         self.sprite_fetcher.load(reader)?;
-        self.fetcher.load(reader)?;
+        self.fetcher.load(reader, self.model.is_cgb())?;
         self.fetch_column = reader.get()?;
         self.tiles_pushed = reader.get()?;
         self.pixel_x = reader.get()?;

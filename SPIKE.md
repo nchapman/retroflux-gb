@@ -188,3 +188,26 @@ matches audio, AV and system RAM across 3,072 steps; video first differs at
 step 450, pixel (40, 113), #108a00 vs #de0000. Pokémon Pinball still differs
 first in system RAM at 194 (offset $1FEF), then audio at 404 and video at 416.
 Tetris DX and Zelda DX remain exact on full playback.
+
+## Mario Deluxe rendering
+
+Two independent boundaries explained the video-only mismatch:
+
+- At step 450, HDMA5 starts a 128-byte general transfer to bank 1, $8000,
+  9,224 CPU ticks after the first fetch. The transfer overlaps drawing.
+  Gambatte's DMA writes through `nontrivial_write`, which checks VRAM access
+  after each two-dot byte. A generated transfer starting five M-cycles
+  after LCD enable (SCX=0) left bytes 27–111 unchanged at normal speed and
+  33–118 at double speed. The port had copied every byte. Checking byte
+  arrival times and advancing between blocks moved the mismatch to 544.
+- At step 544, the first differing pixel was (0, 7). A double-speed SCY
+  write landed at dot 86, halfway through the first tile-map fetch. With
+  blank and solid tiles in adjacent map rows, writing SCY=8 on line one
+  at dots 84, 86, 92 and 94 moved the first solid pixel to x=0, 8, 8 and
+  16 respectively in Gambatte. The CGB map entry must be latched on the
+  first dot, not the second. Save-state tag 5 distinguishes this latched
+  half-step from older v8 snapshots that still need a map read.
+
+Mario Deluxe now matches all four channels across 3,072 steps. This tests
+the observed access boundaries, not every combination of sprites, windows,
+LCD restarts and speed changes.

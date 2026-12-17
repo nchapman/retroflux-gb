@@ -62,6 +62,28 @@ fn mid_line_scx_does_not_discard_more_background_pixels() {
 }
 
 #[test]
+fn cgb_scroll_y_cannot_redirect_a_map_read_already_in_progress() {
+    // Double-speed SCY writes on line one, measured with a solid tile in
+    // the second map row. Gambatte latches columns zero and one at 86/94.
+    for (dot, first_solid) in [(84, 0), (86, 8), (92, 8), (94, 16)] {
+        let mut ppu = Ppu::new(Model::Cgb);
+        let mut irq = Interrupts::default();
+        ppu.bg_palette.set_color(1, 0);
+        ppu.vram[0x1820..0x1823].fill(1);
+        ppu.vram[16..32].fill(0);
+        ppu.vram[18] = 0xff;
+        ppu.advance(Dots(456 + dot), &mut irq);
+        ppu.write(0xff42, 8, &mut irq);
+        ppu.advance(Dots(200), &mut irq);
+        assert_eq!(
+            ppu.frame[1].iter().position(|&p| p == cgb_to_rgb565(0)),
+            Some(first_solid),
+            "dot {dot}"
+        );
+    }
+}
+
+#[test]
 fn mid_line_scx_map_reads_use_the_scrolled_position_of_the_next_tile() {
     for (model, initial_scroll, next_column) in
         [(Model::Dmg, 1, 4), (Model::Dmg, 2, 3), (Model::Cgb, 1, 3)]

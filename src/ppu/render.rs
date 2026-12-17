@@ -191,6 +191,7 @@ pub struct TileLayout {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
     Map,
+    MapLatched,
     Low,
     High,
     Push,
@@ -263,7 +264,7 @@ impl Fetcher {
     #[inline(always)]
     pub fn dots_to_push(&self) -> u8 {
         match self.step {
-            Some(Step::Map) => 8 - self.step_dots,
+            Some(Step::Map | Step::MapLatched) => 8 - self.step_dots,
             Some(Step::Low) => 6 - self.step_dots,
             Some(Step::High) => 4 - self.step_dots,
             Some(Step::Push) => 2 - self.step_dots,
@@ -288,11 +289,11 @@ impl Fetcher {
         if matches!(step, Step::Map) {
             self.read_map(vram, layout, map_row, cgb);
         }
-        if matches!(step, Step::Map | Step::Low) {
+        if matches!(step, Step::Map | Step::MapLatched | Step::Low) {
             let address = self.tile_address(layout, tile_row);
             self.low = vram(self.tile_bank(), address);
         }
-        if matches!(step, Step::Map | Step::Low | Step::High) {
+        if matches!(step, Step::Map | Step::MapLatched | Step::Low | Step::High) {
             let address = self.tile_address(layout, tile_row);
             self.high = vram(self.tile_bank(), address + 1);
         }
@@ -302,8 +303,11 @@ impl Fetcher {
     /// Fast path for the first dot of any two-dot fetch step, which only
     /// increments `step_dots` without touching VRAM.
     #[inline(always)]
-    pub fn try_tick_wait(&mut self) -> bool {
-        if self.step.is_some() && self.step_dots + 1 < FETCH_STEP_DOTS {
+    pub fn try_tick_wait(&mut self, cgb: bool) -> bool {
+        if self.step.is_some()
+            && !(cgb && self.step == Some(Step::Map))
+            && self.step_dots + 1 < FETCH_STEP_DOTS
+        {
             self.step_dots += 1;
             true
         } else {
@@ -324,12 +328,20 @@ impl Fetcher {
         let step = self.step?;
         self.step_dots += 1;
         if self.step_dots < FETCH_STEP_DOTS {
+            // CGB captures the map entry on the first dot. A scroll write
+            // between dots can still change the row for the data reads.
+            if cgb && step == Step::Map {
+                self.read_map(vram, layout, map_row, true);
+                self.step = Some(Step::MapLatched);
+            }
             return None;
         }
         self.step_dots = 0;
         match step {
-            Step::Map => {
-                self.read_map(vram, layout, map_row, cgb);
+            Step::Map | Step::MapLatched => {
+                if step == Step::Map {
+                    self.read_map(vram, layout, map_row, cgb);
+                }
                 self.step = Some(Step::Low);
                 None
             }
@@ -661,6 +673,7 @@ impl Fetcher {
             Some(Step::Low) => 2,
             Some(Step::High) => 3,
             Some(Step::Push) => 4,
+            Some(Step::MapLatched) => 5,
         };
         writer.put(step);
         writer.put(self.step_dots);
@@ -671,13 +684,14 @@ impl Fetcher {
         writer.put(self.column);
     }
 
-    pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+    pub fn load(&mut self, reader: &mut Reader<'_>, cgb: bool) -> Result<(), StateError> {
         self.step = match reader.get::<u8>()? {
             0 => None,
             1 => Some(Step::Map),
             2 => Some(Step::Low),
             3 => Some(Step::High),
             4 => Some(Step::Push),
+            5 if cgb => Some(Step::MapLatched),
             _ => return Err(StateError::Corrupt),
         };
         self.step_dots = reader.get()?;
@@ -687,7 +701,10 @@ impl Fetcher {
         self.high = reader.get()?;
         self.column = reader.get()?;
         // A completed push can leave the idle fetcher one past column 31.
-        if self.step_dots >= FETCH_STEP_DOTS || self.column > 31 + u8::from(self.step.is_none()) {
+        if self.step_dots >= FETCH_STEP_DOTS
+            || (self.step == Some(Step::MapLatched) && self.step_dots != 1)
+            || self.column > 31 + u8::from(self.step.is_none())
+        {
             return Err(StateError::Corrupt);
         }
         Ok(())
@@ -750,6 +767,25 @@ mod tests {
     }
 
     #[test]
+    fn old_half_map_states_still_read_the_map_on_the_second_dot() {
+        // v8 tag 1 did not yet latch the tile, even on CGB.
+        let bytes = [1, 1, 0, 0, 0, 0, 0];
+        let mut fetcher = Fetcher::default();
+        fetcher.load(&mut Reader::new(&bytes), true).unwrap();
+        let layout = TileLayout {
+            map_base: 0x9800,
+            unsigned_tiles: true,
+        };
+        let read = |bank, address| match (bank, address) {
+            (0, 0x9800) => 1,
+            (0, 0x8010) => 0xff,
+            _ => 0,
+        };
+        let pixels = fetcher.finish_current_tile(&read, layout, 0, 0, true);
+        assert_eq!(pixels[0].shade, 1);
+    }
+
+    #[test]
     fn invalid_fetcher_progress_is_rejected() {
         for (step_dots, column) in [(2, 0), (0, 32)] {
             let mut bytes = [0; Fetcher::STATE_BYTES];
@@ -757,7 +793,7 @@ mod tests {
             bytes[1] = step_dots;
             bytes[6] = column;
             assert_eq!(
-                Fetcher::default().load(&mut Reader::new(&bytes)),
+                Fetcher::default().load(&mut Reader::new(&bytes), true),
                 Err(StateError::Corrupt)
             );
         }

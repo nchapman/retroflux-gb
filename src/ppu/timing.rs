@@ -921,7 +921,7 @@ impl Ppu {
             if self.pixel_x as usize != WIDTH
                 && self.tiles_pushed < LINE_TILES
                 && !self.sprite_fetcher.busy()
-                && !self.fetcher.try_tick_wait()
+                && !self.fetcher.try_tick_wait(true)
             {
                 let vram = &self.vram;
                 let read = |bank, addr| read_vram_bank(vram, bank, addr);

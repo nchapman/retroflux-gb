@@ -972,6 +972,41 @@ mod tests {
     }
 
     #[test]
+    fn general_dma_skips_only_bytes_blocked_by_drawing() {
+        // Gambatte readback after LCD restart, with SCX=0 or 7. HDMA5 finishes
+        // five M-cycles after LCDC, then each byte arrives two dots apart.
+        for (double, start, scx, blocked) in [
+            (false, 20, 0, 27..112),
+            (false, 20, 7, 27..115),
+            (true, 10, 0, 33..119),
+            (true, 10, 7, 33..123),
+        ] {
+            let mut bus = bus(Model::Cgb);
+            bus.double_speed = double;
+            bus.poke_raw(0xff40, 0);
+            bus.poke_raw(0xff4f, 1);
+            bus.poke_raw(0xff51, 0xc0);
+            for i in 0..256 {
+                bus.poke_raw(0xc000 + i, 0x5a);
+                bus.poke_raw(0x8000 + i, 0);
+            }
+            bus.poke_raw(0xff43, scx);
+            bus.poke_raw(0xff40, 0x91);
+            bus.pass_dots(start);
+            bus.poke_raw(0xff55, 14);
+            bus.poke_raw(0xff40, 0);
+            for i in 0..240 {
+                let expected = if blocked.contains(&i) { 0 } else { 0x5a };
+                assert_eq!(
+                    bus.peek_raw(0x8000 + i),
+                    expected,
+                    "double={double}, byte {i}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn general_dma_targets_the_selected_vram_bank_and_finishes_at_cpu_speed() {
         for double_speed in [false, true] {
             let mut bus = bus(Model::Cgb);

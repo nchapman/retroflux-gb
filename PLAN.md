@@ -79,12 +79,12 @@ The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
 same Rust implementation. Neither depends on C++ or a frontend device.
 See [How the Game Boy advances time](TIMING.md) for the scheduler, clock
 domains, synchronization rules and differential tests.
-After the [VRAM DMA correction](SPIKE.md#vram-dma-completion) on macOS ARM64:
+After the [Mario Deluxe rendering fixes](SPIKE.md#mario-deluxe-rendering) on macOS ARM64:
 
 | Diagnostic | Result | Scope |
 | --- | --- | --- |
 | `suite:full` (DMG) | 6/6 match | 18,848 steps, all four channels |
-| `suite:full` (CGB) | 3/5 match | Tetris DX, Zelda DX and Mario Golf match; first differences at steps 194 and 450; none blocked |
+| `suite:full` (CGB) | 4/5 match | Pokémon Pinball first differs in system RAM at step 194; none blocked |
 | `suite:transitions` (CGB) | 4/5 pass all probes | All cold transfers and resets pass; Tetris DX diverges after state-only restore |
 
 The [integration gates](#regression-gates) include short oracle comparisons,
@@ -331,7 +331,7 @@ own export, not as part of the upstream comparison.
   every channel. Retain the original first differences for diagnosis.
 - [x] Add [CGB routes and battery RAM transitions](suites/gameplay/README.md#cgb-baseline)
   in a separate suite. Track hashes, inputs, reached checkpoints and agreement **per channel**.
-- [ ] Resolve the two remaining CGB gameplay differences and Tetris DX state replay mismatch.
+- [ ] Resolve Pokémon Pinball gameplay and the Tetris DX state replay mismatch.
   The 15-game smoke gate and neutral movies do not establish gameplay parity.
 - [x] Match initial physical WRAM and localize its next differences to step boundaries.
 - [x] Match Gambatte's [CGB STOP wake and presentation](SPIKE.md#which-stop-behavior-should-we-trust)
