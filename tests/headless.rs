@@ -459,6 +459,31 @@ fn a_restored_state_resumes_the_same_run() {
 }
 
 #[test]
+fn state_replay_uses_the_hosts_current_battery_bytes() {
+    let rom = working_rom(0x03, 3, false);
+    let mut host = Host::load(Content::Bytes(&rom)).unwrap();
+    host.run_frames(5).unwrap();
+    let state = host.capture_state().unwrap();
+    let checkpoint = host.save_ram().unwrap();
+    host.run_frames(2).unwrap();
+    let expected = host.video.last_frame().unwrap().data.to_vec();
+
+    // The guest copies $A000 in bank 1 into the background tile each loop.
+    let mut newer = checkpoint.clone();
+    newer[0x2000] ^= 0xff;
+    host.restore_save_ram(&newer).unwrap();
+    host.restore_state(&state).unwrap();
+    host.run_frames(2).unwrap();
+    assert_eq!(host.save_ram().unwrap(), newer);
+    assert_ne!(host.video.last_frame().unwrap().data, expected);
+
+    host.restore_save_ram(&checkpoint).unwrap();
+    host.restore_state(&state).unwrap();
+    host.run_frames(2).unwrap();
+    assert_eq!(host.video.last_frame().unwrap().data, expected);
+}
+
+#[test]
 fn roms_with_identical_headers_cannot_exchange_states() {
     let first = sound_rom(0x80);
     let second = sound_rom(0x00);

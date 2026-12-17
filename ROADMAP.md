@@ -34,7 +34,8 @@ Baseline: core `780b833`, sibling checkout `171b8ff`, macOS ARM64. These are mea
 ### P0 · Establish equivalence and protect saves
 
 - [x] [Reproduce Tetris DX's restore divergence](SPIKE.md). State-only replay fails at step 1,794 after restoring at 1,792; restoring checkpoint battery RAM too matches 60 steps. Neither smaller bus windows nor dot-by-dot LCD execution changed the frozen gameplay outputs.
-- [ ] Isolate the first persistent RAM dependency after restore, add a focused test and review the state-only failure against the policy of preserving newer saves. Do not silently rewind battery data.
+- [x] Isolate the first changed battery read (`$AC06`) and reproduce the frame 1,794 difference with only `$AF80` newer. Cover host-owned RAM and replay with a [synthetic guest](tests/headless.rs).
+- [ ] Review the state-only failure against the policy of preserving newer saves. Do not silently rewind battery data.
 - [ ] Resolve the Color first differences: Zelda DX (2, audio count), Mario Golf (3, audio and WRAM), Mario Deluxe (9, audio), Pokémon Pinball (194, WRAM), Tetris DX (899, audio). Reduce each cause to a failing test before fixing it; replay beyond the first failure.
 - [ ] From clean builds, rerun self-replays and both full locks from load through their endpoints. Require exact video, stereo samples and counts, AV metadata and physical WRAM. No tolerances, trimmed prefixes or dropped channels. Preserve all six DMG matches.
 - [ ] For each intentional difference, record the last match if known, independent evidence, affected observations, regression test and reviewer decision. Do not undo proven hardware improvements for a green report.
