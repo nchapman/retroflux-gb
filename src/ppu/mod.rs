@@ -356,6 +356,10 @@ impl Ppu {
         if self.mode == Mode::OamScan || self.brief_hblank {
             return true;
         }
+        dot < self.cgb_vram_open_dot()
+    }
+
+    fn cgb_vram_open_dot(&self) -> u16 {
         // The VRAM gate follows fine scroll, not the rounded STAT deadline.
         let fine = u16::from(self.scx & 7);
         let rounded = fine.next_multiple_of(HBLANK_DELAY_QUANTUM);
@@ -367,7 +371,10 @@ impl Ppu {
         } else {
             2
         };
-        dot + lead + rounded < self.hblank_dot.next_multiple_of(2) + fine
+        // The interrupt schedule rounds object stalls down. STAT sees
+        // their remaining dots combined with the window and scroll delays.
+        let remainder = self.sprite_fetch_dots() % HBLANK_DELAY_QUANTUM;
+        (self.hblank_dot.next_multiple_of(2) + fine + remainder).saturating_sub(lead + rounded)
     }
 
     pub fn dma_write_vram(&mut self, address: u16, value: u8, offset: u16) {
@@ -450,17 +457,43 @@ impl Ppu {
         self.line + u8::from(self.dot >= DOTS_PER_LINE - lead)
     }
 
+    pub fn read_stat(&self, double_speed: bool) -> u8 {
+        let mode = if !self.enabled() {
+            Mode::Hblank
+        } else if self.mode == Mode::Vblank && self.line == LINE_COUNT - 1 {
+            // The LCD phase dates from enable, but the read spans one
+            // M-cycle at the current speed. KEY1 need not restart the LCD.
+            let cycle = if double_speed {
+                DOUBLE_IRQ_LEAD_DOTS
+            } else {
+                NORMAL_IRQ_LEAD_DOTS
+            };
+            let end = DOTS_PER_LINE - self.irq_lead + cycle;
+            if self.dot >= end {
+                Mode::OamScan
+            } else if !double_speed && self.dot >= end - cycle {
+                Mode::Hblank
+            } else {
+                Mode::Vblank
+            }
+        } else if self.model.is_cgb()
+            && self.mode == Mode::Drawing
+            && self.dot >= self.cgb_vram_open_dot() + self.irq_lead
+            && !self.window_pending()
+        {
+            // The bus reads at M-cycle end; Gambatte samples STAT at
+            // the start, using the same gate as VRAM writes.
+            Mode::Hblank
+        } else {
+            self.bus_mode()
+        };
+        (self.stat & 0x78) | 0x80 | if self.visible_coincidence() { 4 } else { 0 } | mode.bits()
+    }
+
     pub fn read(&self, address: u16) -> u8 {
         match address {
             0xFF40 => self.lcdc,
-            0xFF41 => {
-                let mode = if self.enabled() {
-                    self.bus_mode().bits()
-                } else {
-                    0
-                };
-                (self.stat & 0x78) | 0x80 | if self.visible_coincidence() { 4 } else { 0 } | mode
-            }
+            0xFF41 => self.read_stat(self.irq_lead == DOUBLE_IRQ_LEAD_DOTS),
             0xFF42 => self.scy,
             0xFF43 => self.scx,
             0xFF44 => self.read_ly(false),
@@ -535,7 +568,6 @@ impl Ppu {
             Mode::Drawing if self.dot > self.hblank_irq_dot() && !self.window_pending() => {
                 Mode::Hblank
             }
-            Mode::Vblank if self.line == LINE_COUNT - 1 && self.in_line_lead() => Mode::Hblank,
             _ => self.mode,
         }
     }
@@ -890,6 +922,11 @@ impl Ppu {
     /// wait for the background fetcher once per tile. The leftmost sprite
     /// has the longest wait, regardless of OAM order. X=0 still fetches.
     fn sprite_delay(&self) -> u16 {
+        let dots = self.sprite_fetch_dots();
+        dots - dots % HBLANK_DELAY_QUANTUM
+    }
+
+    fn sprite_fetch_dots(&self) -> u16 {
         if self.sprite_count == 0 {
             return 0;
         }
@@ -904,9 +941,7 @@ impl Ppu {
             *wait = (*wait).max(MAX_SPRITE_WAIT_DOTS.saturating_sub(x % TILE_PIXELS as u8));
             dots += u16::from(render::SPRITE_FETCH_DOTS);
         }
-        dots += waits.into_iter().map(u16::from).sum::<u16>();
-        // Round down once for the whole line, not once per sprite.
-        dots - dots % HBLANK_DELAY_QUANTUM
+        dots + waits.into_iter().map(u16::from).sum::<u16>()
     }
 
     fn tick_oam_scan(&mut self) {
@@ -915,6 +950,11 @@ impl Ppu {
             return;
         }
         self.scan_sprite(usize::from(self.dot / OAM_ENTRY_DOTS - 1));
+    }
+
+    // Gambatte's CGB fetches objects even when LCDC hides their pixels.
+    fn fetches_objects(&self) -> bool {
+        self.model.is_cgb() || self.lcdc & LCDC_OBJ_ENABLE != 0
     }
 
     fn scan_sprite(&mut self, entry: usize) {
@@ -926,7 +966,7 @@ impl Ppu {
         };
         let top = y.wrapping_sub(OAM_Y_OFFSET);
         let row = self.line.wrapping_sub(top);
-        if row < height && self.lcdc & LCDC_OBJ_ENABLE != 0 {
+        if row < height && self.fetches_objects() {
             self.sprites[self.sprite_count] = Sprite {
                 index: entry as u8,
                 x,
@@ -1727,7 +1767,7 @@ mod tests {
             STAT,
             "HBlank interrupt requested at dot 252"
         );
-        assert_eq!(ppu.read(0xFF41) & 0x03, 3, "but mode 3 is still readable");
+        assert_eq!(ppu.read(0xFF41) & 0x03, 0, "STAT already reports HBlank");
         assert!(ppu.vram_blocked());
         ppu.tick(&mut interrupts);
         assert_eq!(ppu.read(0xFF41) & 0x03, 0, "mode 0 from dot 253");
@@ -1758,9 +1798,7 @@ mod tests {
             STAT,
             "requested at dot 260 instead"
         );
-        assert_eq!(ppu.read(0xFF41) & 0x03, 3);
-        ppu.tick(&mut interrupts);
-        assert_eq!(ppu.read(0xFF41) & 0x03, 0, "mode 0 from dot 261");
+        assert_eq!(ppu.read(0xFF41) & 0x03, 0, "STAT precedes the interrupt");
     }
 
     #[test]

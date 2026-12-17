@@ -482,6 +482,7 @@ impl Bus {
             0xFF0F => self.interrupts.flagged | 0xE0,
             0xFF46 => self.dma.read_register(),
             APU_START..=APU_END => self.apu.read((address - APU_START) as usize),
+            LCD_STATUS => self.ppu.read_stat(self.double_speed),
             LCD_LINE => self.ppu.read_ly(self.double_speed),
             0xFF40..=0xFF4B => self.ppu.read(address),
             0xFF4D if self.model.is_cgb() => {

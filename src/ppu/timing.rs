@@ -164,7 +164,7 @@ impl Ppu {
         for sprite in &self.sprites[..count] {
             add_cgb_sprite_penalty(sprite.x, fine_scroll, &mut waits, &mut sprite_dots);
         }
-        if self.lcdc & LCDC_OBJ_ENABLE != 0 && count < MAX_SPRITES {
+        if count < MAX_SPRITES {
             let obj_8x16 = self.lcdc & LCDC_OBJ_8X16 != 0;
             let line = self.line;
             let start_entry = usize::from(self.dot / OAM_ENTRY_DOTS);
@@ -291,6 +291,11 @@ impl Ppu {
                 !self.brief_hblank
                     && self.dot >= LY_UPDATE_DOT
                     && next_dot < u32::from(self.last_pre_draw_dot())
+            }
+            Mode::Drawing if self.model.is_cgb() => {
+                // STAT can precede the rounded deadline by three dots
+                // plus up to three more from fine-scroll rounding.
+                next_dot + 6 < u32::from(self.hblank_dot)
             }
             Mode::Drawing => next_dot <= u32::from(self.hblank_irq_dot()),
             Mode::Hblank => !self.brief_hblank && self.dot > self.hblank_dot && next_dot < line_end,
@@ -654,8 +659,7 @@ impl Ppu {
     }
 
     fn advance_scan(&mut self, end: u16) {
-        if !self.brief_hblank && self.lcdc & LCDC_OBJ_ENABLE != 0 && self.sprite_count < MAX_SPRITES
-        {
+        if !self.brief_hblank && self.fetches_objects() && self.sprite_count < MAX_SPRITES {
             let obj_8x16 = self.lcdc & LCDC_OBJ_8X16 != 0;
             self.ensure_oam_mask(obj_8x16);
             let line = self.line;

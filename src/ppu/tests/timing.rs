@@ -188,10 +188,57 @@ fn dmg_vblank_ends_with_one_cycle_of_mode_zero_before_oam() {
 
 #[test]
 fn dmg_stat_polling_groups_fine_scroll_by_machine_cycle() {
+    check_normal_stat_polling(Model::Dmg);
+}
+
+#[test]
+fn normal_speed_cgb_stat_polling_groups_fine_scroll_by_machine_cycle() {
+    check_normal_stat_polling(Model::Cgb);
+}
+
+#[test]
+fn cgb_hidden_sprites_still_delay_stat_hblank() {
+    for enabled in [0, LCDC_OBJ_ENABLE] {
+        for (count, first_blank) in [(0, 252), (1, 260), (2, 272), (4, 296)] {
+            let mut ppu = Ppu::new(Model::Cgb);
+            let mut irq = Interrupts::default();
+            ppu.write(0xff40, 0, &mut irq);
+            for i in 0..count {
+                ppu.write_oam(0xfe00 + i * 4, 17);
+                ppu.write_oam(0xfe01 + i * 4, 8 + i as u8 * 16);
+            }
+            ppu.write(0xff40, 0x91 | enabled, &mut irq);
+            ppu.advance(Dots(456 + first_blank - 4), &mut irq);
+            assert_eq!(ppu.read(0xff41) & 3, 3, "count={count}, enabled={enabled}");
+            ppu.advance(Dots(4), &mut irq);
+            assert_eq!(ppu.read(0xff41) & 3, 0, "count={count}, enabled={enabled}");
+        }
+    }
+}
+
+#[test]
+fn cgb_window_and_sprite_delays_combine_before_stat_sampling() {
+    let mut ppu = Ppu::new(Model::Cgb);
+    let mut irq = Interrupts::default();
+    ppu.write(0xff40, 0, &mut irq);
+    ppu.write(0xff4a, 0, &mut irq);
+    ppu.write(0xff4b, 7, &mut irq);
+    for (i, x) in [112, 120, 124, 132, 143, 151].into_iter().enumerate() {
+        ppu.write_oam(0xfe00 + i as u16 * 4, 17);
+        ppu.write_oam(0xfe01 + i as u16 * 4, x);
+    }
+    ppu.write(0xff40, 0xb1, &mut irq);
+    ppu.advance(Dots(456 + 300), &mut irq);
+    assert_eq!(ppu.read(0xff41) & 3, 3);
+    ppu.advance(Dots(4), &mut irq);
+    assert_eq!(ppu.read(0xff41) & 3, 0);
+}
+
+fn check_normal_stat_polling(model: Model) {
     // Independent STAT reads on the second line after enabling the LCD:
     // at dot 252 only SCX 0..=3 are in HBlank (Gambatte bus traces).
     for scroll in 0..8 {
-        let mut ppu = Ppu::new(Model::Dmg);
+        let mut ppu = Ppu::new(model);
         let mut irq = Interrupts::default();
         ppu.write(0xff40, 0, &mut irq);
         ppu.write(0xff43, scroll, &mut irq);

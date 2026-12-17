@@ -169,6 +169,33 @@ fn speed_switch_fetch_gaps_match_gambatte_in_both_directions() {
 }
 
 #[test]
+fn cgb_stat_exposes_one_hblank_cycle_at_the_end_of_vblank() {
+    for (ticks, mode) in [(4388, 1), (4392, 0), (4396, 2)] {
+        let mut program = vec![0xc3, 0x50, 0x01]; // skip the header
+        program.resize(0x50 + (ticks - 24) / 4, 0);
+        program.extend([0xf0, 0x41, 0x18, 0xfe]);
+        let events = accesses(&program, Model::Cgb, 1104);
+        let stat = events.iter().find(|e| e.2 == 0xff41).unwrap();
+        assert_eq!((stat.0, stat.3 & 3), (ticks as u64, mode));
+    }
+}
+
+#[test]
+fn switching_to_double_speed_skips_the_line_153_hblank_read() {
+    // A pending request wakes STOP immediately. LCDC is never rewritten.
+    for (ticks, mode) in [(8712, 1), (8716, 1), (8720, 2)] {
+        let mut program = vec![0xc3, 0x50, 0x01];
+        program.resize(0x50, 0);
+        program.extend([0x3e, 1, 0xea, 0xff, 0xff, 0xe0, 0x0f, 0xe0, 0x4d, 0x10, 0]);
+        program.resize(program.len() + (ticks - 84) / 4, 0);
+        program.extend([0xf0, 0x41, 0x18, 0xfe]);
+        let events = accesses(&program, Model::Cgb, 2200);
+        let stat = events.iter().find(|e| e.2 == 0xff41).unwrap();
+        assert_eq!((stat.0, stat.3 & 3), (ticks as u64, mode));
+    }
+}
+
+#[test]
 fn cgb_divider_starts_on_gambattes_color_phase() {
     // JP $0103 followed by LDH A,(DIV); JR back. The first four reads
     // from the pinned adapter are at T=24, 48, 72 and 96.

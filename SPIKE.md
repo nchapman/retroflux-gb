@@ -211,3 +211,30 @@ Two independent boundaries explained the video-only mismatch:
 Mario Deluxe now matches all four channels across 3,072 steps. This tests
 the observed access boundaries, not every combination of sprites, windows,
 LCD restarts and speed changes.
+
+## Pokémon Pinball STAT polls
+
+A different return address in the stack at $DFEF was the first visible
+effect, not the cause. Compare fetches and reads of $FF41 in movie bus
+traces from steps 193, 891, 898 and 2947. Each correction moved the first
+difference to the next row:
+
+| Step | CPU tick | Gambatte vs port | Cause |
+| ---: | ---: | --- | --- |
+| 194 | 13641688 | $80 vs $83 | STAT already reads HBlank while the pixel pipeline drains |
+| 892 | 62621264 | $C3 vs $C0 | CGB sprite fetches still cost time with OBJ display disabled |
+| 898 | 63042632 | $C3 vs $C0 | Window and sprite delays combine before rounding to a CPU poll |
+| 2947 | 206885248 | $C0 vs $C1 | The last normal-speed M-cycle on line 153 reads as HBlank |
+
+On a generated second line with WX=7, a window and six hidden objects
+at X=112, 120, 124, 132, 143 and 151, the first normal-speed HBlank poll
+is at dot 304, not 300. With no window or sprites, it is at 252. A
+separate probe switches speed without restarting the LCD: STAT goes
+directly from mode 1 to 2 instead of reporting a cycle of mode 0.
+
+All 3,072 Pinball steps now match. Together the two frozen gameplay locks
+cover 37,792 steps on all four channels. Candidate BLAKE3 on macOS ARM64:
+`22c374c3003c2cd3a4f1c1c49372367ad65782ff632ef2b755bba8aa8e01a0a3`.
+The separate [Tetris DX state-only replay](#tetris-dx-what-does-restore-include)
+still fails at 1,794 on this build; restoring the checkpoint's battery
+RAM with `--full-context` matches all 60 replay steps.

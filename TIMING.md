@@ -52,6 +52,13 @@ at dot 252 a STAT poll sees mode 0 for SCX 0–3 and mode 3 for 4–7.
 The next OAM request is at dot 452, before mode 2 at the line boundary.
 Keep the request and the readable mode distinct when comparing bus traces.
 
+Normal-speed CGB polls also first see mode 0 at dot 252 for SCX 0–3,
+even though the interrupt schedule is different. Gambatte samples STAT
+using the VRAM access boundary. Include unrounded sprite stalls when
+combining that boundary with window and fine-scroll delays. CGB still
+fetches sprites when LCDC hides them. On line 153 only normal speed
+reports one last M-cycle of mode 0 before the next scan.
+
 [Bus-edge tests](src/ppu/tests/timing.rs) also pin the distinct VRAM and OAM
 read/write permissions around LCD enable. [Raster tests](src/ppu/tests/raster.rs)
 exercise writes between tile fetches: a change to SCX cannot retroactively
@@ -299,8 +306,8 @@ are pooled µs/frame over 56,832 steps per core, not averages of route means.
 | **Frame-weighted mean** | **64.56** | **66.58** |
 
 The port took less time on average but more at p95 (132.71 vs 101.62 µs).
-Mario Golf is the largest remaining cost. The [five Color differences](suites/gameplay/README.md#cgb-baseline)
-mean this is not a comparison of identical output. Separately, native SDK
+Mario Golf is the largest remaining cost. The [five Color differences at the time](suites/gameplay/README.md#cgb-baseline)
+mean this historical run did not compare identical output. Separately, native SDK
 five-replay medians weighted by route length gave 61.72 µs/frame for Color
 and 41.95 for DMG. Don't compare those numbers directly with libretro trials.
 
