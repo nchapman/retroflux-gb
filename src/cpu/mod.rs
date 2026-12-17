@@ -138,7 +138,7 @@ impl Cpu {
     /// Read the byte at `pc` and advance.
     #[inline(always)]
     fn fetch(&mut self, bus: &mut Bus) -> u8 {
-        let byte = bus.read(self.pc);
+        let byte = bus.fetch(self.pc);
         self.pc = self.pc.wrapping_add(1);
         byte
     }
@@ -239,6 +239,30 @@ impl Cpu {
             self.halt_bug = false;
         }
         self.execute(opcode, bus);
+    }
+
+    /// Run instructions until HALT, `limit`, or the next blit deadline.
+    pub fn run_until(&mut self, bus: &mut Bus, limit: u64) {
+        loop {
+            self.instructions += 1;
+            let opcode = self.fetch_opcode(bus);
+            if self.halt_bug {
+                self.pc = self.pc.wrapping_sub(1);
+                self.halt_bug = false;
+            }
+            self.execute(opcode, bus);
+            if self.ei_defer {
+                self.ei_defer = false;
+            } else if !self.halted
+                && self.ime
+                && let Some(vector) = bus.interrupts_mut().acknowledge()
+            {
+                self.service_interrupt(bus, vector);
+            }
+            if self.halted || bus.dots() >= limit.min(bus.blit_next()) {
+                break;
+            }
+        }
     }
 
     /// Accept the interrupt whose request bit has already been cleared:

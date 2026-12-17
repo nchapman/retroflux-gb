@@ -178,6 +178,16 @@ pub struct Ppu {
     pub(crate) work: crate::stats::LcdWork,
     pub vram: Box<[u8; 0x4000]>,
     pub oam: [u8; 0xA0],
+    /// Derived per-scanline bitmask of OAM entries (bits 0..40) overlapping
+    /// each visible line. Rebuilt lazily when OAM Y bytes or sprite height change.
+    oam_line_mask: Box<[u64; HEIGHT]>,
+    oam_mask_dirty: bool,
+    oam_mask_8x16: bool,
+    /// Derived per-scanline CGB sprite composite cache for already-fetched
+    /// sprites in `obj_fifo`: `0` = transparent, else
+    /// `(oam_index << 8) | (behind_bg << 7) | ((palette & 7) << 2) | shade`.
+    cgb_obj_line: [u16; WIDTH],
+    cgb_obj_synced: u8,
     frame: Box<[[u16; WIDTH]; HEIGHT]>,
     /// Preserve the source (BGP, OBP0 or OBP1) and mapped shade of
     /// each DMG pixel. They cannot be recovered from RGB after a swap.
@@ -252,6 +262,11 @@ impl Ppu {
             work: Default::default(),
             vram: Box::new([0; 0x4000]),
             oam: [0; 0xA0],
+            oam_line_mask: Box::new([0; HEIGHT]),
+            oam_mask_dirty: true,
+            oam_mask_8x16: false,
+            cgb_obj_line: [0; WIDTH],
+            cgb_obj_synced: 0,
             frame: Box::new([[blank; WIDTH]; HEIGHT]),
             dmg_pixels: (!model.is_cgb()).then(|| Box::new([[0; WIDTH]; HEIGHT])),
             dmg_palette: palette::DEFAULT,
@@ -551,9 +566,18 @@ impl Ppu {
         }
     }
 
+    /// Write one OAM byte directly (DMA or contended bus write).
+    #[inline]
+    pub(crate) fn write_oam_byte(&mut self, index: usize, value: u8) {
+        self.oam[index] = value;
+        if index & 3 == 0 {
+            self.oam_mask_dirty = true;
+        }
+    }
+
     pub fn write_oam(&mut self, address: u16, value: u8) {
         if !self.oam_blocked() || self.last_scan_cycle() {
-            self.oam[(address & 0xFF) as usize] = value;
+            self.write_oam_byte((address & 0xFF) as usize, value);
         }
     }
 
@@ -611,6 +635,7 @@ impl Ppu {
         self.brief_hblank = false;
         self.bg_fifo.clear();
         self.obj_fifo.clear();
+        self.cgb_obj_synced = 0;
         self.blank_frame();
     }
 
@@ -691,6 +716,7 @@ impl Ppu {
     fn reset_line(&mut self) {
         self.bg_fifo.clear();
         self.obj_fifo.clear();
+        self.cgb_obj_synced = 0;
         self.sprite_count = 0;
         self.next_sprite = 0;
         self.fetch_delay = 0;
@@ -1108,6 +1134,7 @@ impl Ppu {
         if self.pixel_x == WIDTH as u8 {
             self.bg_fifo.clear();
             self.obj_fifo.clear();
+            self.cgb_obj_synced = 0;
             if self.window_active {
                 self.window_line = self.window_line.wrapping_add(1);
             }
@@ -1249,6 +1276,8 @@ impl Ppu {
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
         self.vram.copy_from_slice(reader.get_slice(0x4000)?);
         self.oam.copy_from_slice(reader.get_slice(0xA0)?);
+        self.oam_mask_dirty = true;
+        self.cgb_obj_synced = 0;
         if reader.get::<Model>()? != self.model {
             return Err(StateError::DifferentModel);
         }

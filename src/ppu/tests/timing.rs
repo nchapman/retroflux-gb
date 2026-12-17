@@ -791,6 +791,92 @@ fn full_line_skips_latch_lyc_for_the_landing_line() {
 }
 
 #[test]
+fn cgb_oam_mask_and_obj_line_cache_match_dot_pipeline_across_updates_and_restore() {
+    let mut reference = Ppu::new(Model::Cgb);
+    reference.lcdc = LCDC_LCD_ENABLE | LCDC_BG_ENABLE | LCDC_BG_UNSIGNED | LCDC_OBJ_ENABLE;
+    reference.stat = STAT_HBLANK_INT;
+    reference.scx = 3;
+    for pal in 0..8 {
+        for shade in 0..4 {
+            let bg = ((pal * 3 + shade * 5) & 0x1F) as u16
+                | ((((pal * 2 + shade * 7) & 0x1F) as u16) << 5)
+                | ((((pal + shade * 3) & 0x1F) as u16) << 10);
+            let obj = ((31 - pal * 2 - shade * 3) & 0x1F) as u16
+                | ((((pal * 4 + shade * 2) & 0x1F) as u16) << 5)
+                | ((((31 - shade * 7) & 0x1F) as u16) << 10);
+            reference.bg_palette.set_color(pal * 4 + shade, bg);
+            reference.obj_palette.set_color(pal * 4 + shade, obj);
+        }
+    }
+    for i in 0..0x2000 {
+        reference.vram[i] = (i as u8).wrapping_mul(29).wrapping_add(11);
+        reference.vram[0x2000 + i] = (i as u8).wrapping_mul(17) & 0xEF;
+    }
+    // Include y=1 (8x16 wraps onto line 0), overlapping sprites with
+    // reversed OAM priority, and an off-screen right sprite (x=200 > 176).
+    let sprites: [[u8; 4]; 5] = [
+        [1, 32, 2, 0x01],   // y=1: invisible in 8x8, hits line 0 in 8x16
+        [16, 40, 3, 0x82],  // behind BG, OAM 1
+        [16, 36, 4, 0x03],  // overlaps OAM 1, OAM 2
+        [16, 96, 5, 0x04],  // separated so batch_cgb_tiles runs between sprites
+        [16, 200, 6, 0x00], // off-screen right (> 176)
+    ];
+    for (i, entry) in sprites.iter().enumerate() {
+        for (j, &b) in entry.iter().enumerate() {
+            reference.write_oam_byte(i * 4 + j, b);
+        }
+    }
+
+    for obj_8x16 in [false, true] {
+        let mut ref_ppu = reference.clone();
+        if obj_8x16 {
+            ref_ppu.lcdc |= LCDC_OBJ_8X16;
+        }
+        let mut batched = ref_ppu.clone();
+        let mut ref_irq = Interrupts::default();
+        let mut bat_irq = Interrupts::default();
+
+        // Advance mid-line into Drawing (past first two sprites), then
+        // snapshot-restore into a fresh Ppu so `cgb_obj_synced` starts at 0.
+        let mid = 148u32;
+        for _ in 0..mid {
+            ref_ppu.tick(&mut ref_irq);
+        }
+        batched.advance(Dots(mid), &mut bat_irq);
+        assert_eq!(bat_irq, ref_irq);
+        assert_eq!(snapshot(&batched), snapshot(&ref_ppu));
+
+        let saved = snapshot(&batched);
+        let mut restored = Ppu::new(Model::Cgb);
+        let mut reader = crate::state::Reader::new(&saved);
+        restored.load(&mut reader).unwrap();
+
+        // Advance through HBlank rollover (451..456) and line 1's dot 0..4,
+        // then mutate an OAM Y byte and finish line 1.
+        let span1 = u32::from(DOTS_PER_LINE) - mid + 12;
+        for _ in 0..span1 {
+            ref_ppu.tick(&mut ref_irq);
+        }
+        restored.advance(Dots(span1), &mut bat_irq);
+        assert_eq!(bat_irq, ref_irq);
+        assert_eq!(snapshot(&restored), snapshot(&ref_ppu));
+
+        // Mutate OAM Y byte of sprite 1 so the OAM bitmask must rebuild.
+        ref_ppu.write_oam_byte(4, 17);
+        restored.write_oam_byte(4, 17);
+
+        let span2 = u32::from(DOTS_PER_LINE);
+        for _ in 0..span2 {
+            ref_ppu.tick(&mut ref_irq);
+        }
+        restored.advance(Dots(span2), &mut bat_irq);
+        assert_eq!(bat_irq, ref_irq);
+        assert_eq!(snapshot(&restored), snapshot(&ref_ppu));
+        assert_eq!(restored.frame(), ref_ppu.frame());
+    }
+}
+
+#[test]
 fn full_cgb_lines_match_dot_pipeline_for_scroll_window_and_sprites() {
     for (bg_priority_master, obj_8x16, scx, wx, stat) in [
         (true, false, 0, 255, 0),

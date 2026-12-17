@@ -104,6 +104,15 @@ impl Sinc {
         output
     }
 
+    /// Apply a mix change strictly between sample boundaries (`phase != 0`).
+    #[inline]
+    pub fn push_mid_sample(&mut self, phase: usize, input: [i16; 2]) {
+        debug_assert!(phase != 0 && phase < BANK.len());
+        if input != self.last {
+            self.apply_delta(phase, input);
+        }
+    }
+
     #[inline]
     fn apply_delta(&mut self, phase: usize, input: [i16; 2]) {
         let [l, r] = input;

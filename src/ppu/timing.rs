@@ -104,17 +104,16 @@ impl Ppu {
             }
         }
         if self.lcdc & LCDC_OBJ_ENABLE != 0 && count < MAX_SPRITES {
-            let height = if self.lcdc & LCDC_OBJ_8X16 != 0 {
-                16
-            } else {
-                8
-            };
+            let obj_8x16 = self.lcdc & LCDC_OBJ_8X16 != 0;
             let line = self.line;
             let start_entry = usize::from(self.dot / OAM_ENTRY_DOTS);
             let entries = self.oam.as_chunks::<OAM_ENTRY_BYTES>().0;
-            for &[y, x, _, _] in &entries[start_entry.min(entries.len())..] {
-                let row = line.wrapping_sub(y.wrapping_sub(OAM_Y_OFFSET));
-                if row < height {
+            if !self.oam_mask_dirty && self.oam_mask_8x16 == obj_8x16 {
+                let mut bits = self.oam_line_mask[usize::from(line)] & !((1u64 << start_entry) - 1);
+                while bits != 0 {
+                    let entry = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let x = entries[entry][1];
                     if (x as usize) < WIDTH + OAM_X_OFFSET as usize {
                         let sx = x + fine_scroll;
                         let wait = &mut waits[usize::from(sx) / TILE_PIXELS];
@@ -126,6 +125,25 @@ impl Ppu {
                     count += 1;
                     if count == MAX_SPRITES {
                         break;
+                    }
+                }
+            } else {
+                let height = if obj_8x16 { 16 } else { 8 };
+                for &[y, x, _, _] in &entries[start_entry.min(entries.len())..] {
+                    let row = line.wrapping_sub(y.wrapping_sub(OAM_Y_OFFSET));
+                    if row < height {
+                        if (x as usize) < WIDTH + OAM_X_OFFSET as usize {
+                            let sx = x + fine_scroll;
+                            let wait = &mut waits[usize::from(sx) / TILE_PIXELS];
+                            *wait = (*wait).max(
+                                super::MAX_SPRITE_WAIT_DOTS.saturating_sub(sx % TILE_PIXELS as u8),
+                            );
+                            sprite_dots += u16::from(super::render::SPRITE_FETCH_DOTS);
+                        }
+                        count += 1;
+                        if count == MAX_SPRITES {
+                            break;
+                        }
                     }
                 }
             }
@@ -280,6 +298,47 @@ impl Ppu {
                     continue;
                 }
             }
+            if self.dot == 0
+                && dots >= u32::from(LY_UPDATE_DOT)
+                && self.line < VISIBLE_LINES
+                && !self.brief_hblank
+            {
+                self.advance_scan(LY_UPDATE_DOT);
+                self.ly = self.line;
+                if self.lcdc & LCDC_WIN_ENABLE != 0 && self.wy == self.ly {
+                    self.window_triggered = true;
+                }
+                dots -= u32::from(LY_UPDATE_DOT);
+                continue;
+            }
+            if self.dot >= last_batch_dot
+                && self.line < VISIBLE_LINES - 1
+                && self.mode == Mode::Hblank
+                && self.dot > self.hblank_dot
+                && self.pixel_x == WIDTH as u8
+                && self.fetch_delay == 0
+                && !self.sprite_fetcher.busy()
+                && (self.next_sprite == self.sprite_count
+                    || self.sprites[self.next_sprite].x
+                        > WIDTH as u8 + OAM_X_OFFSET as u8 + SPRITE_LOOKAHEAD as u8)
+                && dots >= u32::from(DOTS_PER_LINE - self.dot)
+            {
+                let rem = DOTS_PER_LINE - self.dot;
+                let irq_dot = DOTS_PER_LINE - self.irq_lead;
+                if self.dot < irq_dot {
+                    self.dot = irq_dot;
+                    self.latch_lyc();
+                    if self.lyc_match {
+                        self.evaluate_stat(interrupts);
+                    }
+                    self.evaluate_line_as(Mode::OamScan, interrupts);
+                }
+                self.dot = 0;
+                self.line += 1;
+                self.start_line(interrupts);
+                dots -= u32::from(rem);
+                continue;
+            }
             if self.dot < LY_UPDATE_DOT
                 || self.dot >= last_batch_dot
                 || (self.line == LINE_COUNT - 1 && self.dot < self.lyc_zero_dot())
@@ -307,7 +366,9 @@ impl Ppu {
                         && self.pixel_x == WIDTH as u8
                         && self.fetch_delay == 0
                         && !self.sprite_fetcher.busy()
-                        && self.next_sprite == self.sprite_count
+                        && (self.next_sprite == self.sprite_count
+                            || self.sprites[self.next_sprite].x
+                                > WIDTH as u8 + OAM_X_OFFSET as u8 + SPRITE_LOOKAHEAD as u8)
                     {
                         self.dot = end;
                         break;
@@ -450,25 +511,53 @@ impl Ppu {
         }
     }
 
+    #[inline]
+    fn ensure_oam_mask(&mut self, obj_8x16: bool) {
+        if !self.oam_mask_dirty && self.oam_mask_8x16 == obj_8x16 {
+            return;
+        }
+        self.rebuild_oam_mask(obj_8x16);
+    }
+
+    #[cold]
+    fn rebuild_oam_mask(&mut self, obj_8x16: bool) {
+        self.oam_line_mask.fill(0);
+        let height = if obj_8x16 { 16i16 } else { 8i16 };
+        let entries = self.oam.as_chunks::<OAM_ENTRY_BYTES>().0;
+        for (i, &[y, _, _, _]) in entries.iter().enumerate() {
+            let top = i16::from(y) - i16::from(OAM_Y_OFFSET);
+            let lo = top.max(0) as usize;
+            let hi = (top + height).clamp(0, i16::from(VISIBLE_LINES)) as usize;
+            if lo < hi {
+                let bit = 1u64 << i;
+                for slot in &mut self.oam_line_mask[lo..hi] {
+                    *slot |= bit;
+                }
+            }
+        }
+        self.oam_mask_dirty = false;
+        self.oam_mask_8x16 = obj_8x16;
+    }
+
     fn advance_scan(&mut self, end: u16) {
         if !self.brief_hblank && self.lcdc & LCDC_OBJ_ENABLE != 0 && self.sprite_count < MAX_SPRITES
         {
-            let height = if self.lcdc & LCDC_OBJ_8X16 != 0 {
-                16
-            } else {
-                8
-            };
+            let obj_8x16 = self.lcdc & LCDC_OBJ_8X16 != 0;
+            self.ensure_oam_mask(obj_8x16);
             let line = self.line;
-            let entries = self.oam.as_chunks::<OAM_ENTRY_BYTES>().0;
             let start_entry = usize::from(self.dot / OAM_ENTRY_DOTS);
             let end_entry = usize::from(end / OAM_ENTRY_DOTS);
-            for (entry, &[y, x, tile, attributes]) in
-                entries[start_entry..end_entry].iter().enumerate()
-            {
-                let row = line.wrapping_sub(y.wrapping_sub(OAM_Y_OFFSET));
-                if row < height {
+            let range_mask = (1u64 << end_entry) - (1u64 << start_entry);
+            let mut bits = self.oam_line_mask[usize::from(line)] & range_mask;
+            if bits != 0 {
+                let entries = self.oam.as_chunks::<OAM_ENTRY_BYTES>().0;
+                while bits != 0 {
+                    let entry = bits.trailing_zeros() as usize;
+                    bits &= bits - 1;
+                    let [y, x, tile, attributes] = entries[entry];
+                    let row = line.wrapping_sub(y.wrapping_sub(OAM_Y_OFFSET));
                     self.sprites[self.sprite_count] = Sprite {
-                        index: (start_entry + entry) as u8,
+                        index: entry as u8,
                         x,
                         attributes,
                         tile,
@@ -581,6 +670,79 @@ impl Ppu {
         true
     }
 
+    #[inline]
+    fn stamp_cgb_obj_sprite(
+        &mut self,
+        idx: usize,
+        pixels: &[super::render::SpritePixel; TILE_PIXELS],
+    ) {
+        if self.cgb_obj_synced == 0 {
+            self.cgb_obj_line.fill(0);
+        }
+        let oam_index = self.sprites[idx].index;
+        let oam_hi = u16::from(oam_index) << 8;
+        for &pixel in pixels {
+            if pixel.shade != 0 && (0..WIDTH as i16).contains(&pixel.x) {
+                let col = pixel.x as usize;
+                let cur = self.cgb_obj_line[col];
+                if cur == 0 || oam_index < (cur >> 8) as u8 {
+                    self.cgb_obj_line[col] = oam_hi
+                        | (u16::from(pixel.behind_background) << 7)
+                        | ((u16::from(pixel.palette) & 7) << 2)
+                        | (u16::from(pixel.shade) & 3);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn sync_cgb_obj_line(&mut self, fetched: usize) {
+        if usize::from(self.cgb_obj_synced) >= fetched {
+            return;
+        }
+        self.sync_cgb_obj_line_slow(fetched);
+    }
+
+    #[cold]
+    fn sync_cgb_obj_line_slow(&mut self, fetched: usize) {
+        if self.cgb_obj_synced == 0 {
+            self.cgb_obj_line.fill(0);
+        }
+        let mut idx = usize::from(self.cgb_obj_synced);
+        while idx < fetched {
+            let oam_index = self.sprites[idx].index;
+            let oam_hi = u16::from(oam_index) << 8;
+            let base = TILE_PIXELS * idx;
+            for k in 0..TILE_PIXELS {
+                if let Some(pixel) = self.obj_fifo.get(base + k)
+                    && pixel.shade != 0
+                    && (0..WIDTH as i16).contains(&pixel.x)
+                {
+                    let col = pixel.x as usize;
+                    let cur = self.cgb_obj_line[col];
+                    if cur == 0 || oam_index < (cur >> 8) as u8 {
+                        self.cgb_obj_line[col] = oam_hi
+                            | (u16::from(pixel.behind_background) << 7)
+                            | ((u16::from(pixel.palette) & 7) << 2)
+                            | (u16::from(pixel.shade) & 3);
+                    }
+                }
+            }
+            idx += 1;
+        }
+        self.cgb_obj_synced = fetched as u8;
+    }
+
+    #[inline]
+    fn push_cgb_obj_tile(&mut self, pixels: [super::render::SpritePixel; TILE_PIXELS]) {
+        let idx = self.obj_fifo.len() / TILE_PIXELS;
+        self.obj_fifo.push_tile(pixels);
+        if usize::from(self.cgb_obj_synced) == idx {
+            self.stamp_cgb_obj_sprite(idx, &pixels);
+            self.cgb_obj_synced = (idx + 1) as u8;
+        }
+    }
+
     /// Tight CGB Drawing loop between `self.dot` and `stop` (strictly before
     /// `hblank_irq_dot`) when no fine-scroll or window-clip discard is active
     /// and no window transition can occur mid-span. Hoists line-invariant state,
@@ -602,13 +764,20 @@ impl Ppu {
         let obj_8x16 = self.lcdc & LCDC_OBJ_8X16 != 0;
         let obj_enabled = self.lcdc & LCDC_OBJ_ENABLE != 0;
         let bg_priority_master = self.lcdc & LCDC_BG_ENABLE != 0;
+        if obj_enabled {
+            self.sync_cgb_obj_line(self.obj_fifo.len() / TILE_PIXELS);
+        }
 
         while self.dot < stop {
             if self.pixel_x == win_x && win_x < WIDTH as u8 {
                 break;
             }
             if self.pixel_x as usize == WIDTH {
-                if !self.sprite_fetcher.busy() && self.next_sprite == self.sprite_count {
+                if !self.sprite_fetcher.busy()
+                    && (self.next_sprite == self.sprite_count
+                        || self.sprites[self.next_sprite].x
+                            > WIDTH as u8 + OAM_X_OFFSET as u8 + SPRITE_LOOKAHEAD as u8)
+                {
                     self.dot = stop;
                     break;
                 }
@@ -631,21 +800,21 @@ impl Ppu {
                         .min(limit_x.saturating_sub(self.pixel_x));
                     for _ in 0..pre_out {
                         let bg = self.bg_fifo.pop().unwrap();
-                        self.emit_cgb_pixel(line_idx, bg, fetched, obj_enabled, bg_priority_master);
+                        self.emit_cgb_pixel(line_idx, bg, obj_enabled, bg_priority_master);
                     }
                     let vram = &self.vram;
                     let read = |bank: u8, address: u16| {
                         vram[((bank as usize) * 0x2000) | (address as usize & 0x1FFF)]
                     };
                     let pixels = self.sprite_fetcher.finish(&read, obj_8x16);
-                    self.obj_fifo.push_tile(pixels);
+                    self.push_cgb_obj_tile(pixels);
                     fetched += 1;
                     if (self.pixel_x as usize) < WIDTH
                         && !(fetched < self.sprite_count
                             && self.sprites[fetched].x <= self.pixel_x + OAM_X_OFFSET as u8)
                         && let Some(bg) = self.bg_fifo.pop()
                     {
-                        self.emit_cgb_pixel(line_idx, bg, fetched, obj_enabled, bg_priority_master);
+                        self.emit_cgb_pixel(line_idx, bg, obj_enabled, bg_priority_master);
                     }
                     self.dot += u16::from(rem);
                     continue;
@@ -700,55 +869,33 @@ impl Ppu {
                         if self.tiles_pushed < LINE_TILES {
                             self.fetcher.restart(self.fetch_column);
                         }
-                        let base_x = self.pixel_x;
+                        let base_x = usize::from(self.pixel_x);
                         let bg_rgb565 = self.bg_palette.rgb565_table();
-                        if obj_enabled && fetched != 0 && self.sprites[fetched - 1].x > base_x {
+                        if obj_enabled
+                            && fetched != 0
+                            && usize::from(self.sprites[fetched - 1].x) > base_x
+                        {
                             let obj_rgb565 = self.obj_palette.rgb565_table();
                             for (dx, &bg) in bg_pixels[..out_count].iter().enumerate() {
-                                let px = base_x + dx as u8;
-                                let color = if self.sprites[fetched - 1].x > px {
-                                    let screen_x = px + OAM_X_OFFSET as u8;
-                                    let mut best: Option<(u8, super::render::SpritePixel)> = None;
-                                    let mut i = fetched;
-                                    while i > 0 {
-                                        i -= 1;
-                                        let sprite = self.sprites[i];
-                                        if sprite.x <= px {
-                                            break;
-                                        }
-                                        if sprite.x > screen_x {
-                                            continue;
-                                        }
-                                        let offset = usize::from(screen_x - sprite.x);
-                                        if let Some(pixel) =
-                                            self.obj_fifo.get(TILE_PIXELS * i + offset)
-                                            && pixel.shade != 0
-                                            && best.is_none_or(|(idx, _)| sprite.index < idx)
-                                        {
-                                            best = Some((sprite.index, pixel));
-                                        }
-                                    }
-                                    if let Some((_, obj)) = best
-                                        && (!bg_priority_master
-                                            || bg.shade == 0
-                                            || (!bg.priority && !obj.behind_background))
-                                    {
-                                        obj_rgb565[usize::from(obj.palette & 7) * 4
-                                            + usize::from(obj.shade & 3)]
-                                    } else {
-                                        bg_rgb565[usize::from(bg.palette & 7) * 4
-                                            + usize::from(bg.shade & 3)]
-                                    }
+                                let px = base_x + dx;
+                                let obj = self.cgb_obj_line[px];
+                                let color = if obj != 0
+                                    && (!bg_priority_master
+                                        || bg.shade == 0
+                                        || (!bg.priority && obj & 0x80 == 0))
+                                {
+                                    obj_rgb565[(obj & 0x1F) as usize]
                                 } else {
-                                    bg_rgb565[usize::from(bg.palette & 7) * 4
-                                        + usize::from(bg.shade & 3)]
+                                    bg_rgb565[((usize::from(bg.palette) & 7) << 2)
+                                        | (usize::from(bg.shade) & 3)]
                                 };
-                                self.frame[line_idx][usize::from(px)] = color;
+                                self.frame[line_idx][px] = color;
                             }
                         } else {
                             for (dx, &bg) in bg_pixels[..out_count].iter().enumerate() {
-                                self.frame[line_idx][usize::from(base_x) + dx] = bg_rgb565
-                                    [usize::from(bg.palette & 7) * 4 + usize::from(bg.shade & 3)];
+                                self.frame[line_idx][base_x + dx] =
+                                    bg_rgb565[((usize::from(bg.palette) & 7) << 2)
+                                        | (usize::from(bg.shade) & 3)];
                             }
                         }
                         self.advance_output(out_count as u8);
@@ -795,7 +942,7 @@ impl Ppu {
                     vram[((bank as usize) * 0x2000) | (address as usize & 0x1FFF)]
                 };
                 if let Some((_, pixels)) = self.sprite_fetcher.tick(&read, obj_8x16) {
-                    self.obj_fifo.push_tile(pixels);
+                    self.push_cgb_obj_tile(pixels);
                 }
             } else if self.next_sprite < self.sprite_count {
                 let due = (i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET)
@@ -825,7 +972,7 @@ impl Ppu {
                 self.work.detailed_pixels += 1;
                 self.work.pixels_after_sprite_start += u64::from(self.next_sprite != 0);
             }
-            self.emit_cgb_pixel(line_idx, bg, fetched, obj_enabled, bg_priority_master);
+            self.emit_cgb_pixel(line_idx, bg, obj_enabled, bg_priority_master);
         }
     }
 
@@ -834,48 +981,24 @@ impl Ppu {
         &mut self,
         line_idx: usize,
         bg: super::render::BgPixel,
-        fetched: usize,
         obj_enabled: bool,
         bg_priority_master: bool,
     ) {
-        let px = self.pixel_x;
-        let color = if obj_enabled && fetched != 0 && self.sprites[fetched - 1].x > px {
-            let screen_x = px + OAM_X_OFFSET as u8;
-            let mut best: Option<(u8, super::render::SpritePixel)> = None;
-            let mut i = fetched;
-            while i > 0 {
-                i -= 1;
-                let sprite = self.sprites[i];
-                if sprite.x <= px {
-                    break;
-                }
-                if sprite.x > screen_x {
-                    continue;
-                }
-                let offset = usize::from(screen_x - sprite.x);
-                if let Some(pixel) = self.obj_fifo.get(TILE_PIXELS * i + offset)
-                    && pixel.shade != 0
-                    && best.is_none_or(|(idx, _)| sprite.index < idx)
-                {
-                    best = Some((sprite.index, pixel));
-                }
-            }
-            if let Some((_, obj)) = best
-                && (!bg_priority_master
-                    || bg.shade == 0
-                    || (!bg.priority && !obj.behind_background))
-            {
-                self.obj_palette.rgb565_table()
-                    [usize::from(obj.palette & 7) * 4 + usize::from(obj.shade & 3)]
-            } else {
-                self.bg_palette.rgb565_table()
-                    [usize::from(bg.palette & 7) * 4 + usize::from(bg.shade & 3)]
-            }
+        let px = usize::from(self.pixel_x);
+        let obj = if obj_enabled && self.cgb_obj_synced != 0 {
+            self.cgb_obj_line[px]
+        } else {
+            0
+        };
+        let color = if obj != 0
+            && (!bg_priority_master || bg.shade == 0 || (!bg.priority && obj & 0x80 == 0))
+        {
+            self.obj_palette.rgb565_table()[(obj & 0x1F) as usize]
         } else {
             self.bg_palette.rgb565_table()
-                [usize::from(bg.palette & 7) * 4 + usize::from(bg.shade & 3)]
+                [((usize::from(bg.palette) & 7) << 2) | (usize::from(bg.shade) & 3)]
         };
-        self.frame[line_idx][usize::from(px)] = color;
+        self.frame[line_idx][px] = color;
         self.advance_output(1);
     }
 
@@ -899,8 +1022,13 @@ impl Ppu {
             return 0;
         }
         // Fetches are sorted by X. OAM X is also the exclusive end
-        // of an eight-pixel object, so batching can resume after it.
-        if self.next_sprite != 0 && self.sprites[self.next_sprite - 1].x > self.pixel_x {
+        // of an eight-pixel object, so DMG batching (and empty-FIFO
+        // first-tile batching) resumes after it; CGB steady-state
+        // batching can mix already-fetched sprites via `cgb_obj_line`.
+        if (self.dmg_pixels.is_some() || empty)
+            && self.next_sprite != 0
+            && self.sprites[self.next_sprite - 1].x > self.pixel_x
+        {
             return 0;
         }
         if self.window_active {
@@ -1202,16 +1330,50 @@ impl Ppu {
         let map_row_base = map_base | (map_row << 5);
         let unsigned_tiles = self.lcdc & LCDC_BG_UNSIGNED != 0;
         let bg_rgb565 = *self.bg_palette.rgb565_table();
+        let obj_end = if self.lcdc & LCDC_OBJ_ENABLE != 0 && self.next_sprite != 0 {
+            usize::from(self.sprites[self.next_sprite - 1].x).min(WIDTH)
+        } else {
+            0
+        };
+        let mix_obj = obj_end > usize::from(self.pixel_x);
+        if mix_obj {
+            self.sync_cgb_obj_line(self.obj_fifo.len() / TILE_PIXELS);
+        }
+        let bg_priority_master = self.lcdc & LCDC_BG_ENABLE != 0;
+        let obj_rgb565 = if mix_obj {
+            *self.obj_palette.rgb565_table()
+        } else {
+            [0; 32]
+        };
 
         let line = usize::from(self.line);
         let mut dst = usize::from(self.pixel_x);
         let frame_row = &mut self.frame[line];
 
         // Emit the seven pixels already queued in bg_fifo.
-        for i in 0..TILE_PIXELS - 1 {
-            let px = self.bg_fifo.peek(i);
-            frame_row[dst + i] =
-                bg_rgb565[((usize::from(px.palette) & 7) << 2) | (usize::from(px.shade) & 3)];
+        if mix_obj {
+            for i in 0..TILE_PIXELS - 1 {
+                let px = self.bg_fifo.peek(i);
+                let col_x = dst + i;
+                let obj = if col_x < obj_end {
+                    self.cgb_obj_line[col_x]
+                } else {
+                    0
+                };
+                frame_row[col_x] = if obj != 0
+                    && (!bg_priority_master || px.shade == 0 || (!px.priority && obj & 0x80 == 0))
+                {
+                    obj_rgb565[(obj & 0x1F) as usize]
+                } else {
+                    bg_rgb565[((usize::from(px.palette) & 7) << 2) | (usize::from(px.shade) & 3)]
+                };
+            }
+        } else {
+            for i in 0..TILE_PIXELS - 1 {
+                let px = self.bg_fifo.peek(i);
+                frame_row[dst + i] =
+                    bg_rgb565[((usize::from(px.palette) & 7) << 2) | (usize::from(px.shade) & 3)];
+            }
         }
         dst += TILE_PIXELS - 1;
 
@@ -1249,7 +1411,26 @@ impl Ppu {
             let flip_x = attr & ATTR_FLIP_X != 0;
 
             if t + 1 < count_usize {
-                if (low | high) == 0 {
+                if mix_obj && dst < obj_end {
+                    let bg_prio = attr & ATTR_PRIORITY != 0;
+                    for i in 0..TILE_PIXELS {
+                        let bit = if flip_x { i } else { 7 - i };
+                        let shade = ((low >> bit) & 1) | (((high >> bit) & 1) << 1);
+                        let col_x = dst + i;
+                        let obj = if col_x < obj_end {
+                            self.cgb_obj_line[col_x]
+                        } else {
+                            0
+                        };
+                        frame_row[col_x] = if obj != 0
+                            && (!bg_priority_master || shade == 0 || (!bg_prio && obj & 0x80 == 0))
+                        {
+                            obj_rgb565[(obj & 0x1F) as usize]
+                        } else {
+                            pal[usize::from(shade)]
+                        };
+                    }
+                } else if (low | high) == 0 {
                     frame_row[dst..dst + TILE_PIXELS].fill(pal[0]);
                 } else if flip_x {
                     let mut lo = low;
@@ -1279,7 +1460,20 @@ impl Ppu {
             } else {
                 let bit0 = if flip_x { 0 } else { 7 };
                 let idx0 = usize::from(((low >> bit0) & 1) | (((high >> bit0) & 1) << 1));
-                frame_row[dst] = pal[idx0];
+                let obj = if mix_obj && dst < obj_end {
+                    self.cgb_obj_line[dst]
+                } else {
+                    0
+                };
+                frame_row[dst] = if obj != 0
+                    && (!bg_priority_master
+                        || idx0 == 0
+                        || (attr & ATTR_PRIORITY == 0 && obj & 0x80 == 0))
+                {
+                    obj_rgb565[(obj & 0x1F) as usize]
+                } else {
+                    pal[idx0]
+                };
                 last_tile = tile_id;
                 last_attr = attr;
                 last_low = low;
@@ -1492,22 +1686,27 @@ impl Ppu {
         if self.lcdc & LCDC_OBJ_ENABLE == 0 {
             return;
         }
-        let height = if obj_8x16 { 16u8 } else { 8u8 };
-        for (entry, chunk) in self.oam.as_chunks::<OAM_ENTRY_BYTES>().0.iter().enumerate() {
-            let top = chunk[0].wrapping_sub(OAM_Y_OFFSET);
-            let row = line.wrapping_sub(top);
-            if row < height {
-                self.sprites[self.sprite_count] = Sprite {
-                    index: entry as u8,
-                    x: chunk[1],
-                    tile: chunk[2],
-                    attributes: chunk[3],
-                    row,
-                };
-                self.sprite_count += 1;
-                if self.sprite_count == MAX_SPRITES {
-                    break;
-                }
+        self.ensure_oam_mask(obj_8x16);
+        let mut bits = self.oam_line_mask[usize::from(line)];
+        if bits == 0 {
+            return;
+        }
+        let entries = self.oam.as_chunks::<OAM_ENTRY_BYTES>().0;
+        while bits != 0 {
+            let entry = bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            let [y, x, tile, attributes] = entries[entry];
+            let row = line.wrapping_sub(y.wrapping_sub(OAM_Y_OFFSET));
+            self.sprites[self.sprite_count] = Sprite {
+                index: entry as u8,
+                x,
+                tile,
+                attributes,
+                row,
+            };
+            self.sprite_count += 1;
+            if self.sprite_count == MAX_SPRITES {
+                break;
             }
         }
         if sort_by_x && self.sprite_count > 1 {

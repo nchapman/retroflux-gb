@@ -255,6 +255,24 @@ impl Bus {
         self.apu.drain_samples(max)
     }
 
+    /// Fast instruction/immediate fetch: ROM (`< 0x8000`) without active DMA
+    /// is the overwhelming common case; everything else falls back to `read`.
+    #[inline(always)]
+    pub fn fetch(&mut self, address: u16) -> u8 {
+        if address < 0x8000 && !self.dma.is_blocking() {
+            #[cfg(feature = "trace")]
+            let ticks = self.probe.as_ref().map(|probe| probe.ticks);
+            self.cpu_cycle_no_barrier();
+            let value = self.cartridge.read_rom(address);
+            #[cfg(feature = "trace")]
+            if let (Some(probe), Some(ticks)) = (&mut self.probe, ticks) {
+                probe.read(ticks, address, value);
+            }
+            return value;
+        }
+        self.read(address)
+    }
+
     #[inline(always)]
     pub fn read(&mut self, address: u16) -> u8 {
         #[cfg(feature = "trace")]
@@ -361,7 +379,7 @@ impl Bus {
             if self.dma.conflicts_with(address)
                 && let Some(index) = self.dma.current_index()
             {
-                self.ppu.oam[index] = value;
+                self.ppu.write_oam_byte(index, value);
                 return;
             }
             if (0xFE00..=0xFEFF).contains(&address) {

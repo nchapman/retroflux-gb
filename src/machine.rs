@@ -312,19 +312,7 @@ impl GameBoy {
                     }
                 }
             } else {
-                loop {
-                    self.cpu.step(&mut self.bus);
-                    if !core::mem::take(&mut self.cpu.ei_defer)
-                        && !self.cpu.halted
-                        && self.cpu.ime
-                        && let Some(vector) = self.bus.interrupts_mut().acknowledge()
-                    {
-                        self.cpu.service_interrupt(&mut self.bus, vector);
-                    }
-                    if self.cpu.halted || self.bus.dots() >= limit.min(self.bus.blit_next()) {
-                        break;
-                    }
-                }
+                self.cpu.run_until(&mut self.bus, limit);
             }
             let presented = self.bus.take_blit();
             let elapsed = self.dots() - start;

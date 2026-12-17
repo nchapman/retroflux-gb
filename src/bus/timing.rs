@@ -199,7 +199,7 @@ impl Bus {
             huc3.advance(elapsed);
         }
         if let Some((source, index)) = self.dma.step() {
-            self.ppu.oam[index] = self.peek_raw(source);
+            self.ppu.write_oam_byte(index, self.peek_raw(source));
         }
         if self.ppu.take_hdma_request() {
             let mut hdma = core::mem::take(&mut self.hdma);

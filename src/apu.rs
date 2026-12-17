@@ -1125,6 +1125,7 @@ impl Apu {
         });
 
         let (mut left, mut right) = self.mix();
+        let mut unclocked_noise_ticks = 0u64;
 
         while ticks != 0 {
             let sample = (sinc::PHASES - (self.now & (sinc::PHASES - 1))) as u32;
@@ -1141,9 +1142,6 @@ impl Apu {
             if sq2_audible {
                 span = span.min(self.square2.timer);
             }
-            if noise_audible {
-                span = u64::from(span).min(self.noise.timer) as u32;
-            }
 
             // A timer edge at the end of a tick changes the *next* mix.
             #[cfg(feature = "stats")]
@@ -1157,6 +1155,61 @@ impl Apu {
                 }
                 self.samples.push_back(sample_out);
             }
+
+            // When only the noise channel fires before `span` ends (all within
+            // the current 64-tick sample), step noise in a tight inner loop so
+            // the other channels and sequencer update only once at `span`.
+            let noise_elapsed = if noise_audible && noise_dac && self.noise.timer < u64::from(span)
+            {
+                let mut noise_now = self.now;
+                let end_now = self.now + u64::from(span);
+                let mut nt = self.noise.timer;
+                let n_vol = i16::from(self.noise.volume);
+                let n_l = if routes & 0x80 != 0 {
+                    n_vol * 2 * l_vol
+                } else {
+                    0
+                };
+                let n_r = if routes & 0x08 != 0 {
+                    n_vol * 2 * r_vol
+                } else {
+                    0
+                };
+                while noise_now + nt < end_now {
+                    noise_now += nt;
+                    nt = noise_period;
+                    let old_low = self.noise.lfsr & 1;
+                    self.noise.shift(nr43);
+                    let new_low = self.noise.lfsr & 1;
+                    if new_low != old_low {
+                        if new_low == 0 {
+                            left += n_l;
+                            right += n_r;
+                            noise_cur = n_vol;
+                        } else {
+                            left -= n_l;
+                            right -= n_r;
+                            noise_cur = 0;
+                        }
+                        #[cfg(feature = "stats")]
+                        if let Some(work) = &mut self.work {
+                            work.mix_changes += u64::from(self.sinc.last_input() != [left, right]);
+                        }
+                        self.sinc.push_mid_sample(
+                            (noise_now & (sinc::PHASES - 1)) as usize,
+                            [left, right],
+                        );
+                    }
+                    #[cfg(feature = "stats")]
+                    if let Some(work) = &mut self.work {
+                        work.spans += 1;
+                    }
+                }
+                self.noise.timer = nt;
+                end_now - noise_now
+            } else {
+                u64::from(span)
+            };
 
             self.now += u64::from(span);
             ticks -= span;
@@ -1257,34 +1310,35 @@ impl Apu {
                 }
             }
 
-            let elapsed = u64::from(span);
-            if self.noise.timer > elapsed {
-                self.noise.timer -= elapsed;
-            } else if self.noise.clocked {
-                while self.noise.timer <= elapsed {
-                    self.noise.shift(nr43);
-                    self.noise.timer += noise_period;
-                }
-                self.noise.timer -= elapsed;
-                if noise_dac && !sequencer_changed {
-                    let next = i16::from(if self.noise.lfsr & 1 == 0 {
-                        self.noise.volume
-                    } else {
-                        0
-                    });
-                    if next != noise_cur {
-                        let d = (next - noise_cur) * 2;
-                        noise_cur = next;
-                        if routes & 0x80 != 0 {
-                            left += d * l_vol;
-                        }
-                        if routes & 0x08 != 0 {
-                            right += d * r_vol;
+            if self.noise.clocked {
+                if self.noise.timer > noise_elapsed {
+                    self.noise.timer -= noise_elapsed;
+                } else {
+                    while self.noise.timer <= noise_elapsed {
+                        self.noise.shift(nr43);
+                        self.noise.timer += noise_period;
+                    }
+                    self.noise.timer -= noise_elapsed;
+                    if noise_dac && !sequencer_changed {
+                        let next = i16::from(if self.noise.lfsr & 1 == 0 {
+                            self.noise.volume
+                        } else {
+                            0
+                        });
+                        if next != noise_cur {
+                            let d = (next - noise_cur) * 2;
+                            noise_cur = next;
+                            if routes & 0x80 != 0 {
+                                left += d * l_vol;
+                            }
+                            if routes & 0x08 != 0 {
+                                right += d * r_vol;
+                            }
                         }
                     }
                 }
             } else {
-                self.noise.timer = noise_period - (elapsed - self.noise.timer) % noise_period;
+                unclocked_noise_ticks += noise_elapsed;
             }
 
             // SweepUnit schedules the calculation two ticks *after* the
@@ -1325,6 +1379,19 @@ impl Apu {
                     });
                     (left, right) = self.mix();
                 }
+            }
+        }
+        if unclocked_noise_ticks != 0 {
+            if self.noise.timer > unclocked_noise_ticks {
+                self.noise.timer -= unclocked_noise_ticks;
+            } else {
+                let after = unclocked_noise_ticks - self.noise.timer;
+                let rem = if noise_period.is_power_of_two() {
+                    after & (noise_period - 1)
+                } else {
+                    after % noise_period
+                };
+                self.noise.timer = noise_period - rem;
             }
         }
     }

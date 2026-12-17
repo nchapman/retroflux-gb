@@ -15,6 +15,7 @@ const INVALID: &[u8] = &[
 ];
 
 impl Cpu {
+    #[inline(always)]
     pub(super) fn execute(&mut self, opcode: u8, bus: &mut Bus) {
         match opcode {
             0x00 => {}
