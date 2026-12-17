@@ -11,6 +11,10 @@ run = "cargo test --locked --workspace"
 description = "Benchmark native SDK frames with A/V (synthetic or local GB/GBC paths)"
 run = "cargo run --locked --release --example bench --"
 
+[tasks.stats]
+description = "Count emulation work over the pinned local game sample (requires ROMs)"
+run = "cargo test --locked --release --features stats --test smoke -- --ignored --exact execution_work --nocapture"
+
 [tasks.coverage]
 description = "Measure native line and region coverage without ROMs (requires cargo-llvm-cov)"
 run = "cargo llvm-cov --locked -p retroflux-gb --all-features --lib --tests"
@@ -22,7 +26,7 @@ run = [
     "RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --all-features --no-deps",
     { task = "build" },
     { task = "test" },
-    "cargo test --locked --features trace --lib trace::tests",
+    "cargo test --locked --all-features --lib",
 ]
 
 [tasks."mooneye:fetch"]

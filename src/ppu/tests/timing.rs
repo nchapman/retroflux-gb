@@ -28,7 +28,7 @@ fn batches_match_dot_snapshots_including_partial_scans_and_multiple_frames() {
             for _ in elapsed..end {
                 reference.tick(&mut expected);
             }
-            batched.advance(end - elapsed, &mut actual);
+            batched.advance(Dots(end - elapsed), &mut actual);
             assert_eq!(actual, expected, "{model:?} dot {end}");
             assert!(
                 snapshot(&batched) == snapshot(&reference),
@@ -59,13 +59,30 @@ fn mid_tile_observations_match_the_dot_pipeline() {
                 *word = i as u16 * 433;
             }
             let mut actual = reference.clone();
+            let mut partitioned = reference.clone();
+            let mut partitioned_irq = Interrupts::default();
+            let mut horizons = [1, 7, 8, 9, 31, 131].into_iter().cycle();
             let mut expected_irq = Interrupts::default();
             let mut irq = Interrupts::default();
             for span in [93, 8, 43, 7, 67, 37, 201, 252] {
                 for _ in 0..span {
                     reference.tick(&mut expected_irq);
                 }
-                actual.advance(span, &mut irq);
+                actual.advance(Dots(span), &mut irq);
+                // Split the same bus interval at both PPU deadlines and
+                // unrelated horizons on either side of a tile boundary.
+                let mut remaining = span;
+                while remaining != 0 {
+                    let chunk = remaining
+                        .min(partitioned.dots_to_event())
+                        .min(horizons.next().unwrap());
+                    assert_ne!(chunk, 0);
+                    partitioned.advance(Dots(chunk), &mut partitioned_irq);
+                    remaining -= chunk;
+                }
+                assert_eq!(expected_irq, partitioned_irq);
+                assert!(snapshot(&partitioned) == snapshot(&reference));
+                assert!(partitioned.frame() == reference.frame());
                 assert!(
                     snapshot(&reference) == snapshot(&actual),
                     "{model:?} SCX={scroll} WX={window} dot={}",
@@ -77,8 +94,30 @@ fn mid_tile_observations_match_the_dot_pipeline() {
                 // refetching pixels already latched before the write.
                 reference.scy = reference.scy.wrapping_add(3);
                 actual.scy = reference.scy;
+                partitioned.scy = reference.scy;
             }
         }
+    }
+}
+
+#[test]
+fn deadlines_distinguish_draw_start_hblank_stat_and_hdma() {
+    for (model, lead) in [(Model::Dmg, 4), (Model::Cgb, 4), (Model::Cgb, 2)] {
+        let mut ppu = Ppu::new(model);
+        ppu.irq_lead = lead;
+        ppu.stat = STAT_HBLANK_INT;
+        let mut irq = Interrupts::default();
+        // Unscrolled line with no sprites or window. STAT leads mode 0
+        // and HDMA by one dot, independently of the line interrupt lead.
+        for deadline in [81, 252, 253, 456 - lead, 456] {
+            let span = ppu.dots_to_event();
+            assert_eq!(span, u32::from(deadline - ppu.dot));
+            irq.flagged = 0;
+            ppu.advance(Dots(span), &mut irq);
+            assert_eq!(irq.flagged & STAT != 0, deadline == 252);
+            assert_eq!(ppu.take_hdma_request(), deadline == 253);
+        }
+        assert_eq!((ppu.line, ppu.dot), (1, 0));
     }
 }
 
@@ -96,7 +135,7 @@ fn event_bounds_never_skip_an_interrupt_or_hdma_edge() {
             reference.write(0xFF41, stat, &mut irq);
             assert_eq!(reference.dots_to_event(), u32::MAX);
             let parked = snapshot(&reference);
-            reference.advance(u32::MAX, &mut irq);
+            reference.advance(Dots(u32::MAX), &mut irq);
             assert!(snapshot(&reference) == parked);
             reference.write_lcdc(0xb3, &mut irq, lead);
             assert!(reference.dots_to_event() > 1);
@@ -125,10 +164,10 @@ fn event_bounds_never_skip_an_interrupt_or_hdma_edge() {
                         "{model:?} {stat:#x}: {deadline} past {dot}"
                     );
                     let mut actual = Interrupts::default();
-                    batched.advance(dot - previous - 1, &mut actual);
+                    batched.advance(Dots(dot - previous - 1), &mut actual);
                     assert_eq!(actual.flagged, 0);
                     assert!(!batched.take_hdma_request());
-                    batched.advance(1, &mut actual);
+                    batched.advance(Dots(1), &mut actual);
                     assert_eq!(actual, irq);
                     assert_eq!(batched.take_hdma_request(), hdma);
                     previous = dot;

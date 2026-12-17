@@ -12,6 +12,78 @@ fn guest(model: Model, code: &[u8]) -> GameBoy {
     GameBoy::new(&image, ModelPreference::Force(model)).unwrap()
 }
 
+#[cfg(feature = "stats")]
+#[test]
+fn measuring_work_preserves_playback_and_counts_only_the_requested_frames() {
+    let mut measured = guest(Model::Dmg, &[0x76]); // HALT with LCD enabled
+    // Reach steady state before measuring one complete scan.
+    measured.advance_frame(Buttons::EMPTY);
+    measured.frame_audio();
+    let mut ordinary = measured.clone();
+    ordinary.advance_frame(Buttons::EMPTY);
+    ordinary.frame_audio();
+
+    let work = measured.measure_frames(1, Buttons::EMPTY);
+    assert_eq!(work.elapsed_dots, DOTS_PER_FRAME as u64);
+    assert_eq!(work.bus.halted_dots, work.elapsed_dots);
+    assert_eq!(work.instructions, 0);
+    assert!(work.bus.deadlines > 0);
+    assert_eq!(work.bus.early_barriers, 0);
+    // Retiring a blit can leave the previous prediction due, but nothing
+    // invalidated the window between these two presentations.
+    assert_eq!(work.bus.closed_windows, 0);
+    assert!(work.audio.flushes > 0 && work.audio.spans >= work.audio.flushes);
+    assert!(work.lcd.fast_tiles > 0);
+    assert!(work.lcd.detailed_dots >= work.lcd.detailed_pixels);
+    assert_eq!(
+        work.lcd.batched_pixels() + work.lcd.detailed_pixels,
+        (WIDTH * HEIGHT) as u64
+    );
+    assert_eq!(
+        measured.measure_frames(0, Buttons::EMPTY),
+        Default::default()
+    );
+
+    let mut expected = vec![0; GameBoy::SAVE_STATE_BYTES];
+    let mut actual = expected.clone();
+    ordinary.save_state(&mut expected).unwrap();
+    measured.save_state(&mut actual).unwrap();
+    assert!(actual == expected);
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn measuring_work_observes_sprite_fetches_and_audio_transitions() {
+    const LCDC: u16 = 0xff40;
+    const FIRST_SPRITE: u16 = 0xfe00;
+    const NR12: u16 = 0xff12;
+    const NR14: u16 = 0xff14;
+    let mut gb = guest(Model::Dmg, &[0x76]);
+    gb.bus.write(LCDC, 0);
+    gb.bus.write(FIRST_SPRITE, 16); // top of screen
+    gb.bus.write(FIRST_SPRITE + 1, 8); // left edge
+    gb.bus.write(LCDC, 0x93); // LCD, background and sprites enabled
+    gb.bus.write(NR12, 0xf0); // start pulse 1 at full volume
+    gb.bus.write(NR14, 0x80); // trigger
+    let work = gb.measure_frames(2, Buttons::EMPTY);
+    assert!(work.lcd.pixels_after_sprite_start > 0);
+    assert!(work.lcd.pixels_after_sprite_start < work.lcd.detailed_pixels);
+    assert!(work.audio.mix_changes > 0);
+    assert!(work.audio.mix_changes < work.audio.spans);
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn measuring_work_distinguishes_early_lcd_reads_from_deadlines() {
+    // LDH A,(LY); JR back. ROM fetches need no barriers.
+    let mut gb = guest(Model::Dmg, &[0xf0, 0x44, 0x18, 0xfc]);
+    let work = gb.measure_frames(1, Buttons::EMPTY);
+    assert!(work.bus.deadlines > 0);
+    assert!(work.bus.early_lcd_reads > 0);
+    assert_eq!(work.bus.early_barriers, work.bus.early_lcd_reads);
+    assert!(work.bus.synchronizations >= work.bus.early_barriers + work.bus.deadlines);
+}
+
 // Running to a distant horizon must agree with observing every instruction
 // and every halted M-cycle, including the entirety of a partially drawn line.
 #[test]

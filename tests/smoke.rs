@@ -66,6 +66,52 @@ fn load(sample: Sample) -> Vec<u8> {
     rom
 }
 
+/// Same warm-up and measured interval as the release libretro comparison.
+/// Tab-separated totals, not averages: ratios can be weighted across games.
+#[cfg(feature = "stats")]
+#[test]
+#[ignore = "mise run stats (needs the Desktop ROM set)"]
+fn execution_work() {
+    use retroflux_gb::Buttons;
+
+    const WARMUP_FRAMES: u32 = 120;
+    const MEASURED_FRAMES: u32 = FRAMES - WARMUP_FRAMES;
+    println!(concat!(
+        "frames\tdots\tinstructions\thalted_dots\tsyncs\tstall_spans\tdma_steps\tclosed_windows\tdeadlines\tearly_barriers\tearly_lcd_reads",
+        "\tbatched_pixels\tdetailed_pixels\tafter_sprite_start\tdetailed_dots",
+        "\taudio_flushes\tmix_spans\tmix_changes\tgame"
+    ));
+    for entry in sample() {
+        let mut gb = GameBoy::new(&load(entry), ModelPreference::Auto).expect("load");
+        gb.measure_frames(WARMUP_FRAMES, Buttons::EMPTY);
+        let work = gb.measure_frames(MEASURED_FRAMES, Buttons::EMPTY);
+        let counts = [
+            u64::from(MEASURED_FRAMES),
+            work.elapsed_dots,
+            work.instructions,
+            work.bus.halted_dots,
+            work.bus.synchronizations,
+            work.bus.stall_spans,
+            work.bus.dma_steps,
+            work.bus.closed_windows,
+            work.bus.deadlines,
+            work.bus.early_barriers,
+            work.bus.early_lcd_reads,
+            work.lcd.batched_pixels(),
+            work.lcd.detailed_pixels,
+            work.lcd.pixels_after_sprite_start,
+            work.lcd.detailed_dots,
+            work.audio.flushes,
+            work.audio.spans,
+            work.audio.mix_changes,
+        ];
+        for count in counts {
+            print!("{count}\t");
+        }
+        println!("{}", entry.zip);
+    }
+}
+
 #[test]
 fn sample_covers_every_mapper_and_both_models() {
     let lines: Vec<Sample> = sample().collect();

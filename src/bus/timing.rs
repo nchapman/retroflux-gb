@@ -4,15 +4,19 @@
 //! in an event queue. An I/O write invalidates the prediction. Settle the
 //! devices before returning to the host; the window is never serialized.
 
-use super::{Bus, CYCLES_PER_M_CYCLE};
+use super::{Access, Bus, CpuTicks, Dots};
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Window {
     /// Base dots through which all devices except audio have advanced.
     through: u64,
     /// First possible interaction, in absolute base dots. May be inside
     /// an M-cycle: devices see the exact edge; the CPU polls at its end.
     deadline: u64,
+    // An already-due blit can also leave deadline == through. Only an
+    // explicit closure counts as an invalidation in the work report.
+    #[cfg(feature = "stats")]
+    invalidated: bool,
 }
 
 impl Window {
@@ -20,6 +24,8 @@ impl Window {
         Self {
             through: now,
             deadline: now,
+            #[cfg(feature = "stats")]
+            invalidated: true,
         }
     }
 }
@@ -31,45 +37,48 @@ impl Bus {
         if self.dma.pending() || self.hdma.active() {
             // OAM writes can race sprite evaluation. HBlank DMA can stall
             // the very access that crosses mode 0. Retain M-cycle ordering.
-            return self.dots + u64::from(self.cycles_per_m_cycle());
+            return self.dots + u64::from(self.m_cycle_dots().0);
         }
-        let cpu_cycles = self
+        let cpu_deadline = self
             .timer
-            .cycles_to_interrupt()
-            .min(self.serial.cycles_to_interrupt());
-        let dots = self
-            .ppu
-            .dots_to_event()
-            .min(cpu_cycles.div_ceil(self.speed()));
+            .ticks_to_interrupt()
+            .min(self.serial.ticks_to_interrupt())
+            .dots_ceil(self.double_speed);
+        let dots = self.ppu.dots_to_event().min(cpu_deadline.0);
         // Blits continue even with the LCD off and bound the catch-up span.
         self.blit.next.min(self.dots + u64::from(dots))
     }
 
     #[inline]
-    fn elapse(&mut self, dots: u32) {
-        self.dots += u64::from(dots);
-        #[cfg(feature = "trace")]
-        let cycles = dots * self.speed();
+    fn elapse(&mut self, elapsed: Dots) {
+        self.dots += u64::from(elapsed.0);
         #[cfg(feature = "trace")]
         if let Some(probe) = &mut self.probe {
-            probe.ticks += u64::from(cycles);
+            probe.ticks += u64::from(elapsed.cpu_ticks(self.double_speed).0);
         }
     }
 
     /// A ROM fetch or plain RAM access cannot observe an intermediate
     /// device state. I/O, VRAM, OAM and cartridge data accesses always can.
     #[inline]
-    pub(super) fn cpu_cycle(&mut self, barrier: bool) -> u32 {
-        let step = self.cycles_per_m_cycle();
-        self.elapse(step);
-        if barrier || self.dots >= self.window.deadline {
+    pub(super) fn cpu_cycle(&mut self, access: Access) -> Dots {
+        let elapsed = self.m_cycle_dots();
+        self.elapse(elapsed);
+        if access.needs_barrier() || self.dots >= self.window.deadline {
+            #[cfg(feature = "stats")]
+            if self.dots < self.window.deadline {
+                self.work.early_barriers += 1;
+                if matches!(access, Access::Read(super::LCD_STATUS | super::LCD_LINE)) {
+                    self.work.early_lcd_reads += 1;
+                }
+            }
             self.synchronize();
         }
-        step
+        elapsed
     }
 
     pub fn idle(&mut self) {
-        let dots = self.cpu_cycle(false);
+        let dots = self.cpu_cycle(Access::Idle);
         self.apu.defer(dots);
     }
 
@@ -77,17 +86,21 @@ impl Bus {
     /// when a request was already pending on entry. Never skip a blit or
     /// the caller's execution horizon to reach a more distant interrupt.
     pub fn halt_until(&mut self, limit: u64) {
-        let step = self.cycles_per_m_cycle();
+        let m_cycle_dots = self.m_cycle_dots().0;
         let until = limit.min(self.window.deadline);
         let dots = if self.interrupts.pending() != 0 || until <= self.dots {
-            step
+            m_cycle_dots
         } else {
             let remaining = (until - self.dots) as u32;
-            remaining.div_ceil(step) * step
+            remaining.div_ceil(m_cycle_dots) * m_cycle_dots
         };
-        self.elapse(dots);
+        #[cfg(feature = "stats")]
+        {
+            self.work.halted_dots += u64::from(dots);
+        }
+        self.elapse(Dots(dots));
         self.synchronize();
-        self.apu.defer(dots);
+        self.apu.defer(Dots(dots));
     }
 
     /// Uninterruptible elapsed time (STOP and DMA stalls). Unlike HALT,
@@ -95,44 +108,72 @@ impl Bus {
     /// observe another device before the caller regains control.
     pub fn pass_dots(&mut self, dots: u32) {
         self.synchronize();
-        let step = self.cycles_per_m_cycle();
-        debug_assert!(dots.is_multiple_of(step));
+        let m_cycle_dots = self.m_cycle_dots().0;
+        debug_assert!(dots.is_multiple_of(m_cycle_dots));
         let mut remaining = dots;
         while remaining != 0 {
             let span = if self.dma.pending() || self.hdma.active() {
-                step
+                m_cycle_dots
             } else {
                 remaining
             };
-            self.elapse(span);
-            self.synchronize();
+            // A stall is explicit elapsed time, not a prediction. In
+            // particular, HDMA may be borrowing the bus inside a catch-up.
+            self.elapse(Dots(span));
+            #[cfg(feature = "stats")]
+            {
+                self.work.stall_spans += 1;
+            }
+            self.advance_devices(Dots(span));
             remaining -= span;
         }
-        self.apu.defer(dots);
+        self.apu.defer(Dots(dots));
     }
 
     /// Settle all due hardware in bus order before sampling a request or
     /// touching a device. Audio has its own cursor: its register accesses
     /// precede the tick for the current M-cycle, not follow it.
     pub fn synchronize(&mut self) {
-        let dots = (self.dots - self.window.through) as u32;
-        if dots == 0 {
+        let elapsed = Dots((self.dots - self.window.through) as u32);
+        if elapsed.0 == 0 {
             return;
         }
+        #[cfg(feature = "stats")]
+        {
+            if self.dma.pending() || self.hdma.active() {
+                self.work.dma_steps += 1;
+            } else if self.window.invalidated {
+                self.work.closed_windows += 1;
+            } else if self.window.deadline > self.window.through
+                && self.dots >= self.window.deadline
+            {
+                self.work.deadlines += 1;
+            }
+        }
+        self.advance_devices(elapsed);
+    }
+
+    fn advance_devices(&mut self, elapsed: Dots) {
+        debug_assert_eq!(self.dots - self.window.through, u64::from(elapsed.0));
         debug_assert!(
-            !(self.dma.pending() || self.hdma.active()) || dots == self.cycles_per_m_cycle()
+            !(self.dma.pending() || self.hdma.active()) || elapsed == self.m_cycle_dots()
         );
+        #[cfg(feature = "stats")]
+        {
+            self.work.synchronizations += 1;
+            self.window.invalidated = false;
+        }
         self.window.through = self.dots;
-        let cycles = dots * self.speed();
-        debug_assert!(cycles.is_multiple_of(CYCLES_PER_M_CYCLE));
-        self.ppu.advance(dots, &mut self.interrupts);
-        self.timer.tick(cycles, &mut self.interrupts);
-        self.serial.tick(cycles, &mut self.interrupts);
+        let ticks = elapsed.cpu_ticks(self.double_speed);
+        debug_assert!(ticks.0.is_multiple_of(CpuTicks::M_CYCLE.0));
+        self.ppu.advance(elapsed, &mut self.interrupts);
+        self.timer.advance(ticks, &mut self.interrupts);
+        self.serial.advance(ticks, &mut self.interrupts);
         if let Some(rtc) = self.cartridge.rtc_mut() {
-            rtc.tick(dots);
+            rtc.advance(elapsed);
         }
         if let Some(huc3) = self.cartridge.huc3_mut() {
-            huc3.tick(dots);
+            huc3.advance(elapsed);
         }
         if let Some((source, index)) = self.dma.step() {
             self.ppu.oam[index] = self.peek_raw(source);

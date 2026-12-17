@@ -577,6 +577,7 @@ impl crate::state::StateValue for MapperKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::Dots;
 
     fn header(cart_type: u8, ram_size_code: u8) -> Vec<u8> {
         let mut rom = vec![0u8; 32 * 1024];
@@ -643,7 +644,7 @@ mod tests {
         cart.write_rom(0x4000, 8);
         cart.write_ram(0xA000, 32);
         cart.write_rom(0x6000, 1);
-        cart.rtc_mut().unwrap().tick(4_194_305);
+        cart.rtc_mut().unwrap().advance(Dots(Dots::PER_SECOND + 1));
         let clock = cart.clock_bytes();
         cart.reset_mapper();
         assert_eq!(cart.clock_bytes(), clock);
@@ -674,7 +675,7 @@ mod tests {
         let mut bytes = cart.clock_bytes().unwrap();
         bytes[10..14].fill(0xFF);
         cart.restore_clock(&bytes);
-        cart.rtc_mut().unwrap().tick(1);
+        cart.rtc_mut().unwrap().advance(Dots(1));
         assert_eq!(cart.rtc().unwrap().current_seconds(), 1);
     }
 
@@ -778,7 +779,9 @@ mod tests {
         huc3_command(&mut cart, 0x40);
         huc3_command(&mut cart, 0x39);
         huc3_command(&mut cart, 0x61);
-        cart.huc3_mut().unwrap().tick(60 * 4_194_304 - 1);
+        cart.huc3_mut()
+            .unwrap()
+            .advance(Dots(60 * Dots::PER_SECOND - 1));
         round_trip(&mut cart);
         assert_eq!(cart.read_rom(0x4000), 2);
         assert_eq!(cart.read_ram(0xA000), 0xE1);
@@ -788,7 +791,7 @@ mod tests {
         cart.reset_mapper();
         assert_eq!(cart.read_rom(0x4000), 1);
         assert_eq!(cart.read_ram(0xA000), 0xFF);
-        cart.huc3_mut().unwrap().tick(1);
+        cart.huc3_mut().unwrap().advance(Dots(1));
         huc3_command(&mut cart, 0x60);
         assert_eq!(cart.huc3().unwrap().latched_time(), (10, 0));
         assert_eq!(huc3_command(&mut cart, 0x10), 0x9A);
@@ -829,13 +832,13 @@ mod tests {
         for kind in [0x10, 0xFE] {
             let mut cart = Cartridge::parse(&header(kind, 2)).unwrap();
             if let Some(rtc) = cart.rtc_mut() {
-                rtc.tick(1);
-                rtc.tick(u32::MAX);
+                rtc.advance(Dots(1));
+                rtc.advance(Dots(u32::MAX));
                 assert_eq!(rtc.current_seconds(), 4); // 1024 seconds
             } else {
                 let chip = cart.huc3_mut().unwrap();
-                chip.tick(1);
-                chip.tick(u32::MAX);
+                chip.advance(Dots(1));
+                chip.advance(Dots(u32::MAX));
                 huc3_command(&mut cart, 0x60);
                 assert_eq!(cart.huc3().unwrap().latched_time(), (17, 0));
             }
@@ -920,7 +923,7 @@ mod tests {
         cart.write_rom(0x0000, 0x0A);
         cart.write_rom(0x4000, 0x08);
         assert_eq!(cart.read_ram(0xA000), 0, "latched seconds");
-        cart.rtc_mut().unwrap().tick(4_194_304);
+        cart.rtc_mut().unwrap().advance(Dots(Dots::PER_SECOND));
         cart.write_rom(0x6000, 0x00);
         cart.write_rom(0x6000, 0x01);
         round_trip(&mut cart);

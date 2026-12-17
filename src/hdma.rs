@@ -119,7 +119,7 @@ impl Hdma {
         let mut copied = 0;
         'blocks: for _ in 0..blocks {
             for _ in 0..BLOCK {
-                let data = bus.dma_read(self.source);
+                let data = bus.hdma_source(self.source);
                 bus.ppu.dma_write_vram(self.destination, data);
                 self.source = self.source.wrapping_add(1);
                 self.destination = self.destination.wrapping_add(1);

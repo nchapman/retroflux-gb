@@ -10,6 +10,7 @@ use timing::Window;
 
 use crate::apu::Apu;
 use crate::cartridge::Cartridge;
+use crate::clock::{CpuTicks, Dots};
 use crate::dma::OamDma;
 use crate::hdma::Hdma;
 use crate::interrupt::{Interrupts, VBLANK};
@@ -20,12 +21,42 @@ use crate::serial::Serial;
 use crate::state::{Reader, StateError, StateValue, Writer};
 use crate::timer::Timer;
 
-/// CPU T-cycles per machine cycle at either speed.
-pub const CYCLES_PER_M_CYCLE: u32 = 4;
+const LCD_STATUS: u16 = 0xff41;
+const LCD_LINE: u16 = 0xff44;
+const APU_START: u16 = 0xff10;
+const APU_END: u16 = 0xff3f;
+const CGB_UNUSED_BYTES: usize = 6;
+const OAM_TAIL_BYTES: usize = 0x60;
+const HRAM_BYTES: usize = 0x7f;
 const WRAM_BANK_SIZE: usize = 0x1000;
 const WRAM_BANKS: usize = 8;
-/// Base-clock T-cycles the CPU is held after a CGB speed switch.
-const SPEED_SWITCH_DOTS: u32 = 8200;
+/// STOP stalls for 2050 normal-speed M-cycles regardless of the new rate.
+const SPEED_SWITCH_DOTS: u32 = 2050 * CpuTicks::M_CYCLE.dots_ceil(false).0;
+
+/// The CPU may run ahead only if the access can't observe a device or
+/// change its deadline. DMA overrides both cases at the machine deadline.
+#[derive(Clone, Copy)]
+enum Access {
+    Read(u16),
+    Write(u16),
+    Idle,
+}
+
+impl Access {
+    fn needs_barrier(self) -> bool {
+        match self {
+            Self::Idle => false,
+            // ROM reads are stable; writes may change the cartridge mapping.
+            Self::Read(0x0000..=0x7fff) => false,
+            // WRAM and its echo, then HRAM.
+            Self::Read(0xc000..=0xfdff | 0xff80..=0xfffe)
+            | Self::Write(0xc000..=0xfdff | 0xff80..=0xfffe) => false,
+            // IE reads are passive, but writes affect interrupt arbitration.
+            Self::Read(0xffff) => false,
+            _ => true,
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Bus {
@@ -39,13 +70,13 @@ pub struct Bus {
     hdma: Hdma,
     model: Model,
     /// CGB registers nothing is mapped to ($FF72-$FF77); plain RAM.
-    cgb_unused: [u8; 6],
+    cgb_unused: [u8; CGB_UNUSED_BYTES],
     /// Work RAM: bank 0 at $C000, a switchable bank at $D000 (always 1 on DMG).
     wram: Box<[u8; WRAM_BANK_SIZE * WRAM_BANKS]>,
     wram_bank: usize,
     // Gambatte exposes the rest of the OAM page as RAM on CGB.
-    oam_tail: [u8; 0x60],
-    hram: [u8; 0x7F],
+    oam_tail: [u8; OAM_TAIL_BYTES],
+    hram: [u8; HRAM_BYTES],
     /// CGB double speed.
     double_speed: bool,
     /// KEY1 bit 0: a speed switch is armed for the next STOP.
@@ -56,6 +87,8 @@ pub struct Bus {
     /// Base-clock dots since power-on; four per M-cycle, two at double speed.
     dots: u64,
     window: Window,
+    #[cfg(feature = "stats")]
+    pub(crate) work: crate::stats::BusWork,
     blit: BlitClock,
 }
 
@@ -71,18 +104,20 @@ impl Bus {
             dma: OamDma::post_boot(model),
             hdma: Hdma::default(),
             model,
-            cgb_unused: [0; 6],
+            cgb_unused: [0; CGB_UNUSED_BYTES],
             wram: Box::new([0; WRAM_BANK_SIZE * WRAM_BANKS]),
             wram_bank: 1,
-            oam_tail: [0; 0x60],
-            hram: [0; 0x7F],
+            oam_tail: [0; OAM_TAIL_BYTES],
+            hram: [0; HRAM_BYTES],
             double_speed: false,
             speed_switch_armed: false,
             apu: Apu::new(model),
             #[cfg(feature = "trace")]
             probe: None,
             dots: 0,
-            window: Window::default(),
+            window: Window::closed(0),
+            #[cfg(feature = "stats")]
+            work: Default::default(),
             blit: BlitClock::post_boot(model, 0),
         };
         bus.enter_post_boot_state();
@@ -127,17 +162,12 @@ impl Bus {
 
     /// Base-clock dots in one M-cycle right now: four at normal speed, two
     /// at double speed, where the CPU runs twice per dot.
-    fn cycles_per_m_cycle(&self) -> u32 {
-        CYCLES_PER_M_CYCLE / self.speed()
+    fn m_cycle_dots(&self) -> Dots {
+        CpuTicks::M_CYCLE.dots_ceil(self.double_speed)
     }
 
-    /// CPU cycles per base-clock dot: 1, or 2 in double speed.
-    fn speed(&self) -> u32 {
-        if self.double_speed { 2 } else { 1 }
-    }
-
-    /// Read for a DMA engine: VRAM and anything above work RAM read as $FF.
-    pub fn dma_read(&self, address: u16) -> u8 {
+    /// Read for CGB VRAM DMA (not OAM DMA): VRAM and anything above work RAM read as $FF.
+    pub fn hdma_source(&self, address: u16) -> u8 {
         if address & 0xE000 == 0x8000 || address > 0xFDFF {
             0xFF
         } else {
@@ -162,7 +192,6 @@ impl Bus {
             self.speed_switch_armed = false;
             self.blit
                 .speed_changed(self.dots, self.ppu.lcd_enabled(), self.double_speed);
-            // The CPU is held for 2050 M-cycles while the clock settles.
             self.pass_dots(SPEED_SWITCH_DOTS);
         }
     }
@@ -172,9 +201,8 @@ impl Bus {
     pub fn read(&mut self, address: u16) -> u8 {
         #[cfg(feature = "trace")]
         let ticks = self.probe.as_ref().map(|probe| probe.ticks);
-        let barrier = matches!(address, 0x8000..=0xbfff | 0xfe00..=0xff7f);
-        let step = self.cpu_cycle(barrier);
-        if (0xff10..=0xff3f).contains(&address) {
+        let elapsed = self.cpu_cycle(Access::Read(address));
+        if (APU_START..=APU_END).contains(&address) {
             self.apu.flush();
         }
         let value = self.peek(address);
@@ -182,7 +210,7 @@ impl Bus {
         if let (Some(probe), Some(ticks)) = (&mut self.probe, ticks) {
             probe.read(ticks, address, value);
         }
-        self.apu.defer(step);
+        self.apu.defer(elapsed);
         value
     }
 
@@ -192,10 +220,9 @@ impl Bus {
             probe.write(address, value);
         }
         let write_dot = self.dots;
-        let barrier = !matches!(address, 0xc000..=0xfdff | 0xff80..=0xfffe);
-        let step = self.cpu_cycle(barrier);
+        let elapsed = self.cpu_cycle(Access::Write(address));
         self.poke_at(address, value, write_dot);
-        self.apu.defer(step);
+        self.apu.defer(elapsed);
     }
 
     /// Read without advancing time, honouring an OAM DMA transfer in progress.
@@ -228,7 +255,8 @@ impl Bus {
         self.poke_raw_at(address, value, write_dot);
     }
 
-    /// Address decode without timing or DMA rules.
+    /// Mapped device view, also used for the OAM DMA source. Bypasses CPU
+    /// contention but not bank selection, register masks or LCD locks.
     pub fn peek_raw(&self, address: u16) -> u8 {
         match address {
             0x0000..=0x7FFF => self.cartridge.read_rom(address),
@@ -301,8 +329,8 @@ impl Bus {
             0xFF07 => self.timer.read_tac(),
             0xFF0F => self.interrupts.flagged | 0xE0,
             0xFF46 => self.dma.read_register(),
-            0xFF10..=0xFF3F => self.apu.read((address - 0xFF10) as usize),
-            0xFF44 => self.ppu.read_ly(self.double_speed),
+            APU_START..=APU_END => self.apu.read((address - APU_START) as usize),
+            LCD_LINE => self.ppu.read_ly(self.double_speed),
             0xFF40..=0xFF4B => self.ppu.read(address),
             0xFF4D if self.model.is_cgb() => {
                 0x7E | ((self.double_speed as u8) << 7) | self.speed_switch_armed as u8
@@ -333,11 +361,11 @@ impl Bus {
             0xFF06 => self.timer.write_tma(value),
             0xFF07 => self.timer.write_tac(value, &mut self.interrupts),
             0xFF0F => self.interrupts.flagged = value & 0x1F,
-            0xFF10..=0xFF3F => self.apu.write((address - 0xFF10) as usize, value),
+            APU_START..=APU_END => self.apu.write((address - APU_START) as usize, value),
             0xFF46 => self.dma.start(value),
             0xFF40 => {
                 let was_enabled = self.ppu.lcd_enabled();
-                let cycle_dots = self.cycles_per_m_cycle() as u16;
+                let cycle_dots = self.m_cycle_dots().0 as u16;
                 self.ppu.write_lcdc(value, &mut self.interrupts, cycle_dots);
                 let enabled = self.ppu.lcd_enabled();
                 if was_enabled != enabled {
@@ -350,7 +378,7 @@ impl Bus {
                     self.hdma = hdma;
                 }
             }
-            0xFF41..=0xFF4B => {
+            LCD_STATUS..=0xFF4B => {
                 self.ppu.write(address, value, &mut self.interrupts);
             }
             0xFF4D if self.model.is_cgb() => self.speed_switch_armed = value & 1 != 0,
@@ -410,11 +438,11 @@ impl Bus {
         + OamDma::STATE_BYTES
         + Hdma::STATE_BYTES
         + Model::SIZE
-        + 6 * u8::SIZE
+        + CGB_UNUSED_BYTES * u8::SIZE
         + WRAM_BANK_SIZE * WRAM_BANKS
         + u8::SIZE
-        + 0x60
-        + 0x7F
+        + OAM_TAIL_BYTES
+        + HRAM_BYTES
         + 2 * bool::SIZE
         + Apu::STATE_BYTES
         + 2 * u64::SIZE
@@ -457,15 +485,16 @@ impl Bus {
             return Err(StateError::DifferentModel);
         }
         self.cgb_unused = reader
-            .get_slice(6)?
+            .get_slice(CGB_UNUSED_BYTES)?
             .try_into()
             .map_err(|_| StateError::Corrupt)?;
         self.wram
             .copy_from_slice(reader.get_slice(WRAM_BANK_SIZE * WRAM_BANKS)?);
         let wram_bank = reader.get::<u8>()? as usize;
-        self.oam_tail.copy_from_slice(reader.get_slice(0x60)?);
+        self.oam_tail
+            .copy_from_slice(reader.get_slice(OAM_TAIL_BYTES)?);
         self.hram = reader
-            .get_slice(0x7F)?
+            .get_slice(HRAM_BYTES)?
             .try_into()
             .map_err(|_| StateError::Corrupt)?;
         self.double_speed = reader.get()?;
@@ -493,6 +522,8 @@ mod tests {
     use super::*;
     use crate::cartridge::Cartridge;
     use crate::dma::LENGTH;
+
+    mod timing;
 
     fn bus(model: Model) -> Bus {
         let mut rom = vec![0u8; 32 * 1024];

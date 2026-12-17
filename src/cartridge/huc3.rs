@@ -10,8 +10,7 @@
 //! registers are a file of nibbles: `$10-$15` hold the live clock (minutes
 //! of the day, then day number, 12 bits each), `$00-$05` a latched copy.
 
-/// Emulated T-cycles per second, the resolution the clock counts in.
-const CYCLES_PER_SECOND: u32 = 4_194_304;
+use crate::clock::Dots;
 /// Register file: live minutes and days, latched minutes and days.
 const LIVE: usize = 0x10;
 const LATCHED: usize = 0x00;
@@ -53,16 +52,17 @@ impl Mapping {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Huc3Clock {
     seconds: u8,
-    sub_second_cycles: u32,
+    sub_second_dots: u32,
 }
 
 impl Huc3Clock {
-    /// Advance by emulated cycles; returns the number of minute boundaries
+    /// Advance by base-clock dots; returns the number of minute boundaries
     /// crossed so the register file can be updated.
     fn tick(&mut self, dots: u32) -> u32 {
-        let cycles = u64::from(self.sub_second_cycles) + u64::from(dots);
-        self.sub_second_cycles = (cycles % u64::from(CYCLES_PER_SECOND)) as u32;
-        let seconds = u32::from(self.seconds) + (cycles / u64::from(CYCLES_PER_SECOND)) as u32;
+        let accumulated_dots = u64::from(self.sub_second_dots) + u64::from(dots);
+        self.sub_second_dots = (accumulated_dots % u64::from(Dots::PER_SECOND)) as u32;
+        let seconds =
+            u32::from(self.seconds) + (accumulated_dots / u64::from(Dots::PER_SECOND)) as u32;
         self.seconds = (seconds % 60) as u8;
         seconds / 60
     }
@@ -150,7 +150,7 @@ impl Huc3 {
     }
 
     /// Advance the clock, bumping the live counters at each minute.
-    pub fn tick(&mut self, dots: u32) {
+    pub fn advance(&mut self, Dots(dots): Dots) {
         for _ in 0..self.clock.tick(dots) {
             let mut minutes = self.read_12bit(LIVE);
             let mut days = self.read_12bit(LIVE + 3);
@@ -247,7 +247,7 @@ impl Huc3 {
         let mut bytes = Vec::with_capacity(0x100 + 8);
         bytes.extend_from_slice(&self.registers);
         bytes.push(self.clock.seconds);
-        bytes.extend_from_slice(&self.clock.sub_second_cycles.to_le_bytes());
+        bytes.extend_from_slice(&self.clock.sub_second_dots.to_le_bytes());
         bytes.extend_from_slice(&[self.command, self.data, self.address]);
         bytes
     }
@@ -262,8 +262,8 @@ impl Huc3 {
             *register &= 0x0F;
         }
         self.clock.seconds = bytes[0x100] % 60;
-        self.clock.sub_second_cycles =
-            u32::from_le_bytes(bytes[0x101..0x105].try_into().unwrap()) % CYCLES_PER_SECOND;
+        self.clock.sub_second_dots =
+            u32::from_le_bytes(bytes[0x101..0x105].try_into().unwrap()) % Dots::PER_SECOND;
         self.command = bytes[0x105] & 7;
         self.data = bytes[0x106] & 0x0F;
         self.address = bytes[0x107];
@@ -288,7 +288,7 @@ impl Huc3 {
         }
         writer.put_slice(&self.registers);
         writer.put(self.clock.seconds);
-        writer.put(self.clock.sub_second_cycles);
+        writer.put(self.clock.sub_second_dots);
         Self::STATE_BYTES
     }
 
@@ -301,12 +301,12 @@ impl Huc3 {
         self.address = reader.get()?;
         self.registers = reader.get()?;
         self.clock.seconds = reader.get()?;
-        self.clock.sub_second_cycles = reader.get()?;
+        self.clock.sub_second_dots = reader.get()?;
         if self.command > 7
             || self.data > 0x0F
             || self.registers.iter().any(|&value| value > 0x0F)
             || self.clock.seconds >= 60
-            || self.clock.sub_second_cycles >= CYCLES_PER_SECOND
+            || self.clock.sub_second_dots >= Dots::PER_SECOND
         {
             return Err(StateError::Corrupt);
         }
@@ -363,7 +363,7 @@ mod tests {
         let mut huc3 = Huc3::default();
         // 10:01 on day 3.
         for _ in 0..3 * 86_400 + 601 * 60 {
-            huc3.tick(4_194_304);
+            huc3.advance(Dots(Dots::PER_SECOND));
         }
         assert_eq!((huc3.read_12bit(LIVE), huc3.read_12bit(LIVE + 3)), (601, 3));
         assert_eq!(huc3.latched_time(), (0, 0), "nothing latched yet");
@@ -396,7 +396,7 @@ mod tests {
     fn chip_round_trips_through_bytes() {
         let mut huc3 = chip(0x0B);
         huc3.write_register(0x43);
-        huc3.tick(4_194_304 * 61);
+        huc3.advance(Dots(Dots::PER_SECOND * 61));
         let mut restored = Huc3::default();
         restored.restore(&huc3.to_bytes());
         assert_eq!(restored.to_bytes(), huc3.to_bytes());

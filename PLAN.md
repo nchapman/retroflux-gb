@@ -56,6 +56,7 @@ mise trust
 mise install
 mise run check     # fmt, Clippy, build both crates, ordinary tests; no ROMs
 mise run bench     # release SDK timing and digests; synthetic workloads, no ROMs
+mise run stats     # untimed hardware work counts; needs local 15-game sample
 mise run verify    # regression gates; needs sibling source, frontend and local sample
 mise run compare   # separate strict differential on acid2 and a battery ROM
 ```

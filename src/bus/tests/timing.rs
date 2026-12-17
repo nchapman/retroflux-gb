@@ -1,0 +1,196 @@
+//! The CPU can sample IF and contend with DMA without an I/O barrier.
+//! Compare those observations before settling, then compare all device phases.
+
+use super::{Bus, bus};
+use crate::interrupt::{SERIAL, STAT, TIMER, VBLANK};
+use crate::state::Writer;
+use crate::{DOTS_PER_FRAME, Model};
+
+const NORMAL_DOTS_PER_M_CYCLE: u64 = 4;
+const DOUBLE_SPEED_DOTS_PER_M_CYCLE: u64 = 2;
+const LCDC: u16 = 0xff40;
+const LCD_ON: u8 = 0x91;
+const KEY1: u16 = 0xff4d;
+const IF: u16 = 0xff0f;
+const TIMA: u16 = 0xff05;
+const TAC: u16 = 0xff07;
+const FAST_TIMER: u8 = 0x05;
+const SC: u16 = 0xff02;
+const INTERNAL_CLOCK: u8 = 0x81;
+const FAST_INTERNAL_CLOCK: u8 = 0x83;
+
+fn snapshot(bus: &mut Bus) -> Vec<u8> {
+    bus.synchronize();
+    let mut bytes = vec![0; Bus::STATE_BYTES];
+    bus.save(&mut Writer::new(&mut bytes));
+    bytes
+}
+
+fn assert_settled_eq(actual: &mut Bus, reference: &mut Bus) {
+    let actual = snapshot(actual);
+    let expected = snapshot(reference);
+    assert_eq!(
+        actual.iter().zip(expected).position(|(&a, b)| a != b),
+        None,
+        "first different snapshot byte at dot {}",
+        reference.dots()
+    );
+}
+
+fn check_next_request(normal: &mut Bus, request: u8) {
+    let mut eager = normal.clone();
+    let mut split = normal.clone();
+    let start_dots = normal.dots();
+    assert_eq!(normal.interrupts().flagged & request, 0);
+    let mut elapsed_m_cycles = 0usize;
+    while eager.interrupts().flagged & request == 0 {
+        assert!(
+            eager.dots() - start_dots < DOTS_PER_FRAME as u64,
+            "missing IF {request:#04x}"
+        );
+        eager.idle();
+        eager.synchronize();
+        normal.idle();
+        elapsed_m_cycles += 1;
+        assert_eq!(
+            normal.interrupts(),
+            eager.interrupts(),
+            "dot {}",
+            normal.dots()
+        );
+    }
+
+    // Replay with a host return one M-cycle before the observed edge.
+    for _ in 1..elapsed_m_cycles {
+        split.idle();
+    }
+    split.synchronize();
+    assert_eq!(split.interrupts().flagged & request, 0);
+    split.idle();
+    assert_eq!(split.interrupts(), eager.interrupts());
+    assert_settled_eq(&mut split, &mut eager);
+    assert_settled_eq(normal, &mut eager);
+}
+
+#[test]
+fn timer_reload_and_serial_completion_are_visible_without_an_io_read() {
+    const TWO_TICKS_TO_OVERFLOW: u8 = 0xfe;
+    for (model, double_speed) in [(Model::Dmg, false), (Model::Cgb, false), (Model::Cgb, true)] {
+        let mut normal = bus(model);
+        if double_speed {
+            normal.write(KEY1, 1);
+            normal.speed_switch_requested();
+        }
+        normal.write(IF, 0);
+        normal.write(
+            SC,
+            if model.is_cgb() {
+                FAST_INTERNAL_CLOCK
+            } else {
+                INTERNAL_CLOCK
+            },
+        );
+        normal.write(TAC, FAST_TIMER);
+        // Shorten the timer deadline while a serial byte is in flight.
+        normal.write(TIMA, TWO_TICKS_TO_OVERFLOW);
+        check_next_request(&mut normal, TIMER);
+        check_next_request(&mut normal, SERIAL);
+    }
+}
+
+#[test]
+fn lcd_requests_are_visible_without_reading_stat() {
+    const STAT_CONTROL: u16 = 0xff41;
+    const HBLANK_IRQ: u8 = 0x08;
+    for model in [Model::Dmg, Model::Cgb] {
+        let mut normal = bus(model);
+        normal.write(LCDC, 0);
+        normal.write(STAT_CONTROL, HBLANK_IRQ);
+        normal.write(LCDC, LCD_ON);
+        normal.write(IF, 0);
+        check_next_request(&mut normal, STAT);
+        check_next_request(&mut normal, VBLANK);
+    }
+}
+
+#[test]
+fn speed_switch_settles_deferred_cycles_at_the_old_rate() {
+    const DEFERRED_M_CYCLES: usize = 7;
+    let mut normal = bus(Model::Cgb);
+    normal.write(LCDC, 0);
+    normal.write(TAC, FAST_TIMER);
+    for expected_dots in [DOUBLE_SPEED_DOTS_PER_M_CYCLE, NORMAL_DOTS_PER_M_CYCLE] {
+        normal.write(KEY1, 1);
+        let mut eager = normal.clone();
+        for _ in 0..DEFERRED_M_CYCLES {
+            normal.idle();
+            eager.idle();
+            eager.synchronize();
+        }
+        normal.speed_switch_requested();
+        eager.speed_switch_requested();
+        assert_settled_eq(&mut normal, &mut eager);
+        let before = normal.dots();
+        normal.idle();
+        assert_eq!(normal.dots() - before, expected_dots);
+    }
+}
+
+#[cfg(feature = "stats")]
+#[test]
+fn hblank_stall_does_not_reopen_an_invalidated_window() {
+    const HDMA5: u16 = 0xff55;
+    const ONE_HBLANK_BLOCK: u8 = 0x80;
+    const TRANSFER_COMPLETE: u8 = 0xff;
+    let mut cgb = bus(Model::Cgb);
+    cgb.write(HDMA5, ONE_HBLANK_BLOCK);
+    let before = cgb.work;
+    while cgb.peek(HDMA5) != TRANSFER_COMPLETE {
+        assert!(cgb.dots() < DOTS_PER_FRAME as u64);
+        cgb.idle();
+    }
+    // Each M-cycle while armed is a DMA step. The nested block stall
+    // is one more synchronization, not an invalidation or a deadline.
+    let dma_steps = cgb.work.dma_steps - before.dma_steps;
+    assert!(dma_steps > 0);
+    assert_eq!(
+        cgb.work.synchronizations - before.synchronizations,
+        dma_steps + 1
+    );
+    assert_eq!(cgb.work.stall_spans - before.stall_spans, 1);
+    assert_eq!(cgb.work.closed_windows, before.closed_windows);
+    assert_eq!(cgb.work.deadlines, before.deadlines);
+}
+
+#[test]
+fn non_barrier_reads_observe_dma_contention_and_hblank_stalls() {
+    const WRAM: u16 = 0xc000;
+    const CONTENDED_ADDRESS: u16 = WRAM + 1;
+    const OAM_DMA: u16 = 0xff46;
+    const HDMA5: u16 = 0xff55;
+    const ONE_HBLANK_BLOCK: u8 = 0x80;
+    const START_DELAY_M_CYCLES: usize = 2;
+    let mut normal = bus(Model::Cgb);
+    normal.write(LCDC, 0);
+    for offset in 0..crate::dma::LENGTH {
+        normal.write(WRAM + u16::from(offset), offset);
+    }
+    normal.write(LCDC, LCD_ON);
+    normal.write(HDMA5, ONE_HBLANK_BLOCK);
+    normal.write(OAM_DMA, (WRAM >> 8) as u8);
+    let mut eager = normal.clone();
+    let start_dots = normal.dots();
+    let span_m_cycles = START_DELAY_M_CYCLES + usize::from(crate::dma::LENGTH);
+    for m_cycle in 1..=span_m_cycles {
+        eager.idle();
+        eager.synchronize();
+        assert_eq!(
+            normal.read(CONTENDED_ADDRESS),
+            eager.peek(CONTENDED_ADDRESS),
+            "M-cycle {m_cycle}"
+        );
+        assert_eq!(normal.dots(), eager.dots(), "M-cycle {m_cycle}");
+    }
+    assert!(normal.dots() - start_dots > span_m_cycles as u64 * NORMAL_DOTS_PER_M_CYCLE);
+    assert_settled_eq(&mut normal, &mut eager);
+}

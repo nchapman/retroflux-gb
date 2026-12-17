@@ -4,8 +4,7 @@
 //! The clock advances by emulated time, which keeps tests deterministic. It
 //! does not catch up on wall-clock time spent with the console off.
 
-/// Emulated T-cycles per second, the resolution the clock counts in.
-const CYCLES_PER_SECOND: u32 = 4_194_304;
+use crate::clock::Dots;
 
 /// Indices into the five-register file: seconds, minutes, hours, day-low,
 /// day-high (bit 0 = day bit 8, bit 6 = halted, bit 7 = day overflow).
@@ -18,7 +17,7 @@ use crate::state::{Reader, StateError, StateValue, Writer};
 pub struct Rtc {
     live: [u8; 5],
     latched: [u8; 5],
-    sub_second_cycles: u32,
+    sub_second_dots: u32,
     latch_write: u8,
 }
 
@@ -33,14 +32,14 @@ impl Rtc {
         self.live[SECONDS]
     }
 
-    /// Advance by emulated cycles unless halted.
-    pub fn tick(&mut self, dots: u32) {
+    /// Advance by base-clock dots unless halted.
+    pub fn advance(&mut self, Dots(dots): Dots) {
         if self.halted() {
             return;
         }
-        let cycles = u64::from(self.sub_second_cycles) + u64::from(dots);
-        self.sub_second_cycles = (cycles % u64::from(CYCLES_PER_SECOND)) as u32;
-        for _ in 0..cycles / u64::from(CYCLES_PER_SECOND) {
+        let accumulated_dots = u64::from(self.sub_second_dots) + u64::from(dots);
+        self.sub_second_dots = (accumulated_dots % u64::from(Dots::PER_SECOND)) as u32;
+        for _ in 0..accumulated_dots / u64::from(Dots::PER_SECOND) {
             self.tick_second();
         }
     }
@@ -84,7 +83,7 @@ impl Rtc {
                 let index = (bank - 8) as usize;
                 self.live[index] = value;
                 if index == SECONDS {
-                    self.sub_second_cycles = 0;
+                    self.sub_second_dots = 0;
                 }
                 Some(())
             }
@@ -108,7 +107,7 @@ impl Rtc {
         let mut bytes = [0u8; 16];
         bytes[0..5].copy_from_slice(&self.live);
         bytes[5..10].copy_from_slice(&self.latched);
-        bytes[10..14].copy_from_slice(&self.sub_second_cycles.to_le_bytes());
+        bytes[10..14].copy_from_slice(&self.sub_second_dots.to_le_bytes());
         bytes[14] = self.latch_write;
         bytes
     }
@@ -118,13 +117,13 @@ impl Rtc {
             return;
         }
         self.decode(bytes);
-        self.sub_second_cycles %= CYCLES_PER_SECOND;
+        self.sub_second_dots %= Dots::PER_SECOND;
     }
 
     fn decode(&mut self, bytes: &[u8]) {
         self.live.copy_from_slice(&bytes[0..5]);
         self.latched.copy_from_slice(&bytes[5..10]);
-        self.sub_second_cycles = u32::from_le_bytes(bytes[10..14].try_into().unwrap());
+        self.sub_second_dots = u32::from_le_bytes(bytes[10..14].try_into().unwrap());
         self.latch_write = bytes[14];
     }
 }
@@ -218,7 +217,7 @@ impl Mbc3 {
         let clock = reader.get_slice(16)?;
         if let Some(rtc) = &mut self.rtc {
             rtc.decode(clock);
-            if rtc.sub_second_cycles >= CYCLES_PER_SECOND {
+            if rtc.sub_second_dots >= Dots::PER_SECOND {
                 return Err(StateError::Corrupt);
             }
         }

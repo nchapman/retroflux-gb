@@ -17,6 +17,7 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+stats = []
 trace = ["dep:retroflux-trace"]
 
 [[example]]

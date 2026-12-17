@@ -6,6 +6,7 @@
 //! tick TIMA. On overflow TIMA reads as zero for four T-cycles, then reloads
 //! from TMA and requests a timer interrupt.
 
+use crate::clock::CpuTicks;
 use crate::interrupt::{Interrupts, TIMER};
 use crate::state::{Reader, StateError, StateValue, Writer};
 
@@ -13,7 +14,11 @@ use crate::state::{Reader, StateError, StateValue, Writer};
 /// 4096 Hz, 262144 Hz, 65536 Hz and 16384 Hz respectively.
 const COUNTER_BITS: [u16; 4] = [9, 3, 5, 7];
 /// TIMA stays at zero this many T-cycles before reloading from TMA.
-const RELOAD_DELAY: u32 = 4;
+const RELOAD_DELAY_TICKS: u32 = 4;
+const TIMA_MODULUS: u32 = 1 << u8::BITS;
+const TAC_ENABLE: u8 = 1 << 2;
+const TAC_CLOCK_SELECT: u8 = 0b11;
+const TAC_MASK: u8 = TAC_ENABLE | TAC_CLOCK_SELECT;
 
 #[derive(Clone, Debug, Default)]
 pub struct Timer {
@@ -24,7 +29,7 @@ pub struct Timer {
     /// Falling-edge detector state: was the selected, enabled bit high?
     edge_was_high: bool,
     /// T-cycles left before an overflowed TIMA reloads; zero when not reloading.
-    reload_in: u32,
+    reload_ticks_left: u32,
 }
 
 /// Value of the free-running counter when the DMG boot ROM hands over to
@@ -52,60 +57,62 @@ impl Timer {
     }
 
     pub fn read_tac(&self) -> u8 {
-        self.tac | 0xF8
+        self.tac | !TAC_MASK
     }
 
     /// Distance in CPU T-cycles, not LCD dots. A write can move the
     /// deadline, including starting a reload while disabling the clock.
-    pub fn cycles_to_interrupt(&self) -> u32 {
-        if self.reload_in != 0 {
-            self.reload_in
-        } else if self.tac & 4 != 0 {
-            self.cycles_to_overflow() + RELOAD_DELAY
+    pub fn ticks_to_interrupt(&self) -> CpuTicks {
+        CpuTicks(if self.reload_ticks_left != 0 {
+            self.reload_ticks_left
+        } else if self.tac & TAC_ENABLE != 0 {
+            self.ticks_to_overflow() + RELOAD_DELAY_TICKS
         } else {
             u32::MAX
-        }
+        })
     }
 
     fn period(&self) -> u32 {
-        2 << COUNTER_BITS[(self.tac & 3) as usize]
+        // A falling edge comes once per complete high/low period.
+        let bit = COUNTER_BITS[(self.tac & TAC_CLOCK_SELECT) as usize];
+        1 << (bit + 1)
     }
 
-    fn cycles_to_overflow(&self) -> u32 {
+    fn ticks_to_overflow(&self) -> u32 {
         let period = self.period();
-        (256 - u32::from(self.tima)) * period - (u32::from(self.counter) & (period - 1))
+        (TIMA_MODULUS - u32::from(self.tima)) * period - (u32::from(self.counter) & (period - 1))
     }
 
     /// Count falling edges arithmetically between overflows. Keep the
     /// four-cycle reload window literal: a DIV/TAC write can put another
     /// falling edge inside it, even on the reload cycle itself.
-    pub fn tick(&mut self, mut cycles: u32, interrupts: &mut Interrupts) {
-        while cycles != 0 {
-            if self.reload_in != 0 {
+    pub fn advance(&mut self, CpuTicks(mut ticks): CpuTicks, interrupts: &mut Interrupts) {
+        while ticks != 0 {
+            if self.reload_ticks_left != 0 {
                 self.counter = self.counter.wrapping_add(1);
-                self.reload_in -= 1;
-                if self.reload_in == 0 {
+                self.reload_ticks_left -= 1;
+                if self.reload_ticks_left == 0 {
                     self.tima = self.tma;
                     interrupts.request(TIMER);
                 }
                 self.detect_edge(interrupts);
-                cycles -= 1;
-            } else if self.tac & 4 == 0 {
-                self.counter = self.counter.wrapping_add(cycles as u16);
+                ticks -= 1;
+            } else if self.tac & TAC_ENABLE == 0 {
+                self.counter = self.counter.wrapping_add(ticks as u16);
                 return;
             } else {
                 let period = self.period();
                 let phase = u32::from(self.counter) & (period - 1);
-                let span = cycles.min(self.cycles_to_overflow());
+                let span = ticks.min(self.ticks_to_overflow());
                 let edges = (phase + span) / period;
                 self.counter = self.counter.wrapping_add(span as u16);
                 self.edge_was_high = self.input_high();
                 let tima = u32::from(self.tima) + edges;
                 self.tima = tima as u8;
-                if tima == 256 {
-                    self.reload_in = RELOAD_DELAY;
+                if tima == TIMA_MODULUS {
+                    self.reload_ticks_left = RELOAD_DELAY_TICKS;
                 }
-                cycles -= span;
+                ticks -= span;
             }
         }
     }
@@ -117,7 +124,7 @@ impl Timer {
 
     pub fn write_tima(&mut self, value: u8) {
         // A write during the reload window is lost; the reload wins.
-        if self.reload_in == 0 {
+        if self.reload_ticks_left == 0 {
             self.tima = value;
         }
     }
@@ -128,12 +135,12 @@ impl Timer {
     }
 
     pub fn write_tac(&mut self, value: u8, interrupts: &mut Interrupts) {
-        self.tac = value & 0x07;
+        self.tac = value & TAC_MASK;
         self.detect_edge(interrupts);
     }
 
     fn input_high(&self) -> bool {
-        self.tac & 4 != 0 && u32::from(self.counter) & (self.period() / 2) != 0
+        self.tac & TAC_ENABLE != 0 && u32::from(self.counter) & (self.period() / 2) != 0
     }
 
     /// TIMA ticks when the selected bit of the counter, gated by the enable
@@ -150,7 +157,7 @@ impl Timer {
         match self.tima {
             0xFF => {
                 self.tima = 0;
-                self.reload_in = RELOAD_DELAY;
+                self.reload_ticks_left = RELOAD_DELAY_TICKS;
             }
             value => self.tima = value + 1,
         }
@@ -166,7 +173,7 @@ impl Timer {
         writer.put(self.tma);
         writer.put(self.tac);
         writer.put(self.edge_was_high);
-        writer.put(self.reload_in);
+        writer.put(self.reload_ticks_left);
     }
 
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
@@ -175,8 +182,10 @@ impl Timer {
         self.tma = reader.get()?;
         self.tac = reader.get()?;
         self.edge_was_high = reader.get()?;
-        self.reload_in = reader.get()?;
-        if self.tac > 7 || self.reload_in > RELOAD_DELAY || self.edge_was_high != self.input_high()
+        self.reload_ticks_left = reader.get()?;
+        if self.tac > TAC_MASK
+            || self.reload_ticks_left > RELOAD_DELAY_TICKS
+            || self.edge_was_high != self.input_high()
         {
             return Err(StateError::Corrupt);
         }
@@ -194,15 +203,15 @@ mod tests {
             let mut irq = Interrupts::default();
             let mut timer = Timer::post_boot();
             timer.write_tac(tac, &mut irq);
-            let deadline = timer.cycles_to_interrupt();
-            timer.tick(deadline - 1, &mut irq);
+            let deadline = timer.ticks_to_interrupt().0;
+            timer.advance(CpuTicks(deadline - 1), &mut irq);
             assert_eq!(irq.flagged, 0);
-            assert_eq!(timer.cycles_to_interrupt(), 1);
+            assert_eq!(timer.ticks_to_interrupt().0, 1);
             timer.write_tac(0, &mut irq);
-            assert_eq!(timer.cycles_to_interrupt(), 1);
-            timer.tick(1, &mut irq);
+            assert_eq!(timer.ticks_to_interrupt().0, 1);
+            timer.advance(CpuTicks(1), &mut irq);
             assert_eq!(irq.flagged, TIMER);
-            assert_eq!(timer.cycles_to_interrupt(), u32::MAX);
+            assert_eq!(timer.ticks_to_interrupt().0, u32::MAX);
         }
     }
 
@@ -225,12 +234,12 @@ mod tests {
                 }
             }
             let span = if i % 2 == 0 { seed % 17 } else { seed % 8192 };
-            timer.tick(span, &mut irq);
+            timer.advance(CpuTicks(span), &mut irq);
             for _ in 0..span {
                 reference.counter = reference.counter.wrapping_add(1);
-                if reference.reload_in != 0 {
-                    reference.reload_in -= 1;
-                    if reference.reload_in == 0 {
+                if reference.reload_ticks_left != 0 {
+                    reference.reload_ticks_left -= 1;
+                    if reference.reload_ticks_left == 0 {
                         reference.tima = reference.tma;
                         expected_irq.request(TIMER);
                     }
@@ -270,11 +279,11 @@ mod tests {
     fn div_is_the_upper_counter_byte_and_runs_at_4_mhz() {
         let mut timer = Timer::default();
         let mut interrupts = Interrupts::default();
-        timer.tick(256, &mut interrupts);
+        timer.advance(CpuTicks(256), &mut interrupts);
         assert_eq!(timer.read_div(), 1);
-        timer.tick(255, &mut interrupts);
+        timer.advance(CpuTicks(255), &mut interrupts);
         assert_eq!(timer.read_div(), 1);
-        timer.tick(1, &mut interrupts);
+        timer.advance(CpuTicks(1), &mut interrupts);
         assert_eq!(timer.read_div(), 2);
     }
 
@@ -285,9 +294,9 @@ mod tests {
             ..Timer::default()
         };
         let mut interrupts = Interrupts::default();
-        timer.tick(1024, &mut interrupts);
+        timer.advance(CpuTicks(1024), &mut interrupts);
         assert_eq!(timer.tima, 1, "first falling edge of bit 9 at 1024");
-        timer.tick(1024, &mut interrupts);
+        timer.advance(CpuTicks(1024), &mut interrupts);
         assert_eq!(timer.tima, 2);
     }
 
@@ -295,7 +304,7 @@ mod tests {
     fn disabled_timer_does_not_tick() {
         let mut timer = Timer::default();
         let mut interrupts = Interrupts::default();
-        timer.tick(8192, &mut interrupts);
+        timer.advance(CpuTicks(8192), &mut interrupts);
         assert_eq!(timer.tima, 0);
     }
 
@@ -308,12 +317,12 @@ mod tests {
             ..Timer::default()
         };
         let mut interrupts = Interrupts::default();
-        timer.tick(16, &mut interrupts);
+        timer.advance(CpuTicks(16), &mut interrupts);
         assert_eq!(timer.tima, 0, "overflow reads as zero during the window");
         assert_eq!(interrupts.flagged & TIMER, 0);
-        timer.tick(3, &mut interrupts);
+        timer.advance(CpuTicks(3), &mut interrupts);
         assert_eq!(timer.tima, 0);
-        timer.tick(1, &mut interrupts);
+        timer.advance(CpuTicks(1), &mut interrupts);
         assert_eq!(timer.tima, 0x42);
         assert_eq!(interrupts.flagged & TIMER, TIMER);
     }
@@ -325,7 +334,7 @@ mod tests {
             ..timer_with_div(0x02)
         };
         let mut interrupts = Interrupts::default();
-        timer.tick(1, &mut interrupts); // bit 9 high: 0x0200 set
+        timer.advance(CpuTicks(1), &mut interrupts); // bit 9 high: 0x0200 set
         timer.write_div(&mut interrupts);
         assert_eq!(timer.read_div(), 0);
         assert_eq!(timer.tima, 1, "falling edge from the reset ticks TIMA");
@@ -340,9 +349,9 @@ mod tests {
             ..Timer::default()
         };
         let mut interrupts = Interrupts::default();
-        timer.tick(16, &mut interrupts);
+        timer.advance(CpuTicks(16), &mut interrupts);
         timer.write_tima(0x99);
-        timer.tick(4, &mut interrupts);
+        timer.advance(CpuTicks(4), &mut interrupts);
         assert_eq!(timer.tima, 0x10);
     }
 }

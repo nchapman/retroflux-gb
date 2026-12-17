@@ -10,6 +10,7 @@
 mod apu;
 mod bus;
 mod cartridge;
+mod clock;
 mod cpu;
 mod dma;
 mod hdma;
@@ -22,6 +23,8 @@ mod ppu;
 mod sdk;
 mod serial;
 mod state;
+#[cfg(feature = "stats")]
+pub mod stats;
 mod timer;
 #[cfg(feature = "trace")]
 pub mod trace;

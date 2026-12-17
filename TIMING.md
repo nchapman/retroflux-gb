@@ -32,6 +32,35 @@ fetches can proceed without ticking TIMA. A read of TIMA before that deadline
 forces catch-up first, so software can still observe zero during the reload
 window. A DIV or TAC write can itself cause a falling edge and move the deadline.
 
+## Names, units and ownership
+
+An absolute timestamp such as `write_dot` or `Window::deadline` is a `u64`
+on the base-dot timeline. A duration handed to a device is [`Dots` or
+`CpuTicks`](src/clock.rs). In particular, four CPU ticks are one M-cycle,
+**not** always four dots. Only the divider/timer, serial port and CPU trace
+receive CPU ticks from the bus. Cartridge clocks, LCD and audio receive dots.
+One APU tick is two dots at either CPU speed. `GameBoy::run_cycles` takes a
+budget in dots despite its historical name.
+
+Name a quantity for its hardware meaning and unit, not for a coincidental
+value. For example, the window's WX offset, the fine-scroll mask and the
+last pixel of a tile can all be seven. Changing one must not change the others.
+Use register names for control bits and shared addresses. Literal addresses
+in the memory map and independently measured expected values in tests are
+useful; don't derive an expected edge from the prediction being tested.
+
+The CPU requests an access, the [bus](src/bus.rs) decides when it can happen,
+and the device supplies the value. `Access::needs_barrier` answers only the
+timing question. It doesn't grant access to locked memory.
+
+| Observer | Clock and restrictions |
+| --- | --- |
+| CPU read/write | Charge one M-cycle, apply contention and device rules. |
+| `GameBoy::peek` | Same CPU view at the current boundary, no clock advance. |
+| `GameBoy::peek_raw` and OAM DMA source | Bypass CPU DMA contention, retain device locks, masks and bank selection. |
+| CGB VRAM DMA source | Further restrict source ranges; excluded addresses read as $FF. |
+| Physical RAM export | Use backing storage, not a sweep of mapped CPU addresses. |
+
 ## Where ordering matters
 
 1. [`GameBoy`](src/machine.rs) executes an instruction or waits in HALT. HALT
@@ -57,6 +86,20 @@ window. A DIV or TAC write can itself cause a falling edge and move the deadline
    necessary. Version 8 stores device phases and the next blit, **not** the
    scheduler cache. Reset and restore start with a closed window.
 
+## What survives a restore
+
+Save the information needed to reproduce future behavior. This includes a
+partially consumed pixel FIFO, the LCD interrupt lead latched at enable, the
+resampler history and the next presentation time. Pending audio is real work:
+materialize it before encoding, not just by dropping the pending count.
+
+A prediction, by contrast, is disposable. Close the bus window on restore,
+reset and I/O writes that can move an event. A new cache must identify its
+authoritative inputs, every write that invalidates it, and how it rebuilds
+after load. Test that dropping it at a settled boundary changes neither the
+next observation nor the next snapshot. Host palette choices, diagnostics
+and the separate persistent save regions aren't scheduler state.
+
 ## Proving a fast path
 
 The [LCD](src/ppu/timing.rs) can skip quiet dots, scan pairs of dots or draw
@@ -75,6 +118,10 @@ When changing a deadline or adding a peripheral:
   audio oracle](src/apu/differential.rs), [timer circuit](src/timer.rs) and
   [execution horizon test](src/machine/tests.rs). A large run must agree with
   repeated short runs stopping at the same instruction boundary.
+- Check that deadlines aren't late. The [bus tests](src/bus/tests/timing.rs)
+  synchronize a reference machine every M-cycle. They compare interrupt flags
+  **before** settling the batched machine, then compare snapshots at the
+  same boundary.
 - Run `mise run verify` and the [separate upstream diagnostic](PLAN.md).
   Matching the old implementation isn't proof of hardware accuracy.
 - Run `mise run bench` or `mise run bench -- game.gb game.gbc` (raw local
@@ -82,3 +129,24 @@ When changing a deadline or adding a peripheral:
   benchmark times SDK frame execution and A/V recording, not loading or
   hashing. Its digest covers final state, last picture and recorded audio;
   it does not replace a frame-by-frame differential or measure host pacing.
+
+## Counting work separately from wall time
+
+`mise run stats` uses the pinned local [game sample](tests/smoke-games.txt)
+and the same ROM directory as `verify`. It prints tab-separated totals for
+480 presentation steps after 120 warm-up steps with no input. The optional
+[`stats` feature](src/stats.rs) instruments the normal frame path, not a
+timed benchmark. No counters or hooks are compiled into default builds.
+
+- Divide `halted_dots` by `dots` for time asleep. `syncs` counts nonempty
+  catch-ups. Explicit stalls are counted separately, including nested HDMA
+  transfers. DMA steps, closed windows and reached predictions take precedence
+  over early CPU access barriers. The total also includes host returns and
+  catch-ups after an already-due presentation, not counted as invalidations. `early_lcd_reads` is the STAT/LY subset of
+  early barriers, not all reads of those registers.
+- Divide `batched_pixels` by the sum of batched and detailed pixels. Don't
+  assume every step produced a full screen. `after_sprite_start` is a subset
+  of detailed pixels; it doesn't establish that a sprite caused the fallback.
+- Compare `mix_changes` to `mix_spans` on the live APU. Temporary copies for
+  immutable inspection don't contribute. An unchanged mixer input doesn't
+  mean an internal channel edge or an output sample can be omitted.

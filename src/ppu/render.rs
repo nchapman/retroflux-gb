@@ -5,9 +5,20 @@
 //! sprite pixels that land on that column. Pixel positions are screen
 //! columns; sprites carry their left edge so the mixer can match them.
 
-/// One background or window pixel before palette lookup.
 use crate::state::{Reader, StateError, StateValue, Writer};
 
+pub(crate) const TILE_PIXELS: usize = 8;
+pub(super) const OAM_X_OFFSET: i16 = 8;
+const FETCH_STEP_DOTS: u8 = 2;
+const ATTR_BANK: u8 = 1 << 3;
+const ATTR_FLIP_X: u8 = 1 << 5;
+const ATTR_FLIP_Y: u8 = 1 << 6;
+const ATTR_PRIORITY: u8 = 1 << 7;
+const ATTR_PALETTE: u8 = 0b111;
+/// Map, low plane, high plane and push, without a window restart.
+pub(super) const TILE_FETCH_DOTS: u16 = 4 * FETCH_STEP_DOTS as u16;
+
+/// One background or window pixel before palette lookup.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BgPixel {
     /// Tile colour index, 0-3.
@@ -167,10 +178,10 @@ impl Fetcher {
         map_row: u8,
         tile_row: u8,
         cgb: bool,
-    ) -> [BgPixel; 8] {
+    ) -> [BgPixel; TILE_PIXELS] {
         debug_assert!(self.at_tile_start());
         self.read_map(vram, layout, map_row, cgb);
-        let bank = self.attributes >> 3 & 1;
+        let bank = self.tile_bank();
         let address = self.tile_address(layout, tile_row);
         self.low = vram(bank, address);
         self.high = vram(bank, address + 1);
@@ -186,10 +197,10 @@ impl Fetcher {
         map_row: u8,
         tile_row: u8,
         cgb: bool,
-    ) -> Option<[BgPixel; 8]> {
+    ) -> Option<[BgPixel; TILE_PIXELS]> {
         let step = self.step?;
         self.step_dots += 1;
-        if self.step_dots < 2 {
+        if self.step_dots < FETCH_STEP_DOTS {
             return None;
         }
         self.step_dots = 0;
@@ -200,16 +211,13 @@ impl Fetcher {
                 None
             }
             Step::Low => {
-                self.low = vram(
-                    self.attributes >> 3 & 1,
-                    self.tile_address(layout, tile_row),
-                );
+                self.low = vram(self.tile_bank(), self.tile_address(layout, tile_row));
                 self.step = Some(Step::High);
                 None
             }
             Step::High => {
                 let address = self.tile_address(layout, tile_row);
-                self.high = vram(self.attributes >> 3 & 1, address + 1);
+                self.high = vram(self.tile_bank(), address + 1);
                 self.step = Some(Step::Push);
                 None
             }
@@ -219,21 +227,25 @@ impl Fetcher {
 
     /// The first window tile can be pushed as soon as the high byte arrives.
     #[inline(always)]
-    pub fn push_ready(&mut self) -> Option<[BgPixel; 8]> {
+    pub fn push_ready(&mut self) -> Option<[BgPixel; TILE_PIXELS]> {
         if !matches!(self.step, Some(Step::Push)) {
             return None;
         }
         Some(self.finish_tile())
     }
 
-    fn finish_tile(&mut self) -> [BgPixel; 8] {
+    fn finish_tile(&mut self) -> [BgPixel; TILE_PIXELS] {
         self.step = None;
         self.column = self.column.wrapping_add(1);
         Self::pixels(self.low, self.high, self.attributes)
     }
 
+    fn tile_bank(&self) -> u8 {
+        u8::from(self.attributes & ATTR_BANK != 0)
+    }
+
     fn tile_address(&self, layout: TileLayout, tile_row: u8) -> u16 {
-        let row = if self.attributes & 0x40 != 0 {
+        let row = if self.attributes & ATTR_FLIP_Y != 0 {
             7 - tile_row
         } else {
             tile_row
@@ -245,13 +257,17 @@ impl Fetcher {
         }
     }
 
-    fn pixels(low: u8, high: u8, attributes: u8) -> [BgPixel; 8] {
-        let flip_horizontal = attributes & 0x20 != 0;
-        let palette = attributes & 0x07;
-        let priority = attributes & 0x80 != 0;
-        let mut pixels = [BgPixel::default(); 8];
+    fn pixels(low: u8, high: u8, attributes: u8) -> [BgPixel; TILE_PIXELS] {
+        let flip_horizontal = attributes & ATTR_FLIP_X != 0;
+        let palette = attributes & ATTR_PALETTE;
+        let priority = attributes & ATTR_PRIORITY != 0;
+        let mut pixels = [BgPixel::default(); TILE_PIXELS];
         for (i, pixel) in pixels.iter_mut().enumerate() {
-            let bit = if flip_horizontal { i } else { 7 - i };
+            let bit = if flip_horizontal {
+                i
+            } else {
+                TILE_PIXELS - 1 - i
+            };
             *pixel = BgPixel {
                 shade: ((high >> bit) & 1) << 1 | ((low >> bit) & 1),
                 palette,
@@ -295,7 +311,7 @@ impl SpriteFetcher {
         &mut self,
         vram: &impl Fn(u8, u16) -> u8,
         obj_mode_8x16: bool,
-    ) -> Option<(Sprite, [SpritePixel; 8])> {
+    ) -> Option<(Sprite, [SpritePixel; TILE_PIXELS])> {
         if self.dots == 0 {
             return None;
         }
@@ -315,7 +331,7 @@ impl SpriteFetcher {
 
     fn bank(&self) -> u8 {
         if self.cgb {
-            self.sprite.attributes >> 3 & 1
+            u8::from(self.sprite.attributes & ATTR_BANK != 0)
         } else {
             0
         }
@@ -324,7 +340,7 @@ impl SpriteFetcher {
     fn tile_address(&self, obj_mode_8x16: bool) -> u16 {
         // LCDC may have changed since the sprite was selected in mode 2.
         let mask = if obj_mode_8x16 { 15 } else { 7 };
-        let row = if self.sprite.attributes & 0x40 != 0 {
+        let row = if self.sprite.attributes & ATTR_FLIP_Y != 0 {
             !self.sprite.row & mask
         } else {
             self.sprite.row & mask
@@ -342,22 +358,26 @@ impl SpriteFetcher {
     /// object palettes in CGB mode.
     fn palette_number(&self) -> u8 {
         if self.cgb {
-            self.sprite.attributes & 0x07
+            self.sprite.attributes & ATTR_PALETTE
         } else {
             self.sprite.attributes >> 4 & 1
         }
     }
 
-    fn pixels(&self) -> [SpritePixel; 8] {
-        let flip_horizontal = self.sprite.attributes & 0x20 != 0;
-        let left = self.sprite.x as i16 - 8;
-        let mut pixels = [SpritePixel::default(); 8];
+    fn pixels(&self) -> [SpritePixel; TILE_PIXELS] {
+        let flip_horizontal = self.sprite.attributes & ATTR_FLIP_X != 0;
+        let left = i16::from(self.sprite.x) - OAM_X_OFFSET;
+        let mut pixels = [SpritePixel::default(); TILE_PIXELS];
         for (i, pixel) in pixels.iter_mut().enumerate() {
-            let bit = if flip_horizontal { i } else { 7 - i };
+            let bit = if flip_horizontal {
+                i
+            } else {
+                TILE_PIXELS - 1 - i
+            };
             *pixel = SpritePixel {
                 shade: ((self.high >> bit) & 1) << 1 | ((self.low >> bit) & 1),
                 palette: self.palette_number(),
-                behind_background: self.sprite.attributes & 0x80 != 0,
+                behind_background: self.sprite.attributes & ATTR_PRIORITY != 0,
                 x: left + i as i16,
             };
         }
@@ -493,7 +513,7 @@ impl Fetcher {
         self.high = reader.get()?;
         self.column = reader.get()?;
         // A completed push can leave the idle fetcher one past column 31.
-        if self.step_dots > 1 || self.column > 31 + u8::from(self.step.is_none()) {
+        if self.step_dots >= FETCH_STEP_DOTS || self.column > 31 + u8::from(self.step.is_none()) {
             return Err(StateError::Corrupt);
         }
         Ok(())

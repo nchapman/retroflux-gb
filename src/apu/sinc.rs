@@ -42,6 +42,11 @@ pub(super) struct Sinc {
 }
 
 impl Sinc {
+    #[cfg(feature = "stats")]
+    pub(super) fn last_input(&self) -> [i16; 2] {
+        self.last
+    }
+
     /// The reference makes ceil(ticks / 64) samples available. At tick
     /// zero (and every 64 ticks thereafter) emit the previous interval
     /// *before* applying this tick's change to the next 32 outputs.

@@ -117,15 +117,15 @@ fn deferred_io_and_restore_match_the_two_dot_clock() {
             for _ in 0..ticks {
                 reference.reference_tick();
             }
-            let dots = ticks * TICK;
-            let chunk = TICK * (1 + (seed >> 16) % 257);
+            let dots = ticks * DOTS_PER_TICK;
+            let chunk = DOTS_PER_TICK * (1 + (seed >> 16) % 257);
             for _ in 0..dots / chunk {
-                actual.defer(chunk);
+                actual.defer(Dots(chunk));
             }
             if i % 11 == 0 {
                 actual.tick(dots % chunk);
             } else {
-                actual.defer(dots % chunk);
+                actual.defer(Dots(dots % chunk));
             }
             let offset = (i * 17) % 0x30;
             for addr in [NR52, WAVE_RAM.start, WAVE_MIRROR.end - 1, offset] {
@@ -141,7 +141,7 @@ fn deferred_io_and_restore_match_the_two_dot_clock() {
             match i % 13 {
                 0 => {
                     // Restoring replaces, rather than replays, pending time.
-                    actual.defer(1024);
+                    actual.defer(Dots(1024));
                     actual.load(&mut Reader::new(&bytes)).unwrap();
                     assert_eq!(actual, reference);
                 }
@@ -163,7 +163,7 @@ fn deferred_io_and_restore_match_the_two_dot_clock() {
 #[test]
 fn rejected_timer_state_cannot_stall_subsequent_advancement() {
     let mut actual = Apu::post_boot(Model::Dmg);
-    actual.defer(40);
+    actual.defer(Dots(40));
     let before = actual.clone();
     let mut invalid = Apu::post_boot(Model::Dmg);
     invalid.square1.timer = 0;
@@ -203,7 +203,7 @@ fn coincident_length_sample_and_sweep_edges_keep_their_order() {
         for _ in 0..ticks {
             reference.reference_tick();
         }
-        actual.defer(ticks * TICK);
+        actual.defer(Dots(ticks * DOTS_PER_TICK));
         assert_eq!(actual.read(NR52), reference.read(NR52));
         actual.flush();
         assert_eq!(actual, reference);
@@ -223,6 +223,6 @@ fn a_long_noise_timer_is_not_truncated_to_a_zero_span() {
     for _ in 0..65 {
         reference.reference_tick();
     }
-    actual.tick(65 * TICK);
+    actual.tick(65 * DOTS_PER_TICK);
     assert_eq!(actual, reference);
 }

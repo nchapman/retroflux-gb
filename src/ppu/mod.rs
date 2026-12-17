@@ -9,10 +9,12 @@ pub(crate) mod palette;
 mod render;
 mod timing;
 
+use crate::clock::{CpuTicks, Dots};
 use crate::interrupt::{Interrupts, STAT, VBLANK};
 use crate::model::Model;
 use crate::state::{Reader, StateError, StateValue, Writer};
-use render::{Fetcher, Fifo, Sprite, SpriteFetcher, SpritePixel, TileLayout};
+pub(crate) use render::TILE_PIXELS;
+use render::{Fetcher, Fifo, OAM_X_OFFSET, Sprite, SpriteFetcher, SpritePixel, TileLayout};
 
 pub const WIDTH: usize = 160;
 pub const HEIGHT: usize = 144;
@@ -23,6 +25,14 @@ pub const LINE_COUNT: u8 = 154;
 /// Dots of OAM scan at the start of every visible line: the CPU reads mode 2
 /// through dot 80 and mode 3 from dot 81. OAM is inaccessible meanwhile.
 const OAM_SCAN_DOTS: u16 = 80;
+const OAM_ENTRY_DOTS: u16 = 2;
+const OAM_ENTRY_BYTES: usize = 4;
+const OAM_Y_OFFSET: u8 = 16;
+const NORMAL_IRQ_LEAD_DOTS: u16 = CpuTicks::M_CYCLE.dots_ceil(false).0 as u16;
+const DOUBLE_IRQ_LEAD_DOTS: u16 = CpuTicks::M_CYCLE.dots_ceil(true).0 as u16;
+/// Scroll and sprite penalties are quantized in LCD dots, even at double speed.
+const HBLANK_DELAY_QUANTUM: u16 = 4;
+const MAX_SPRITE_WAIT_DOTS: u8 = 5;
 /// Dots from the start of mode 3 to the HBlank interrupt request, which the
 /// CPU sees at dot 252; the mode register reads 0 from dot 253.
 const DRAW_DOTS: u16 = 172;
@@ -30,8 +40,10 @@ const DRAW_DOTS: u16 = 172;
 const DRAW_START_DELAY: u16 = 5;
 /// The first window tile needs only the three two-dot VRAM reads.
 const WINDOW_FETCH_DOTS: u16 = 6;
+/// WX encodes the left edge plus seven pixels, unrelated to fine scrolling.
+const WX_OFFSET: u8 = 7;
 /// Tiles fetched per line: 20 visible plus the partial first and last.
-const LINE_TILES: u8 = 21;
+const LINE_TILES: u8 = (WIDTH / TILE_PIXELS + 1) as u8;
 /// Dot at which the renderer latches the line for window triggering.
 const LY_UPDATE_DOT: u16 = 4;
 /// Sprites that may be drawn on one line.
@@ -144,6 +156,8 @@ impl Mode {
 
 #[derive(Clone, Debug)]
 pub struct Ppu {
+    #[cfg(feature = "stats")]
+    pub(crate) work: crate::stats::LcdWork,
     pub vram: Box<[u8; 0x4000]>,
     pub oam: [u8; 0xA0],
     frame: Box<[[u16; WIDTH]; HEIGHT]>,
@@ -203,7 +217,7 @@ pub struct Ppu {
     fetch_delay: u16,
     tiles_pushed: u8,
     bg_fifo: Fifo<render::BgPixel>,
-    obj_fifo: Fifo<SpritePixel, { MAX_SPRITES * 8 }>,
+    obj_fifo: Fifo<SpritePixel, { MAX_SPRITES * TILE_PIXELS }>,
     pixel_x: u8,
     discarded: u8,
 }
@@ -216,6 +230,8 @@ impl Ppu {
             DMG_SHADES[0]
         };
         Self {
+            #[cfg(feature = "stats")]
+            work: Default::default(),
             vram: Box::new([0; 0x4000]),
             oam: [0; 0xA0],
             frame: Box::new([[blank; WIDTH]; HEIGHT]),
@@ -239,7 +255,7 @@ impl Ppu {
             vram_bank: 0,
             line: 0,
             dot: 0,
-            irq_lead: 4,
+            irq_lead: NORMAL_IRQ_LEAD_DOTS,
             mode: Mode::OamScan,
             window_line: 0,
             window_triggered: false,
@@ -329,7 +345,11 @@ impl Ppu {
         // our bus advances four dots before the first access instead.
         (ppu.line, ppu.dot) = crate::post_boot::lcd_position(model);
         ppu.dot -= ppu.irq_lead;
-        ppu.ly = if ppu.line == 153 { 0 } else { ppu.line };
+        ppu.ly = if ppu.line == LINE_COUNT - 1 {
+            0
+        } else {
+            ppu.line
+        };
         ppu.mode = Mode::Vblank;
         ppu.lyc_match = ppu.ly == ppu.lyc;
         ppu
@@ -339,6 +359,12 @@ impl Ppu {
         let palette = self.dmg_palette;
         *self = Self::post_boot(self.model);
         self.set_dmg_palette(palette);
+    }
+
+    // On line 153 the comparator sees LY=0 before the line ends.
+    fn lyc_zero_dot(&self) -> u16 {
+        const LINE_153_LYC_RESET_DOT: u16 = 8;
+        LINE_153_LYC_RESET_DOT - self.irq_lead
     }
 
     fn enabled(&self) -> bool {
@@ -351,10 +377,15 @@ impl Ppu {
     /// The STAT comparator uses its own timing. In double speed only, LY
     /// stays at 153 for the first eight CPU ticks of the last line.
     pub(crate) fn read_ly(&self, double_speed: bool) -> u8 {
-        if self.line == 153 {
-            return if double_speed && self.dot < 4 { 153 } else { 0 };
+        const LAST_LINE_HOLD_DOTS: u16 = 4;
+        if self.line == LINE_COUNT - 1 {
+            return if double_speed && self.dot < LAST_LINE_HOLD_DOTS {
+                self.line
+            } else {
+                0
+            };
         }
-        let lead = if double_speed { 2 } else { 4 };
+        let lead = CpuTicks::M_CYCLE.dots_ceil(double_speed).0 as u16;
         self.line + u8::from(self.dot >= DOTS_PER_LINE - lead)
     }
 
@@ -385,7 +416,7 @@ impl Ppu {
 
     pub fn write(&mut self, address: u16, value: u8, interrupts: &mut Interrupts) {
         match address {
-            0xFF40 => self.write_lcdc(value, interrupts, 4),
+            0xFF40 => self.write_lcdc(value, interrupts, NORMAL_IRQ_LEAD_DOTS),
             0xFF41 => {
                 // Bit 7 reads as 1; the low three bits are read-only.
                 // DMG quirk: the write acts as $FF for one M-cycle first, so
@@ -526,7 +557,7 @@ impl Ppu {
         // eight dots. Adapted from Gambatte video/lyc_irq.cpp,
         // Copyright (C) 2007 by sinamas, GPL-2.0-only.
         let next_line = self.dot >= DOTS_PER_LINE - self.irq_lead;
-        let line = if self.line == LINE_COUNT - 1 && self.dot >= 8 - self.irq_lead {
+        let line = if self.line == LINE_COUNT - 1 && self.dot >= self.lyc_zero_dot() {
             0
         } else {
             self.line + u8::from(next_line)
@@ -599,7 +630,7 @@ impl Ppu {
                 self.window_triggered = true;
             }
         }
-        if self.line == LINE_COUNT - 1 && self.dot == 8 - self.irq_lead {
+        if self.line == LINE_COUNT - 1 && self.dot == self.lyc_zero_dot() {
             self.compare_lyc(interrupts);
         }
         // Both ends of VBlank lead the readable mode by the LCDC
@@ -654,8 +685,7 @@ impl Ppu {
         if self.mode == Mode::OamScan || self.brief_hblank {
             let first_line = self.brief_hblank;
             self.brief_hblank = false;
-            // Pixel fetching begins. Lines with a scrolled tile boundary take
-            // one or two M-cycles longer to draw, taken out of HBlank.
+            // Round the fine-scroll penalty up, independently of sprite waits.
             self.mode = Mode::Drawing;
             self.evaluate_stat(interrupts);
             self.fetch_column = self.scx >> 3;
@@ -665,17 +695,12 @@ impl Ppu {
             self.sprites[..self.sprite_count].sort_unstable_by_key(|s| (s.x, s.index));
             self.hblank_dot = OAM_SCAN_DOTS
                 + DRAW_DOTS
-                + 4 * match self.scx % 8 {
-                    5..=7 => 2,
-                    1..=4 => 1,
-                    _ => 0,
-                }
+                + u16::from(self.scx % TILE_PIXELS as u8).next_multiple_of(HBLANK_DELAY_QUANTUM)
                 + self.sprite_delay()
                 - u16::from(first_line);
         }
         if self.dot == self.hblank_dot {
-            // The interrupt line follows the mode change one M-cycle before
-            // the mode register does.
+            // STAT leads the readable mode and HDMA request by one dot.
             self.evaluate_line_as(Mode::Hblank, interrupts);
         }
         if self.dot == self.hblank_dot + 1 {
@@ -702,41 +727,35 @@ impl Ppu {
         let mut waits = [0; LINE_TILES as usize + 1];
         let mut dots = 0;
         for sprite in &self.sprites[..self.sprite_count] {
-            if sprite.x as usize >= WIDTH + 8 {
+            if sprite.x as usize >= WIDTH + OAM_X_OFFSET as usize {
                 continue;
             }
-            let x = sprite.x + (self.scx & 7);
-            let wait = &mut waits[(x / 8) as usize];
-            *wait = (*wait).max(5u8.saturating_sub(x % 8));
+            let x = sprite.x + (self.scx % TILE_PIXELS as u8);
+            let wait = &mut waits[usize::from(x) / TILE_PIXELS];
+            *wait = (*wait).max(MAX_SPRITE_WAIT_DOTS.saturating_sub(x % TILE_PIXELS as u8));
             dots += u16::from(render::SPRITE_FETCH_DOTS);
         }
         dots += waits.into_iter().map(u16::from).sum::<u16>();
-        // The mode 2 to HBlank interrupt interval gains one M-cycle per
-        // four accumulated dots, not per individually rounded fetch.
-        dots / 4 * 4
+        // Round down once for the whole line, not once per sprite.
+        dots - dots % HBLANK_DELAY_QUANTUM
     }
 
     fn tick_oam_scan(&mut self) {
         // One OAM entry every two dots.
-        if !self.dot.is_multiple_of(2) || self.sprite_count == MAX_SPRITES {
+        if !self.dot.is_multiple_of(OAM_ENTRY_DOTS) || self.sprite_count == MAX_SPRITES {
             return;
         }
-        self.scan_sprite(usize::from(self.dot / 2 - 1));
+        self.scan_sprite(usize::from(self.dot / OAM_ENTRY_DOTS - 1));
     }
 
     fn scan_sprite(&mut self, entry: usize) {
-        let [y, x, tile, attributes] = [
-            self.oam[entry * 4],
-            self.oam[entry * 4 + 1],
-            self.oam[entry * 4 + 2],
-            self.oam[entry * 4 + 3],
-        ];
+        let [y, x, tile, attributes] = self.oam.as_chunks::<OAM_ENTRY_BYTES>().0[entry];
         let height = if self.lcdc & LCDC_OBJ_8X16 != 0 {
             16
         } else {
             8
         };
-        let top = y.wrapping_sub(16);
+        let top = y.wrapping_sub(OAM_Y_OFFSET);
         let row = self.line.wrapping_sub(top);
         if row < height && self.lcdc & LCDC_OBJ_ENABLE != 0 {
             self.sprites[self.sprite_count] = Sprite {
@@ -836,8 +855,8 @@ impl Ppu {
         if self.next_sprite >= self.sprite_count {
             return;
         }
-        let due =
-            (self.sprites[self.next_sprite].x as i16 - 8) <= self.pixel_x as i16 + SPRITE_LOOKAHEAD;
+        let due = (i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET)
+            <= self.pixel_x as i16 + SPRITE_LOOKAHEAD;
         if due {
             let sprite = self.sprites[self.next_sprite];
             self.next_sprite += 1;
@@ -855,11 +874,11 @@ impl Ppu {
             .iter()
             .enumerate()
             .filter_map(|(i, sprite)| {
-                let offset = (self.pixel_x + 8).wrapping_sub(sprite.x);
-                if offset >= 8 {
+                let offset = (self.pixel_x + OAM_X_OFFSET as u8).wrapping_sub(sprite.x);
+                if usize::from(offset) >= TILE_PIXELS {
                     return None;
                 }
-                let pixel = self.obj_fifo.get(8 * i + usize::from(offset))?;
+                let pixel = self.obj_fifo.get(TILE_PIXELS * i + usize::from(offset))?;
                 (pixel.shade != 0).then_some((sprite.index, pixel))
             });
         let winner = if self.model.is_cgb() {
@@ -872,8 +891,10 @@ impl Ppu {
 
     fn tick_pixel_output(&mut self) {
         // Don't emit a column until all objects covering it have arrived.
-        let fetched = self.obj_fifo.len() / 8;
-        if fetched < self.sprite_count && self.sprites[fetched].x <= self.pixel_x + 8 {
+        let fetched = self.obj_fifo.len() / TILE_PIXELS;
+        if fetched < self.sprite_count
+            && self.sprites[fetched].x <= self.pixel_x + OAM_X_OFFSET as u8
+        {
             return;
         }
         let Some(bg) = self.bg_fifo.pop() else {
@@ -885,20 +906,20 @@ impl Ppu {
                 self.discarded -= 1;
                 return;
             }
-        } else if self.discarded < self.scx & 7 {
+        } else if self.discarded < self.scx % TILE_PIXELS as u8 {
             self.discarded += 1;
             return;
         } else if self.window_triggered
             && self.lcdc & LCDC_WIN_ENABLE != 0
-            && self.pixel_x + 7 >= self.wx
+            && self.pixel_x + WX_OFFSET >= self.wx
         {
             // Compare WX at output, not at the next tile boundary. Discard
             // background pixels prefetched past the left edge of the window.
             self.window_active = true;
-            self.discarded = 7u8.saturating_sub(self.wx);
+            self.discarded = WX_OFFSET.saturating_sub(self.wx);
             self.hblank_dot += WINDOW_FETCH_DOTS + u16::from(self.discarded);
             self.bg_fifo.clear();
-            self.tiles_pushed = self.pixel_x / 8;
+            self.tiles_pushed = self.pixel_x / TILE_PIXELS as u8;
             self.fetch_column = 0;
             self.fetcher.restart(0);
             return;
@@ -906,6 +927,11 @@ impl Ppu {
         let sprite = self
             .sprite_at_column()
             .filter(|sprite| self.sprite_wins(sprite, &bg));
+        #[cfg(feature = "stats")]
+        {
+            self.work.detailed_pixels += 1;
+            self.work.pixels_after_sprite_start += u64::from(self.next_sprite != 0);
+        }
         self.emit_pixel(bg, sprite);
     }
 
@@ -995,7 +1021,7 @@ impl Ppu {
         + 4 * u8::SIZE
         + u16::SIZE
         + Fifo::<render::BgPixel>::STATE_BYTES
-        + Fifo::<SpritePixel, { MAX_SPRITES * 8 }>::STATE_BYTES;
+        + Fifo::<SpritePixel, { MAX_SPRITES * TILE_PIXELS }>::STATE_BYTES;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
         writer.put_slice(&self.vram[..]);
@@ -1136,7 +1162,8 @@ impl Ppu {
             || self.line >= LINE_COUNT
             || self.ly >= LINE_COUNT
             || self.dot >= DOTS_PER_LINE
-            || !(self.irq_lead == 4 || (self.model.is_cgb() && self.irq_lead == 2))
+            || !(self.irq_lead == NORMAL_IRQ_LEAD_DOTS
+                || (self.model.is_cgb() && self.irq_lead == DOUBLE_IRQ_LEAD_DOTS))
             || self.hblank_dot >= DOTS_PER_LINE
             || self.window_line > VISIBLE_LINES
             || sprite_count > MAX_SPRITES

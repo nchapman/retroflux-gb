@@ -18,15 +18,19 @@ mod sinc;
 use sinc::Sinc;
 use std::{collections::VecDeque, ops::Range};
 
+use crate::clock::Dots;
 use crate::model::Model;
 use crate::state::{Reader, StateError, StateValue, Writer};
 
 /// Base-clock dots per stereo sample: 4194304 / 32768.
-const DOTS_PER_SAMPLE: u32 = TICK * sinc::PHASES as u32;
+const DOTS_PER_SAMPLE: u32 = DOTS_PER_TICK * sinc::PHASES as u32;
 /// Base-clock dots in one tick, the unit of every period here.
-const TICK: u32 = 2;
+const DOTS_PER_TICK: u32 = 2;
 /// Ticks in one frame sequencer step: 8192 dots.
 const STEP_TICKS: u16 = 4096;
+const SEQUENCER_STEPS: u8 = 8;
+/// Sweep calculation follows the length edge by two APU ticks.
+const SWEEP_COUNTDOWN: u16 = STEP_TICKS - 2;
 /// Bound undrained headless output, but fit a whole frontend step plus
 /// instruction overrun (including a speed switch or DMA stall).
 const MAX_QUEUED_SAMPLES: usize =
@@ -187,6 +191,8 @@ impl Noise {
 /// The four channels, their registers and the sample stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Apu {
+    #[cfg(feature = "stats")]
+    pub(crate) work: Option<crate::stats::AudioWork>,
     /// Elapsed two-dot ticks not yet reflected in the channels or samples.
     /// Snapshots always describe the fully synchronized state instead.
     pending_ticks: u32,
@@ -215,6 +221,8 @@ impl Apu {
     /// Powered off with cleared registers, as after a reset.
     pub fn new(model: Model) -> Self {
         Self {
+            #[cfg(feature = "stats")]
+            work: None,
             pending_ticks: 0,
             registers: [0; 0x30],
             power: false,
@@ -455,8 +463,8 @@ impl Apu {
         let noise = &self.noise;
         // The bus counts dots in a u64. Bound the tick clock before adding
         // the wave trigger delay.
-        if self.now > u64::MAX / u64::from(TICK)
-            || self.step >= 8
+        if self.now > u64::MAX / u64::from(DOTS_PER_TICK)
+            || self.step >= SEQUENCER_STEPS
             || self.ticks_to_step == 0
             || self.ticks_to_step > STEP_TICKS
             || !pulse_ok(&self.square1)
@@ -904,8 +912,8 @@ impl Apu {
         // SweepUnit::nr4Init skips a boundary within two ticks (four
         // on CGB) and any calculation still pending after that boundary.
         let imminent = self.ticks_to_step <= if self.model.is_cgb() { 4 } else { 2 };
-        let next_is_sweep = matches!((self.step + 1) & 7, 2 | 6);
-        let pending = matches!(self.step, 2 | 6) && self.ticks_to_step > STEP_TICKS - 2;
+        let next_is_sweep = matches!((self.step + 1) % SEQUENCER_STEPS, 2 | 6);
+        let pending = matches!(self.step, 2 | 6) && self.ticks_to_step > SWEEP_COUNTDOWN;
         if self.sweep.enabled && (pending || (imminent && next_is_sweep)) {
             self.sweep.timer += 1;
         }
@@ -987,11 +995,12 @@ impl Apu {
 
     /// Accumulate whole two-dot ticks until the next observable access.
     #[inline]
-    pub fn defer(&mut self, dots: u32) {
+    pub fn defer(&mut self, Dots(dots): Dots) {
+        debug_assert!(dots.is_multiple_of(DOTS_PER_TICK));
         // Bound the work for immutable observers to one sequencer round.
         // Counting in ticks leaves room even for a full u32 of incoming dots.
-        self.pending_ticks += dots / TICK;
-        if self.pending_ticks >= 8 * u32::from(STEP_TICKS) {
+        self.pending_ticks += dots / DOTS_PER_TICK;
+        if self.pending_ticks >= u32::from(SEQUENCER_STEPS) * u32::from(STEP_TICKS) {
             self.flush();
         }
     }
@@ -1000,13 +1009,17 @@ impl Apu {
     #[inline]
     pub fn flush(&mut self) {
         if self.pending_ticks != 0 {
+            #[cfg(feature = "stats")]
+            if let Some(work) = &mut self.work {
+                work.flushes += 1;
+            }
             self.tick(0);
         }
     }
 
     /// Advance immediately, including any previously deferred ticks.
     pub fn tick(&mut self, dots: u32) {
-        let mut ticks = std::mem::take(&mut self.pending_ticks) + dots / TICK;
+        let mut ticks = std::mem::take(&mut self.pending_ticks) + dots / DOTS_PER_TICK;
         while ticks != 0 {
             let span = self.next_event(ticks);
             self.tick_span(span);
@@ -1021,8 +1034,8 @@ impl Apu {
         let mut span = remaining
             .min(sample as u32)
             .min(u32::from(self.ticks_to_step));
-        if matches!(self.step, 2 | 6) && self.ticks_to_step > STEP_TICKS - 2 {
-            span = span.min(u32::from(self.ticks_to_step - (STEP_TICKS - 2)));
+        if matches!(self.step, 2 | 6) && self.ticks_to_step > SWEEP_COUNTDOWN {
+            span = span.min(u32::from(self.ticks_to_step - SWEEP_COUNTDOWN));
         }
         if self.wave.enabled {
             span = span.min(self.wave.timer);
@@ -1041,6 +1054,11 @@ impl Apu {
     fn tick_span(&mut self, span: u32) {
         // A timer edge at the end of a tick changes the *next* mix.
         let (left, right) = self.mix();
+        #[cfg(feature = "stats")]
+        if let Some(work) = &mut self.work {
+            work.spans += 1;
+            work.mix_changes += u64::from(self.sinc.last_input() != [left, right]);
+        }
         if let Some(sample) = self.sinc.push(self.now, [left, right]) {
             if self.samples.len() == MAX_QUEUED_SAMPLES {
                 self.samples.pop_front();
@@ -1055,7 +1073,7 @@ impl Apu {
         self.ticks_to_step -= span as u16;
         if self.ticks_to_step == 0 {
             self.ticks_to_step = STEP_TICKS;
-            self.step = (self.step + 1) & 7;
+            self.step = (self.step + 1) % SEQUENCER_STEPS;
             if self.power {
                 self.sequencer_step();
             }
@@ -1063,7 +1081,7 @@ impl Apu {
         self.clock_pulses_and_noise(span);
         // SweepUnit schedules the calculation two ticks *after* the
         // length edge. A duty advance at that tick uses the old period.
-        if self.power && self.ticks_to_step == STEP_TICKS - 2 && matches!(self.step, 2 | 6) {
+        if self.power && self.ticks_to_step == SWEEP_COUNTDOWN && matches!(self.step, 2 | 6) {
             self.clock_sweep();
         }
     }
@@ -1288,7 +1306,7 @@ mod tests {
     use super::*;
 
     /// Dots in one frame sequencer step.
-    const STEP: u32 = STEP_TICKS as u32 * TICK;
+    const STEP: u32 = STEP_TICKS as u32 * DOTS_PER_TICK;
 
     /// Powered on, all channels to both terminals at full volume. The
     /// sequencer sits in step 1, so its next boundary is step 2.
@@ -1307,7 +1325,7 @@ mod tests {
 
     /// Advance single two-dot ticks.
     fn ticks(apu: &mut Apu, count: u32) {
-        apu.tick(count * TICK);
+        apu.tick(count * DOTS_PER_TICK);
     }
 
     #[test]
@@ -1356,7 +1374,7 @@ mod tests {
         ticks(&mut apu, 8);
         let mut highs = 0;
         for _ in 0..64 {
-            apu.tick(TICK);
+            apu.tick(DOTS_PER_TICK);
             highs += u32::from(apu.digital(Channel::One) != 0);
         }
         assert_eq!(highs, 32, "half of the ticks at 50% duty");
@@ -1421,7 +1439,7 @@ mod tests {
         // Powering on in the second half makes the next boundary the
         // envelope clock, step 7, and the one after that step 0.
         apu.write(NR52, 0x00);
-        apu.tick(2100 * TICK);
+        apu.tick(2100 * DOTS_PER_TICK);
         apu.write(NR52, 0x80);
         assert_eq!((apu.step, apu.ticks_to_step), (6, STEP_TICKS - 2100));
         steps(&mut apu, 1);

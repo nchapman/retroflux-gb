@@ -168,7 +168,9 @@ impl GameBoy {
         self.bus.peek(address)
     }
 
-    /// Inspect memory without CPU access restrictions or clock advancement.
+    /// Inspect the mapped device without advancing time or applying OAM DMA
+    /// contention. Bank selection, LCD access locks and register masks still
+    /// apply. This is not direct access to physical RAM.
     pub fn peek_raw(&self, address: u16) -> u8 {
         self.bus.peek_raw(address)
     }
