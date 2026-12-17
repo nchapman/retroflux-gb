@@ -20,6 +20,10 @@ publish.workspace = true
 trace = ["dep:retroflux-trace"]
 
 [[example]]
+name = "bench"
+test = true
+
+[[example]]
 name = "rft"
 required-features = ["trace"]
 
