@@ -454,3 +454,36 @@ fn full_dmg_lines_match_dot_pipeline_for_scroll_window_and_sprites() {
         assert_eq!(batched.stat_line, reference.stat_line);
     }
 }
+
+#[test]
+fn full_line_skips_latch_lyc_for_the_landing_line() {
+    for (start_line, skip_lines, lyc) in [(0u8, 4u32, 4u8), (VISIBLE_LINES, 2, VISIBLE_LINES + 2)] {
+        let mut reference = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        reference.write_lcdc(0x91, &mut irq, 4);
+        // Move past brief_hblank to dot 0 of start_line.
+        let preamble = if start_line == 0 {
+            u32::from(LINE_COUNT) * u32::from(DOTS_PER_LINE)
+        } else {
+            u32::from(start_line) * u32::from(DOTS_PER_LINE)
+        };
+        for _ in 0..preamble {
+            reference.tick(&mut irq);
+        }
+        assert_eq!((reference.line, reference.dot), (start_line, 0));
+        reference.write(0xFF45, lyc, &mut irq);
+        let mut batched = reference.clone();
+
+        let span = skip_lines * u32::from(DOTS_PER_LINE);
+        let mut expected_irq = Interrupts::default();
+        for _ in 0..span {
+            reference.tick(&mut expected_irq);
+        }
+        let mut actual_irq = Interrupts::default();
+        batched.advance(Dots(span), &mut actual_irq);
+        assert_eq!(actual_irq, expected_irq);
+        assert_eq!(batched.read(0xFF41), reference.read(0xFF41));
+        assert_eq!(batched.lyc_match, reference.lyc_match);
+        assert_eq!(batched.stat_line, reference.stat_line);
+    }
+}

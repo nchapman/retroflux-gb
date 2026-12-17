@@ -314,14 +314,14 @@ impl GameBoy {
             } else {
                 loop {
                     self.cpu.step(&mut self.bus);
-                    if !self.cpu.halted
-                        && !core::mem::take(&mut self.cpu.ei_defer)
+                    if !core::mem::take(&mut self.cpu.ei_defer)
+                        && !self.cpu.halted
                         && self.cpu.ime
                         && let Some(vector) = self.bus.interrupts_mut().acknowledge()
                     {
                         self.cpu.service_interrupt(&mut self.bus, vector);
                     }
-                    if self.cpu.halted || self.bus.dots() >= limit.min(self.bus.window_deadline()) {
+                    if self.cpu.halted || self.bus.dots() >= limit.min(self.bus.blit_next()) {
                         break;
                     }
                 }

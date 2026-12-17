@@ -2,7 +2,10 @@
 //! span choose the largest safe unit (quiet interval, scan, tile or dot)
 //! without changing the state visible at the next access.
 
-use super::render::{Fetcher, OAM_X_OFFSET, Sprite, TILE_FETCH_DOTS, TILE_PIXELS};
+use super::render::{
+    ATTR_DMG_PALETTE, ATTR_FLIP_X, ATTR_FLIP_Y, ATTR_PRIORITY, Fetcher, OAM_X_OFFSET, Sprite,
+    TILE_FETCH_DOTS, TILE_PIXELS,
+};
 use super::{
     DOTS_PER_LINE, Dots, Interrupts, LCDC_BG_ENABLE, LCDC_BG_MAP, LCDC_BG_UNSIGNED, LCDC_OBJ_8X16,
     LCDC_OBJ_ENABLE, LCDC_WIN_ENABLE, LCDC_WIN_MAP, LINE_COUNT, LINE_TILES, LY_UPDATE_DOT,
@@ -10,6 +13,28 @@ use super::{
     Ppu, SPRITE_LOOKAHEAD, STAT_HBLANK_INT, STAT_LYC_INT, STAT_OAM_INT, STAT_VBLANK_INT,
     VISIBLE_LINES, WIDTH, WX_OFFSET,
 };
+
+const TILE_MAP_LOW: usize = 0x1800;
+const TILE_MAP_HIGH: usize = 0x1C00;
+const SIGNED_TILE_BASE: i32 = 0x1000;
+const TILE_BYTES: usize = 16;
+const TILE_ROW_BYTES: usize = 2;
+
+#[inline(always)]
+fn dmg_tile_address(tile_id: u8, tile_row_offset: usize, unsigned_tiles: bool) -> usize {
+    if unsigned_tiles {
+        usize::from(tile_id) * TILE_BYTES + tile_row_offset
+    } else {
+        (SIGNED_TILE_BASE + i32::from(tile_id as i8) * TILE_BYTES as i32) as usize + tile_row_offset
+    }
+}
+
+#[inline(always)]
+fn dmg_palette_lut(bgp: u8, palette: [u16; 4]) -> ([u8; 4], [u16; 4]) {
+    let shades = [bgp & 3, (bgp >> 2) & 3, (bgp >> 4) & 3, (bgp >> 6) & 3];
+    let colors = shades.map(|shade| palette[usize::from(shade)]);
+    (shades, colors)
+}
 
 impl Ppu {
     // LCD enable skips the scan and starts drawing one dot early.
@@ -112,7 +137,7 @@ impl Ppu {
                 }
                 if self.line >= VISIBLE_LINES && self.line < LINE_COUNT - 1 {
                     self.ly = self.line;
-                    self.latch_lyc();
+                    self.lyc_match = self.lyc == self.line + 1;
                     self.evaluate_line_as(Mode::Vblank, interrupts);
                     self.line += 1;
                     self.start_line(interrupts);
@@ -261,20 +286,13 @@ impl Ppu {
         } else {
             0
         };
-        let pal = self.dmg_palette[0];
-        let shades = [bgp & 3, (bgp >> 2) & 3, (bgp >> 4) & 3, (bgp >> 6) & 3];
-        let colors = [
-            pal[usize::from(shades[0])],
-            pal[usize::from(shades[1])],
-            pal[usize::from(shades[2])],
-            pal[usize::from(shades[3])],
-        ];
+        let (shades, colors) = dmg_palette_lut(bgp, self.dmg_palette[0]);
         let (map_base, map_row, tile_row) = if self.window_active {
             (
                 if self.lcdc & LCDC_WIN_MAP != 0 {
-                    0x1C00usize
+                    TILE_MAP_HIGH
                 } else {
-                    0x1800usize
+                    TILE_MAP_LOW
                 },
                 usize::from(self.window_line >> 3),
                 usize::from(self.window_line & 7),
@@ -283,16 +301,16 @@ impl Ppu {
             let line = self.line.wrapping_add(self.scy);
             (
                 if self.lcdc & LCDC_BG_MAP != 0 {
-                    0x1C00usize
+                    TILE_MAP_HIGH
                 } else {
-                    0x1800usize
+                    TILE_MAP_LOW
                 },
                 usize::from(line >> 3),
                 usize::from(line & 7),
             )
         };
         let map_row_base = map_base | (map_row << 5);
-        let tile_row_offset = tile_row * 2;
+        let tile_row_offset = tile_row * TILE_ROW_BYTES;
         let unsigned_tiles = self.lcdc & LCDC_BG_UNSIGNED != 0;
 
         let line = usize::from(self.line);
@@ -320,11 +338,7 @@ impl Ppu {
         for t in 0..count_usize {
             let tile_col = if t == 0 { first_col } else { col };
             let tile_id = self.vram[map_row_base | usize::from(tile_col)];
-            let tile_addr = if unsigned_tiles {
-                usize::from(tile_id) * 16 + tile_row_offset
-            } else {
-                (0x1000i32 + i32::from(tile_id as i8) * 16) as usize + tile_row_offset
-            };
+            let tile_addr = dmg_tile_address(tile_id, tile_row_offset, unsigned_tiles);
             let low = self.vram[tile_addr];
             let high = self.vram[tile_addr + 1];
 
@@ -395,33 +409,8 @@ impl Ppu {
             self.window_triggered = true;
         }
 
-        // OAM scan (dots 0..80).
-        self.sprite_count = 0;
-        let obj_enabled = self.lcdc & LCDC_OBJ_ENABLE != 0;
         let obj_8x16 = self.lcdc & LCDC_OBJ_8X16 != 0;
-        if obj_enabled {
-            let height = if obj_8x16 { 16u8 } else { 8u8 };
-            for (entry, chunk) in self.oam.as_chunks::<OAM_ENTRY_BYTES>().0.iter().enumerate() {
-                let top = chunk[0].wrapping_sub(OAM_Y_OFFSET);
-                let row = line.wrapping_sub(top);
-                if row < height {
-                    self.sprites[self.sprite_count] = Sprite {
-                        index: entry as u8,
-                        x: chunk[1],
-                        tile: chunk[2],
-                        attributes: chunk[3],
-                        row,
-                    };
-                    self.sprite_count += 1;
-                    if self.sprite_count == MAX_SPRITES {
-                        break;
-                    }
-                }
-            }
-            if self.sprite_count > 1 {
-                self.sprites[..self.sprite_count].sort_unstable_by_key(|s| (s.x, s.index));
-            }
-        }
+        self.scan_line_sprites(line, obj_8x16);
 
         let win_active =
             self.window_triggered && win_enabled && self.wx <= (WIDTH as u8 - 1) + WX_OFFSET;
@@ -433,183 +422,71 @@ impl Ppu {
         let bg_enabled = self.lcdc & LCDC_BG_ENABLE != 0;
         let has_sprites = self.sprite_count != 0;
         let line_idx = usize::from(line);
-        let frame_row = &mut self.frame[line_idx];
-        let dmg_row = &mut self.dmg_pixels.as_mut().unwrap()[line_idx];
         let mut bg_shades = [0u8; WIDTH];
 
         if !bg_enabled {
-            dmg_row.fill(0);
-            frame_row.fill(self.dmg_palette[0][0]);
+            self.dmg_pixels.as_mut().unwrap()[line_idx].fill(0);
+            self.frame[line_idx].fill(self.dmg_palette[0][0]);
             if win_active {
                 self.window_line = self.window_line.wrapping_add(1);
             }
         } else {
-            let bgp = self.bgp;
-            let pal = self.dmg_palette[0];
-            let shades = [bgp & 3, (bgp >> 2) & 3, (bgp >> 4) & 3, (bgp >> 6) & 3];
-            let colors = [
-                pal[usize::from(shades[0])],
-                pal[usize::from(shades[1])],
-                pal[usize::from(shades[2])],
-                pal[usize::from(shades[3])],
-            ];
+            let palette = dmg_palette_lut(self.bgp, self.dmg_palette[0]);
             let unsigned_tiles = self.lcdc & LCDC_BG_UNSIGNED != 0;
-            let vram = &self.vram;
-
-            let render_span = |vram: &[u8; 0x4000],
-                               frame_row: &mut [u16; WIDTH],
-                               dmg_row: &mut [u8; WIDTH],
-                               bg_shades: &mut [u8; WIDTH],
-                               map_row_base: usize,
-                               tile_row_offset: usize,
-                               mut col: u8,
-                               mut x: usize,
-                               end_x: usize,
-                               first_skip: usize| {
-                let mut skip = first_skip;
-                while x < end_x {
-                    let tile_id = vram[map_row_base | usize::from(col)];
-                    let tile_addr = if unsigned_tiles {
-                        usize::from(tile_id) * 16 + tile_row_offset
-                    } else {
-                        (0x1000i32 + i32::from(tile_id as i8) * 16) as usize + tile_row_offset
-                    };
-                    let low = vram[tile_addr];
-                    let high = vram[tile_addr + 1];
-                    let avail = TILE_PIXELS - skip;
-                    let take = avail.min(end_x - x);
-                    if skip == 0 && take == TILE_PIXELS {
-                        if (low | high) == 0 {
-                            dmg_row[x..x + TILE_PIXELS].fill(shades[0]);
-                            frame_row[x..x + TILE_PIXELS].fill(colors[0]);
-                            if has_sprites {
-                                bg_shades[x..x + TILE_PIXELS].fill(0);
-                            }
-                        } else {
-                            let mut lo = low;
-                            let mut hi = high;
-                            for i in (0..TILE_PIXELS).rev() {
-                                let raw = (lo & 1) | ((hi & 1) << 1);
-                                let idx = usize::from(raw);
-                                dmg_row[x + i] = shades[idx];
-                                frame_row[x + i] = colors[idx];
-                                if has_sprites {
-                                    bg_shades[x + i] = raw;
-                                }
-                                lo >>= 1;
-                                hi >>= 1;
-                            }
-                        }
-                    } else {
-                        for i in 0..take {
-                            let bit = 7 - (skip + i);
-                            let raw = ((high >> bit) & 1) << 1 | ((low >> bit) & 1);
-                            let idx = usize::from(raw);
-                            dmg_row[x + i] = shades[idx];
-                            frame_row[x + i] = colors[idx];
-                            if has_sprites {
-                                bg_shades[x + i] = raw;
-                            }
-                        }
-                    }
-                    x += take;
-                    skip = 0;
-                    col = (col + 1) % MAP_COLUMNS;
-                }
-            };
+            let frame_row = &mut self.frame[line_idx];
+            let dmg_row = &mut self.dmg_pixels.as_mut().unwrap()[line_idx];
 
             if bg_end > 0 {
                 let bg_y = line.wrapping_add(self.scy);
                 let map_base = if self.lcdc & LCDC_BG_MAP != 0 {
-                    0x1C00usize
+                    TILE_MAP_HIGH
                 } else {
-                    0x1800usize
+                    TILE_MAP_LOW
                 };
-                render_span(
-                    vram,
+                render_dmg_span(
+                    &self.vram,
                     frame_row,
                     dmg_row,
-                    &mut bg_shades,
-                    map_base | (usize::from(bg_y >> 3) << 5),
-                    usize::from(bg_y & 7) * 2,
-                    self.scx >> 3,
-                    0,
-                    bg_end,
-                    usize::from(self.scx & 7),
+                    has_sprites.then_some(&mut bg_shades),
+                    &palette,
+                    DmgSpan {
+                        map_row_base: map_base | (usize::from(bg_y >> 3) << 5),
+                        tile_row_offset: usize::from(bg_y & 7) * TILE_ROW_BYTES,
+                        start_col: self.scx >> 3,
+                        columns: 0..bg_end,
+                        first_skip: usize::from(self.scx & 7),
+                        unsigned_tiles,
+                    },
                 );
             }
             if win_active {
                 let win_y = self.window_line;
                 let map_base = if self.lcdc & LCDC_WIN_MAP != 0 {
-                    0x1C00usize
+                    TILE_MAP_HIGH
                 } else {
-                    0x1800usize
+                    TILE_MAP_LOW
                 };
-                render_span(
-                    vram,
+                render_dmg_span(
+                    &self.vram,
                     frame_row,
                     dmg_row,
-                    &mut bg_shades,
-                    map_base | (usize::from(win_y >> 3) << 5),
-                    usize::from(win_y & 7) * 2,
-                    0,
-                    bg_end,
-                    WIDTH,
-                    usize::from(WX_OFFSET.saturating_sub(self.wx)),
+                    has_sprites.then_some(&mut bg_shades),
+                    &palette,
+                    DmgSpan {
+                        map_row_base: map_base | (usize::from(win_y >> 3) << 5),
+                        tile_row_offset: usize::from(win_y & 7) * TILE_ROW_BYTES,
+                        start_col: 0,
+                        columns: bg_end..WIDTH,
+                        first_skip: usize::from(WX_OFFSET.saturating_sub(self.wx)),
+                        unsigned_tiles,
+                    },
                 );
                 self.window_line = self.window_line.wrapping_add(1);
             }
         }
 
         if has_sprites {
-            let height = if obj_8x16 { 16u8 } else { 8u8 };
-            let mut claimed = [false; WIDTH];
-            for i in 0..self.sprite_count {
-                let sprite = self.sprites[i];
-                if sprite.x == 0 || usize::from(sprite.x) >= WIDTH + OAM_X_OFFSET as usize {
-                    continue;
-                }
-                let row = if sprite.attributes & 0x40 != 0 {
-                    height - 1 - sprite.row
-                } else {
-                    sprite.row
-                };
-                let tile = if obj_8x16 {
-                    sprite.tile & 0xFE
-                } else {
-                    sprite.tile
-                };
-                let addr = usize::from(tile) * 16 + usize::from(row) * 2;
-                let low = self.vram[addr];
-                let high = self.vram[addr + 1];
-                if (low | high) == 0 {
-                    continue;
-                }
-                let pal_idx = usize::from((sprite.attributes >> 4) & 1);
-                let obp = self.obp[pal_idx];
-                let behind_bg = sprite.attributes & 0x80 != 0;
-                let flip_x = sprite.attributes & 0x20 != 0;
-                let base_x = i16::from(sprite.x) - OAM_X_OFFSET;
-                let start_px = (0 - base_x).max(0) as usize;
-                let end_px = (WIDTH as i16 - base_x).min(TILE_PIXELS as i16) as usize;
-                for px in start_px..end_px {
-                    let bit = if flip_x { px } else { 7 - px };
-                    let shade = ((high >> bit) & 1) << 1 | ((low >> bit) & 1);
-                    if shade == 0 {
-                        continue;
-                    }
-                    let sx = (base_x + px as i16) as usize;
-                    if claimed[sx] {
-                        continue;
-                    }
-                    claimed[sx] = true;
-                    if !bg_enabled || bg_shades[sx] == 0 || !behind_bg {
-                        let mapped = (obp >> (shade * 2)) & 3;
-                        dmg_row[sx] = ((1 + pal_idx) as u8) * 4 + mapped;
-                        frame_row[sx] = self.dmg_palette[1 + pal_idx][usize::from(mapped)];
-                    }
-                }
-            }
+            self.composite_dmg_sprites(line_idx, obj_8x16, bg_enabled, &bg_shades);
         }
 
         // End of line: STAT_HBLANK_INT is off, so during Drawing/HBlank only
@@ -620,10 +497,99 @@ impl Ppu {
         }
         self.hdma_request = true;
         self.stat_line = self.lyc_match && self.stat & STAT_LYC_INT != 0;
-        self.latch_lyc();
+        self.lyc_match = self.lyc == line + 1;
         self.evaluate_line_as(Mode::OamScan, interrupts);
         self.line += 1;
         self.start_line(interrupts);
+    }
+
+    #[inline]
+    fn scan_line_sprites(&mut self, line: u8, obj_8x16: bool) {
+        self.sprite_count = 0;
+        if self.lcdc & LCDC_OBJ_ENABLE == 0 {
+            return;
+        }
+        let height = if obj_8x16 { 16u8 } else { 8u8 };
+        for (entry, chunk) in self.oam.as_chunks::<OAM_ENTRY_BYTES>().0.iter().enumerate() {
+            let top = chunk[0].wrapping_sub(OAM_Y_OFFSET);
+            let row = line.wrapping_sub(top);
+            if row < height {
+                self.sprites[self.sprite_count] = Sprite {
+                    index: entry as u8,
+                    x: chunk[1],
+                    tile: chunk[2],
+                    attributes: chunk[3],
+                    row,
+                };
+                self.sprite_count += 1;
+                if self.sprite_count == MAX_SPRITES {
+                    break;
+                }
+            }
+        }
+        if self.sprite_count > 1 {
+            self.sprites[..self.sprite_count].sort_unstable_by_key(|s| (s.x, s.index));
+        }
+    }
+
+    #[inline]
+    fn composite_dmg_sprites(
+        &mut self,
+        line_idx: usize,
+        obj_8x16: bool,
+        bg_enabled: bool,
+        bg_shades: &[u8; WIDTH],
+    ) {
+        let height = if obj_8x16 { 16u8 } else { 8u8 };
+        let frame_row = &mut self.frame[line_idx];
+        let dmg_row = &mut self.dmg_pixels.as_mut().unwrap()[line_idx];
+        let mut claimed = [false; WIDTH];
+        for i in 0..self.sprite_count {
+            let sprite = self.sprites[i];
+            if sprite.x == 0 || usize::from(sprite.x) >= WIDTH + OAM_X_OFFSET as usize {
+                continue;
+            }
+            let row = if sprite.attributes & ATTR_FLIP_Y != 0 {
+                height - 1 - sprite.row
+            } else {
+                sprite.row
+            };
+            let tile = if obj_8x16 {
+                sprite.tile & !1
+            } else {
+                sprite.tile
+            };
+            let addr = usize::from(tile) * TILE_BYTES + usize::from(row) * TILE_ROW_BYTES;
+            let low = self.vram[addr];
+            let high = self.vram[addr + 1];
+            if (low | high) == 0 {
+                continue;
+            }
+            let pal_idx = usize::from(sprite.attributes & ATTR_DMG_PALETTE != 0);
+            let obp = self.obp[pal_idx];
+            let behind_bg = sprite.attributes & ATTR_PRIORITY != 0;
+            let flip_x = sprite.attributes & ATTR_FLIP_X != 0;
+            let base_x = i16::from(sprite.x) - OAM_X_OFFSET;
+            let start_px = (0 - base_x).max(0) as usize;
+            let end_px = (WIDTH as i16 - base_x).min(TILE_PIXELS as i16) as usize;
+            for px in start_px..end_px {
+                let bit = if flip_x { px } else { 7 - px };
+                let shade = ((high >> bit) & 1) << 1 | ((low >> bit) & 1);
+                if shade == 0 {
+                    continue;
+                }
+                let sx = (base_x + px as i16) as usize;
+                if claimed[sx] {
+                    continue;
+                }
+                claimed[sx] = true;
+                if !bg_enabled || bg_shades[sx] == 0 || !behind_bg {
+                    let mapped = (obp >> (shade * 2)) & 3;
+                    dmg_row[sx] = ((1 + pal_idx) as u8) * 4 + mapped;
+                    frame_row[sx] = self.dmg_palette[1 + pal_idx][usize::from(mapped)];
+                }
+            }
+        }
     }
 
     fn batch_tile(&mut self) {
@@ -664,5 +630,73 @@ impl Ppu {
         };
         self.frame[line][columns].copy_from_slice(&colors);
         self.advance_output(TILE_PIXELS as u8);
+    }
+}
+
+struct DmgSpan {
+    map_row_base: usize,
+    tile_row_offset: usize,
+    start_col: u8,
+    columns: core::ops::Range<usize>,
+    first_skip: usize,
+    unsigned_tiles: bool,
+}
+
+#[inline]
+fn render_dmg_span(
+    vram: &[u8; 0x4000],
+    frame_row: &mut [u16; WIDTH],
+    dmg_row: &mut [u8; WIDTH],
+    mut bg_shades: Option<&mut [u8; WIDTH]>,
+    (shades, colors): &([u8; 4], [u16; 4]),
+    span: DmgSpan,
+) {
+    let mut col = span.start_col;
+    let mut x = span.columns.start;
+    let end_x = span.columns.end;
+    let mut skip = span.first_skip;
+    while x < end_x {
+        let tile_id = vram[span.map_row_base | usize::from(col)];
+        let tile_addr = dmg_tile_address(tile_id, span.tile_row_offset, span.unsigned_tiles);
+        let low = vram[tile_addr];
+        let high = vram[tile_addr + 1];
+        let take = (TILE_PIXELS - skip).min(end_x - x);
+        if skip == 0 && take == TILE_PIXELS {
+            if (low | high) == 0 {
+                dmg_row[x..x + TILE_PIXELS].fill(shades[0]);
+                frame_row[x..x + TILE_PIXELS].fill(colors[0]);
+                if let Some(raw_row) = bg_shades.as_deref_mut() {
+                    raw_row[x..x + TILE_PIXELS].fill(0);
+                }
+            } else {
+                let mut lo = low;
+                let mut hi = high;
+                for i in (0..TILE_PIXELS).rev() {
+                    let raw = (lo & 1) | ((hi & 1) << 1);
+                    let idx = usize::from(raw);
+                    dmg_row[x + i] = shades[idx];
+                    frame_row[x + i] = colors[idx];
+                    if let Some(raw_row) = bg_shades.as_deref_mut() {
+                        raw_row[x + i] = raw;
+                    }
+                    lo >>= 1;
+                    hi >>= 1;
+                }
+            }
+        } else {
+            for i in 0..take {
+                let bit = 7 - (skip + i);
+                let raw = ((high >> bit) & 1) << 1 | ((low >> bit) & 1);
+                let idx = usize::from(raw);
+                dmg_row[x + i] = shades[idx];
+                frame_row[x + i] = colors[idx];
+                if let Some(raw_row) = bg_shades.as_deref_mut() {
+                    raw_row[x + i] = raw;
+                }
+            }
+        }
+        x += take;
+        skip = 0;
+        col = (col + 1) % MAP_COLUMNS;
     }
 }

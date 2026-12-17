@@ -158,6 +158,11 @@ impl Bus {
         self.apu = Apu::post_boot(self.model);
     }
 
+    #[inline(always)]
+    pub(crate) fn blit_next(&self) -> u64 {
+        self.blit.next
+    }
+
     pub(crate) fn take_blit(&mut self) -> bool {
         if self.dots < self.blit.next {
             return false;
@@ -212,9 +217,9 @@ impl Bus {
     #[inline(always)]
     pub(crate) fn sync_apu_to(&mut self, target: u64) {
         if target > self.apu_through {
-            let elapsed = (target - self.apu_through) as u32;
+            let remaining = target - self.apu_through;
             self.apu_through = target;
-            self.apu.defer(Dots(elapsed));
+            defer_apu_span(&mut self.apu, remaining);
         }
     }
 
@@ -502,10 +507,6 @@ impl Bus {
             0xFF68..=0xFF6B if self.model.is_cgb() => {
                 self.ppu.write(address, value, &mut self.interrupts);
             }
-            0xFF70 if self.model.is_cgb() => self.wram_bank = (value & 7) as usize,
-            0xFF72..=0xFF77 if self.model.is_cgb() => {
-                self.cgb_unused[usize::from(address - 0xFF72)] = value;
-            }
             _ => {}
         }
     }
@@ -572,7 +573,7 @@ impl Bus {
         writer.put(self.speed_switch_armed);
         if self.dots > self.apu_through {
             let mut apu = self.apu.clone();
-            apu.defer(Dots((self.dots - self.apu_through) as u32));
+            defer_apu_span(&mut apu, self.dots - self.apu_through);
             apu.save(writer);
         } else {
             self.apu.save(writer);
@@ -626,6 +627,17 @@ impl Bus {
         }
         self.wram_bank = wram_bank;
         Ok(())
+    }
+}
+
+/// Advance an APU's deferred clock by an arbitrary even-dot span.
+#[inline]
+fn defer_apu_span(apu: &mut Apu, mut remaining: u64) {
+    const MAX_CHUNK: u64 = (u32::MAX - 1) as u64;
+    while remaining != 0 {
+        let chunk = remaining.min(MAX_CHUNK);
+        apu.defer(Dots(chunk as u32));
+        remaining -= chunk;
     }
 }
 

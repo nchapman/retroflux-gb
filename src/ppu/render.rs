@@ -11,9 +11,10 @@ pub(crate) const TILE_PIXELS: usize = 8;
 pub(super) const OAM_X_OFFSET: i16 = 8;
 const FETCH_STEP_DOTS: u8 = 2;
 const ATTR_BANK: u8 = 1 << 3;
-const ATTR_FLIP_X: u8 = 1 << 5;
-const ATTR_FLIP_Y: u8 = 1 << 6;
-const ATTR_PRIORITY: u8 = 1 << 7;
+pub(super) const ATTR_DMG_PALETTE: u8 = 1 << 4;
+pub(super) const ATTR_FLIP_X: u8 = 1 << 5;
+pub(super) const ATTR_FLIP_Y: u8 = 1 << 6;
+pub(super) const ATTR_PRIORITY: u8 = 1 << 7;
 const ATTR_PALETTE: u8 = 0b111;
 /// Map, low plane, high plane and push, without a window restart.
 pub(super) const TILE_FETCH_DOTS: u16 = 4 * FETCH_STEP_DOTS as u16;

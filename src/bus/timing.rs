@@ -31,11 +31,6 @@ impl Window {
 }
 
 impl Bus {
-    #[inline(always)]
-    pub(crate) fn window_deadline(&self) -> u64 {
-        self.window.deadline
-    }
-
     /// CPU-side events are measured in T-cycles. Round *up* when crossing
     /// clock domains: never deliver an edge early, even at double speed.
     fn next_deadline(&self) -> u64 {

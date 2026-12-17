@@ -364,3 +364,25 @@ fn duplicate_step_survives_restore_and_consumes_no_cycles_or_audio() {
     gb.advance_frame(Buttons::EMPTY);
     assert_eq!(gb.dots(), before + 144124);
 }
+
+#[test]
+fn frame_presentation_is_not_delayed_by_active_oam_dma() {
+    // Wait until ~100 dots before the first presentation deadline, start one
+    // OAM DMA transfer (640 dots), and spin in ROM while it runs.
+    let mut probe = guest(Model::Dmg, &[0x18, 0xfe]);
+    probe.advance_frame(Buttons::EMPTY);
+    let iterations = ((probe.dots() - 100) / 28) as u16;
+    let [lo, hi] = iterations.to_le_bytes();
+    // ld bc, iterations; dec bc; ld a, b; or c; jr nz, -5;
+    // ld a, $c0; ldh ($46), a; jr -2
+    let code = [
+        0x01, lo, hi, 0x0b, 0x78, 0xb1, 0x20, 0xfb, 0x3e, 0xc0, 0xe0, 0x46, 0x18, 0xfe,
+    ];
+    let mut batched = guest(Model::Dmg, &code);
+    let mut stepped = guest(Model::Dmg, &code);
+
+    batched.advance_frame(Buttons::EMPTY);
+    let limit = stepped.dots() + MAX_STEP_DOTS;
+    while !stepped.run_one(limit) && stepped.dots() < limit {}
+    assert_eq!(batched.dots(), stepped.dots());
+}
