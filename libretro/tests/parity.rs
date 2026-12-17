@@ -62,7 +62,10 @@ impl Pair {
         };
         let mut native = TestHost::load(Content::Bytes(rom)).unwrap();
         let mut exported = Capture::default();
-        #[allow(unsafe_code)]
+        #[expect(
+            unsafe_code,
+            reason = "Loading our own test cdylib requires an unsafe FFI call"
+        )]
         // SAFETY: The only plugin in this process is this workspace's own
         // export, built against the libretro ABI with synchronous callbacks.
         let core = unsafe { LibretroCore::open(support::core_library()) }.unwrap();

@@ -204,6 +204,34 @@ impl Noise {
         self.lfsr = 0x7fff;
     }
 
+    #[inline(always)]
+    fn advance_clocked(&mut self, elapsed: u64, nr43: u8, period: u64) -> bool {
+        if self.timer > elapsed {
+            self.timer -= elapsed;
+            return false;
+        }
+        while self.timer <= elapsed {
+            self.shift(nr43);
+            self.timer += period;
+        }
+        self.timer -= elapsed;
+        true
+    }
+
+    fn advance_unclocked(&mut self, elapsed: u64, period: u64) {
+        if self.timer > elapsed {
+            self.timer -= elapsed;
+        } else {
+            let after = elapsed - self.timer;
+            let rem = if period.is_power_of_two() {
+                after & (period - 1)
+            } else {
+                after % period
+            };
+            self.timer = period - rem;
+        }
+    }
+
     fn shift(&mut self, nr43: u8) {
         // Shift codes 14 and 15 run the divider but not the LFSR.
         if nr43 < 0xe0 {
@@ -221,7 +249,47 @@ impl Noise {
     }
 }
 
+impl Wave {
+    #[inline(always)]
+    fn digital_level(&self, level: u8) -> i16 {
+        if !self.enabled {
+            return 0;
+        }
+        let sample = if self.position & 1 == 0 {
+            self.sample_buffer >> 4
+        } else {
+            self.sample_buffer & 0x0F
+        };
+        i16::from(match level {
+            0 => 0,
+            1 => sample,
+            2 => sample >> 1,
+            _ => sample >> 2,
+        })
+    }
+}
+
 impl Pulse {
+    #[inline(always)]
+    fn audible(&self, routed: bool) -> bool {
+        self.running && self.enabled && self.volume != 0 && routed
+    }
+
+    #[inline(always)]
+    fn advance_duty(&mut self, span: u32, period: u32) -> bool {
+        if !self.running {
+            return false;
+        }
+        if span < self.timer {
+            self.timer -= span;
+            return false;
+        }
+        let advances = advance_periodic_timer(&mut self.timer, span, period);
+        self.duty_position = (self.duty_position + advances) & 7;
+        self.high = DUTY[usize::from(self.duty & 3)][usize::from(self.duty_position)] != 0;
+        true
+    }
+
     #[inline(always)]
     fn digital_level(&self) -> i16 {
         i16::from(if self.enabled && self.high {
@@ -232,30 +300,56 @@ impl Pulse {
     }
 }
 
-/// Apply one channel's digital-level change to the incremental stereo mix.
-/// Each DAC maps digital `[0..=15]` linearly to `[-15..=15]` (step 2), so
-/// a digital delta `d` shifts each routed side by `2 * d * side_volume`.
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn apply_channel_delta(
-    cur: &mut i16,
-    next: i16,
+/// Routing and terminal volumes stay fixed throughout one call to `tick`.
+/// Only sequencer changes require rebuilding the mix from all four DACs.
+struct IncrementalMix {
     routes: u8,
-    left_mask: u8,
-    right_mask: u8,
     l_vol: i16,
     r_vol: i16,
-    left: &mut i16,
-    right: &mut i16,
-) {
-    if next != *cur {
-        let delta = (next - *cur) * 2;
-        *cur = next;
-        if routes & left_mask != 0 {
-            *left += delta * l_vol;
-        }
-        if routes & right_mask != 0 {
-            *right += delta * r_vol;
+    levels: [i16; 4],
+    left: i16,
+    right: i16,
+}
+
+impl IncrementalMix {
+    #[inline(always)]
+    fn new(apu: &Apu, wave_level: u8) -> Self {
+        let nr50 = apu.registers[NR50];
+        let mut mix = Self {
+            routes: apu.registers[NR51],
+            l_vol: (i16::from(nr50 >> 4 & 0x07) + 1) * 64,
+            r_vol: (i16::from(nr50 & 0x07) + 1) * 64,
+            levels: [0; 4],
+            left: 0,
+            right: 0,
+        };
+        mix.refresh(apu, wave_level);
+        mix
+    }
+
+    #[inline(always)]
+    fn refresh(&mut self, apu: &Apu, wave_level: u8) {
+        self.levels[Channel::Wave as usize] = apu.wave.digital_level(wave_level);
+        self.levels[Channel::One as usize] = apu.square1.digital_level();
+        self.levels[Channel::Two as usize] = apu.square2.digital_level();
+        self.levels[Channel::Noise as usize] = apu.noise.digital_level();
+        (self.left, self.right) = apu.mix();
+    }
+
+    /// Each DAC maps digital `[0..=15]` linearly to `[-15..=15]` (step 2), so
+    /// a digital delta `d` shifts each routed side by `2 * d * side_volume`.
+    #[inline(always)]
+    fn apply_channel_delta(&mut self, channel: Channel, next: i16) {
+        let cur = &mut self.levels[channel as usize];
+        if next != *cur {
+            let delta = (next - *cur) * 2;
+            *cur = next;
+            if self.routes & (0x10 << channel as u8) != 0 {
+                self.left += delta * self.l_vol;
+            }
+            if self.routes & (0x01 << channel as u8) != 0 {
+                self.right += delta * self.r_vol;
+            }
         }
     }
 }
@@ -618,21 +712,31 @@ impl Apu {
                     self.square1.enabled = false;
                 }
             }
-            NR11 if self.power || dmg_length_write => {
+            NR11 | NR21 if self.power || dmg_length_write => {
                 let value = if self.power { value } else { value & 0x3F };
-                self.registers[NR11] = value | 0x3F;
-                self.square1.length = 64 - (value as u16 & 0x3F);
-                self.square1.duty = value >> 6;
+                self.registers[offset] = value | 0x3F;
+                let pulse = if offset == NR11 {
+                    &mut self.square1
+                } else {
+                    &mut self.square2
+                };
+                pulse.length = 64 - (value as u16 & 0x3F);
+                pulse.duty = value >> 6;
             }
-            NR12 if self.power => {
+            NR12 | NR22 if self.power => {
+                let pulse = if offset == NR12 {
+                    &mut self.square1
+                } else {
+                    &mut self.square2
+                };
                 Self::envelope_change(
-                    &mut self.square1.volume,
-                    &mut self.square1.envelope_active,
-                    &mut self.square1.enabled,
-                    self.registers[NR12],
+                    &mut pulse.volume,
+                    &mut pulse.envelope_active,
+                    &mut pulse.enabled,
+                    self.registers[offset],
                     value,
                 );
-                self.registers[NR12] = value;
+                self.registers[offset] = value;
             }
             NR13 if self.power => {
                 self.square1.frequency = self.square1.frequency & 0x700 | value as u16;
@@ -640,22 +744,6 @@ impl Apu {
             NR14 if self.power => {
                 self.registers[NR14] = value | 0xBF;
                 self.pulse_nr4_write(Channel::One, value);
-            }
-            NR21 if self.power || dmg_length_write => {
-                let value = if self.power { value } else { value & 0x3F };
-                self.registers[NR21] = value | 0x3F;
-                self.square2.length = 64 - (value as u16 & 0x3F);
-                self.square2.duty = value >> 6;
-            }
-            NR22 if self.power => {
-                Self::envelope_change(
-                    &mut self.square2.volume,
-                    &mut self.square2.envelope_active,
-                    &mut self.square2.enabled,
-                    self.registers[NR22],
-                    value,
-                );
-                self.registers[NR22] = value;
             }
             NR23 if self.power => {
                 self.square2.frequency = self.square2.frequency & 0x700 | value as u16;
@@ -678,6 +766,18 @@ impl Apu {
                 self.registers[NR34] = value | 0xBF;
                 self.wave_nr4_write(value);
             }
+            NR41..=NR44 => self.write_noise(offset, value, dmg_length_write),
+            NR50 if self.power => self.registers[NR50] = value,
+            NR51 if self.power => {
+                self.registers[NR51] = value;
+                self.noise.clocked = self.noise.enabled;
+            }
+            _ => {}
+        }
+    }
+
+    fn write_noise(&mut self, offset: usize, value: u8, dmg_length_write: bool) {
+        match offset {
             NR41 if self.power || dmg_length_write => {
                 self.noise.length = 64 - (value as u16 & 0x3F);
             }
@@ -707,11 +807,6 @@ impl Apu {
             NR44 if self.power => {
                 self.registers[NR44] = value | 0xBF;
                 self.noise_nr4_write(value);
-            }
-            NR50 if self.power => self.registers[NR50] = value,
-            NR51 if self.power => {
-                self.registers[NR51] = value;
-                self.noise.clocked = self.noise.enabled;
             }
             _ => {}
         }
@@ -1108,10 +1203,7 @@ impl Apu {
             return;
         }
         let routes = self.registers[NR51];
-        let nr50 = self.registers[NR50];
         let nr43 = self.registers[NR43];
-        let l_vol = (i16::from(nr50 >> 4 & 0x07) + 1) * 64;
-        let r_vol = (i16::from(nr50 & 0x07) + 1) * 64;
         let wave_level = self.wave_level();
         let wave_routed = wave_level != 0 && Channel::Wave.routed(routes);
         let sq1_routed = Channel::One.routed(routes);
@@ -1123,10 +1215,8 @@ impl Apu {
         let noise_period = Self::noise_period_ticks(nr43);
 
         let mut wave_audible = self.wave.enabled && wave_routed;
-        let mut sq1_audible =
-            self.square1.running && self.square1.enabled && self.square1.volume != 0 && sq1_routed;
-        let mut sq2_audible =
-            self.square2.running && self.square2.enabled && self.square2.volume != 0 && sq2_routed;
+        let mut sq1_audible = self.square1.audible(sq1_routed);
+        let mut sq2_audible = self.square2.audible(sq2_routed);
         let mut noise_audible = self.noise.clocked && self.noise.volume != 0 && noise_routed;
 
         let sq1_dac = self.power && self.registers[NR12] & 0xF8 != 0;
@@ -1134,78 +1224,20 @@ impl Apu {
         let wave_dac = self.power && self.wave.dac;
         let noise_dac = self.power && self.registers[NR42] & 0xF8 != 0;
 
-        let wave_dig = |wave: &Wave| -> i16 {
-            if !wave.enabled {
-                return 0;
-            }
-            let sample = if wave.position & 1 == 0 {
-                wave.sample_buffer >> 4
-            } else {
-                wave.sample_buffer & 0x0F
-            };
-            i16::from(match wave_level {
-                0 => 0,
-                1 => sample,
-                2 => sample >> 1,
-                _ => sample >> 2,
-            })
-        };
-
-        let mut wave_cur = wave_dig(&self.wave);
-        let mut sq1_cur = self.square1.digital_level();
-        let mut sq2_cur = self.square2.digital_level();
-        let mut noise_cur = self.noise.digital_level();
-
-        // Maintain the stereo mix incrementally across channel timer edges so
-        // `self.mix()` only recomputes on frame-sequencer state changes.
-        let (mut left, mut right) = self.mix();
+        let mut mix = IncrementalMix::new(self, wave_level);
         // While `noise.clocked` is false, the noise divider still free-runs
         // modulo `noise_period` without shifting the LFSR; accumulate those
         // ticks and fold them once after the loop.
         let mut unclocked_noise_ticks = 0u64;
 
         while ticks != 0 {
-            let sample = (sinc::PHASES - (self.now & (sinc::PHASES - 1))) as u32;
-            let mut span = ticks.min(sample).min(u32::from(self.ticks_to_step));
-            if matches!(self.step, 2 | 6) && self.ticks_to_step > SWEEP_COUNTDOWN {
-                span = span.min(u32::from(self.ticks_to_step - SWEEP_COUNTDOWN));
-            }
-            if wave_audible {
-                span = span.min(self.wave.timer);
-            }
-            if sq1_audible {
-                span = span.min(self.square1.timer);
-            }
-            if sq2_audible {
-                span = span.min(self.square2.timer);
-            }
-
+            let span = self.next_span(ticks, wave_audible, sq1_audible, sq2_audible);
             // A timer edge at the end of a tick changes the *next* mix.
-            #[cfg(feature = "stats")]
-            if let Some(work) = &mut self.work {
-                work.spans += 1;
-                work.mix_changes += u64::from(self.sinc.last_input() != [left, right]);
-            }
-            if let Some(sample_out) = self.sinc.push(self.now, [left, right]) {
-                if self.samples.len() == MAX_QUEUED_SAMPLES {
-                    self.samples.pop_front();
-                }
-                self.samples.push_back(sample_out);
-            }
+            self.push_mix([mix.left, mix.right]);
 
             let noise_elapsed = if noise_audible && noise_dac && self.noise.timer < u64::from(span)
             {
-                self.step_noise_mid_sample(
-                    span,
-                    nr43,
-                    noise_period,
-                    routes,
-                    l_vol,
-                    r_vol,
-                    &mut left,
-                    &mut right,
-                    &mut noise_cur,
-                )
+                self.step_noise_mid_sample(span, nr43, noise_period, &mut mix)
             } else {
                 u64::from(span)
             };
@@ -1214,115 +1246,27 @@ impl Apu {
             ticks -= span;
 
             // Channel3::update includes reads due on the length-expiry tick.
-            if self.wave.enabled {
-                if span < self.wave.timer {
-                    self.wave.timer -= span;
-                } else {
-                    let reads = advance_periodic_timer(&mut self.wave.timer, span, wave_period);
-                    self.wave.position = (self.wave.position + reads) & 0x1F;
-                    self.wave.sample_buffer =
-                        self.registers[WAVE_RAM.start + usize::from(self.wave.position >> 1)];
-                    self.wave.last_read = self.now - u64::from(wave_period - self.wave.timer);
-                    if wave_dac {
-                        apply_channel_delta(
-                            &mut wave_cur,
-                            wave_dig(&self.wave),
-                            routes,
-                            0x40,
-                            0x04,
-                            l_vol,
-                            r_vol,
-                            &mut left,
-                            &mut right,
-                        );
-                    }
-                }
+            if self.advance_wave(span, wave_period) && wave_dac {
+                mix.apply_channel_delta(Channel::Wave, self.wave.digital_level(wave_level));
             }
 
-            let mut sequencer_changed = false;
-            self.ticks_to_step -= span as u16;
-            if self.ticks_to_step == 0 {
-                self.ticks_to_step = STEP_TICKS;
-                self.step = (self.step + 1) % SEQUENCER_STEPS;
-                if self.power {
-                    self.sequencer_step();
-                    sequencer_changed = true;
-                }
-            }
+            let mut sequencer_changed = self.advance_sequencer(span);
 
-            if self.square1.running {
-                if span < self.square1.timer {
-                    self.square1.timer -= span;
-                } else {
-                    let advances =
-                        advance_periodic_timer(&mut self.square1.timer, span, sq1_period);
-                    self.square1.duty_position = (self.square1.duty_position + advances) & 7;
-                    self.square1.high = DUTY[usize::from(self.square1.duty & 3)]
-                        [usize::from(self.square1.duty_position)]
-                        != 0;
-                    if sq1_dac && !sequencer_changed {
-                        apply_channel_delta(
-                            &mut sq1_cur,
-                            self.square1.digital_level(),
-                            routes,
-                            0x10,
-                            0x01,
-                            l_vol,
-                            r_vol,
-                            &mut left,
-                            &mut right,
-                        );
-                    }
-                }
+            if self.square1.advance_duty(span, sq1_period) && sq1_dac && !sequencer_changed {
+                mix.apply_channel_delta(Channel::One, self.square1.digital_level());
             }
-            if self.square2.running {
-                if span < self.square2.timer {
-                    self.square2.timer -= span;
-                } else {
-                    let advances =
-                        advance_periodic_timer(&mut self.square2.timer, span, sq2_period);
-                    self.square2.duty_position = (self.square2.duty_position + advances) & 7;
-                    self.square2.high = DUTY[usize::from(self.square2.duty & 3)]
-                        [usize::from(self.square2.duty_position)]
-                        != 0;
-                    if sq2_dac && !sequencer_changed {
-                        apply_channel_delta(
-                            &mut sq2_cur,
-                            self.square2.digital_level(),
-                            routes,
-                            0x20,
-                            0x02,
-                            l_vol,
-                            r_vol,
-                            &mut left,
-                            &mut right,
-                        );
-                    }
-                }
+            if self.square2.advance_duty(span, sq2_period) && sq2_dac && !sequencer_changed {
+                mix.apply_channel_delta(Channel::Two, self.square2.digital_level());
             }
 
             if self.noise.clocked {
-                if self.noise.timer > noise_elapsed {
-                    self.noise.timer -= noise_elapsed;
-                } else {
-                    while self.noise.timer <= noise_elapsed {
-                        self.noise.shift(nr43);
-                        self.noise.timer += noise_period;
-                    }
-                    self.noise.timer -= noise_elapsed;
-                    if noise_dac && !sequencer_changed {
-                        apply_channel_delta(
-                            &mut noise_cur,
-                            self.noise.digital_level(),
-                            routes,
-                            0x80,
-                            0x08,
-                            l_vol,
-                            r_vol,
-                            &mut left,
-                            &mut right,
-                        );
-                    }
+                if self
+                    .noise
+                    .advance_clocked(noise_elapsed, nr43, noise_period)
+                    && noise_dac
+                    && !sequencer_changed
+                {
+                    mix.apply_channel_delta(Channel::Noise, self.noise.digital_level());
                 }
             } else {
                 unclocked_noise_ticks += noise_elapsed;
@@ -1338,37 +1282,90 @@ impl Apu {
 
             if sequencer_changed {
                 wave_audible = self.wave.enabled && wave_routed;
-                sq1_audible = self.square1.running
-                    && self.square1.enabled
-                    && self.square1.volume != 0
-                    && sq1_routed;
-                sq2_audible = self.square2.running
-                    && self.square2.enabled
-                    && self.square2.volume != 0
-                    && sq2_routed;
+                sq1_audible = self.square1.audible(sq1_routed);
+                sq2_audible = self.square2.audible(sq2_routed);
                 noise_audible = self.noise.clocked && self.noise.volume != 0 && noise_routed;
                 if ticks != 0 {
-                    wave_cur = wave_dig(&self.wave);
-                    sq1_cur = self.square1.digital_level();
-                    sq2_cur = self.square2.digital_level();
-                    noise_cur = self.noise.digital_level();
-                    (left, right) = self.mix();
+                    mix.refresh(self, wave_level);
                 }
             }
         }
         if unclocked_noise_ticks != 0 {
-            if self.noise.timer > unclocked_noise_ticks {
-                self.noise.timer -= unclocked_noise_ticks;
-            } else {
-                let after = unclocked_noise_ticks - self.noise.timer;
-                let rem = if noise_period.is_power_of_two() {
-                    after & (noise_period - 1)
-                } else {
-                    after % noise_period
-                };
-                self.noise.timer = noise_period - rem;
-            }
+            self.noise
+                .advance_unclocked(unclocked_noise_ticks, noise_period);
         }
+    }
+
+    /// Noise edges can be handled inside the span; other audible edges end it.
+    #[inline(always)]
+    fn next_span(
+        &self,
+        ticks: u32,
+        wave_audible: bool,
+        sq1_audible: bool,
+        sq2_audible: bool,
+    ) -> u32 {
+        let sample = (sinc::PHASES - (self.now & (sinc::PHASES - 1))) as u32;
+        let mut span = ticks.min(sample).min(u32::from(self.ticks_to_step));
+        if matches!(self.step, 2 | 6) && self.ticks_to_step > SWEEP_COUNTDOWN {
+            span = span.min(u32::from(self.ticks_to_step - SWEEP_COUNTDOWN));
+        }
+        if wave_audible {
+            span = span.min(self.wave.timer);
+        }
+        if sq1_audible {
+            span = span.min(self.square1.timer);
+        }
+        if sq2_audible {
+            span = span.min(self.square2.timer);
+        }
+        span
+    }
+
+    #[inline(always)]
+    fn push_mix(&mut self, input: [i16; 2]) {
+        #[cfg(feature = "stats")]
+        if let Some(work) = &mut self.work {
+            work.spans += 1;
+            work.mix_changes += u64::from(self.sinc.last_input() != input);
+        }
+        if let Some(sample_out) = self.sinc.push(self.now, input) {
+            if self.samples.len() == MAX_QUEUED_SAMPLES {
+                self.samples.pop_front();
+            }
+            self.samples.push_back(sample_out);
+        }
+    }
+
+    #[inline(always)]
+    fn advance_wave(&mut self, span: u32, period: u32) -> bool {
+        if !self.wave.enabled {
+            return false;
+        }
+        if span < self.wave.timer {
+            self.wave.timer -= span;
+            return false;
+        }
+        let reads = advance_periodic_timer(&mut self.wave.timer, span, period);
+        self.wave.position = (self.wave.position + reads) & 0x1F;
+        self.wave.sample_buffer =
+            self.registers[WAVE_RAM.start + usize::from(self.wave.position >> 1)];
+        self.wave.last_read = self.now - u64::from(period - self.wave.timer);
+        true
+    }
+
+    #[inline(always)]
+    fn advance_sequencer(&mut self, span: u32) -> bool {
+        self.ticks_to_step -= span as u16;
+        if self.ticks_to_step != 0 {
+            return false;
+        }
+        self.ticks_to_step = STEP_TICKS;
+        self.step = (self.step + 1) % SEQUENCER_STEPS;
+        if self.power {
+            self.sequencer_step();
+        }
+        self.power
     }
 
     /// Step high-frequency noise edges strictly inside `[self.now, self.now + span)`.
@@ -1378,19 +1375,19 @@ impl Apu {
     /// so we can push deltas directly via `Sinc::push_mid_sample` and return the
     /// remaining ticks to `end_now` for the final noise timer update.
     #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
     fn step_noise_mid_sample(
         &mut self,
         span: u32,
         nr43: u8,
         noise_period: u64,
-        routes: u8,
-        l_vol: i16,
-        r_vol: i16,
-        left: &mut i16,
-        right: &mut i16,
-        noise_cur: &mut i16,
+        mix: &mut IncrementalMix,
     ) -> u64 {
+        let routes = mix.routes;
+        let l_vol = mix.l_vol;
+        let r_vol = mix.r_vol;
+        let left = &mut mix.left;
+        let right = &mut mix.right;
+        let noise_cur = &mut mix.levels[Channel::Noise as usize];
         let mut noise_now = self.now;
         let end_now = self.now + u64::from(span);
         let mut nt = self.noise.timer;

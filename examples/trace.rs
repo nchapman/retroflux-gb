@@ -13,8 +13,6 @@ use std::{collections::VecDeque, env, fs};
 
 use retroflux_gb::{GameBoy, Model, ModelPreference};
 
-const COLUMNS: usize = 13;
-
 fn main() {
     let mut args = env::args().skip(1);
     let path = args
@@ -111,9 +109,4 @@ fn describe(game_boy: &GameBoy) -> String {
     .chars()
     .take(200)
     .collect()
-}
-
-#[allow(dead_code)]
-fn columns() -> usize {
-    COLUMNS
 }

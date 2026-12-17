@@ -20,6 +20,10 @@ const INVALID: &[u8] = &[
 ];
 
 impl Cpu {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep the exhaustive opcode map together to audit operand and bus order"
+    )]
     #[inline(always)]
     pub(super) fn execute(&mut self, opcode: u8, bus: &mut Bus) {
         match opcode {

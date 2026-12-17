@@ -17,6 +17,7 @@ results belong to one system.
 | [examples/](../examples/) | Runnable Rust diagnostics and benchmarks | Replace cartridge generators, CPU tracing and workloads. Keep optional instrumentation out of normal playback. |
 | [mise.toml](../mise.toml) and [tools/](../tools/) | Task names and orchestration | Keep `check` free of private assets. Adapt `compare`, `verify` and `suite:*` to the new reference, platform, inputs and channels. |
 | [suites/gameplay/](../suites/gameplay/) | Reviewed plans, expected hashes and setup instructions | Create new presets and locks. Never reuse GB reference hashes or treat a player goal as a reached event. |
+| [Lint policy](linting.md) | Required and advisory checks | Carry over the workspace lints, both Clippy configurations and mise tasks. Review exceptions for this machine instead of copying them. |
 | [Design notes](architecture.md) | Design, timing and investigations | Describe the new machine's ownership and deadlines. Put dated or revision-specific experiments under `investigations/`. |
 
 Keep the root README for users, PLAN for reproducible verification and

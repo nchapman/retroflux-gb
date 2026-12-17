@@ -36,6 +36,7 @@ credentials, content and save bytes out of this file. -->
 | Lifecycle | Checkpoints, replay length and memory regions; reset and full-context exercised counts vs required minimums | Not run |
 | Persistence | First changed step, ownership and cold-transfer coverage, skip reasons and separate disk resume evidence | Not run |
 | Clock (if applicable) | Effective source on each side, rollover observation, offline policy and uncontrolled inputs | Not run |
+| Maintainability | Required lint command, complexity hotspots and reasons for local exceptions | Not run |
 | Performance | Build, host, trial order, weighting, slow windows and output parity | Not run |
 
 ## Next investigation

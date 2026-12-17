@@ -23,10 +23,28 @@ run = "cargo test --locked --release --features stats --test smoke -- --ignored 
 description = "Measure native line and region coverage without ROMs (requires cargo-llvm-cov)"
 run = "cargo llvm-cov --locked -p retroflux-gb --all-features --lib --tests"
 
+[tasks.lint]
+description = "Require the shared emulator lints on all targets and features"
+run = "cargo clippy --locked --workspace --all-features --all-targets -- -D warnings"
+
+[tasks."lint:complexity"]
+description = "Review nesting, boolean parameters and large Rust source files"
+run = """
+CLIPPY_CONF_DIR="$PWD/tools/complexity" cargo clippy --locked --workspace --all-features --all-targets -- -W clippy::excessive_nesting -W clippy::fn_params_excessive_bools
+git ls-files -co --exclude-standard -z -- '*.rs' | xargs -0 wc -l | awk '$1 > 1000 && $2 != "total" { print ($1 > 2000 ? "Architecture review:" : "Large source:"), $0 }'
+"""
+
+[tasks."lint:strict"]
+description = "Audit production panic paths, stack arrays and lint exceptions"
+run = """
+cargo clippy --locked --workspace --all-features --lib -- -W clippy::unwrap_used -W clippy::expect_used -W clippy::panic -W clippy::large_stack_arrays -W clippy::allow_attributes -W clippy::missing_panics_doc
+git grep -nE '#!?\\[(expect|allow)\\(' -- '*.rs' || test $? = 1
+"""
+
 [tasks.check]
 run = [
     "cargo fmt -p retroflux-gb -p retroflux-gb-libretro --check",
-    "cargo clippy --locked --workspace --all-features --all-targets -- -D warnings",
+    { task = "lint" },
     "RUSTDOCFLAGS='-D warnings -D missing-docs' cargo doc --locked --workspace --all-features --no-deps",
     { task = "build" },
     { task = "test" },

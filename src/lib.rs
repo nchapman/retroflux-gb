@@ -59,6 +59,8 @@
 //! Enable `trace` for SM83 instruction and CPU bus recordings, or `stats`
 //! for per-machine work counters. Neither feature is needed for playback.
 
+#![forbid(unsafe_code)]
+
 mod apu;
 mod bus;
 mod cartridge;

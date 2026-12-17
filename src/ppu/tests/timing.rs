@@ -607,110 +607,107 @@ fn cgb_sprite_fetch_and_mid_tile_batches_match_dot_snapshots() {
 
 #[test]
 fn stat_and_ly_unchanged_guards_match_dot_reads() {
-    for model in [Model::Dmg, Model::Cgb] {
-        for double_speed in [false, true] {
-            if !model.is_cgb() && double_speed {
-                continue;
-            }
-            let mut ppu = Ppu::new(model);
-            let mut irq = Interrupts::default();
-            ppu.write(0xFF40, 0x91, &mut irq);
-            ppu.write(0xFF43, 5, &mut irq);
-            ppu.write(0xFF45, 72, &mut irq);
-            // Check across representative dots on visible, VBlank, and line 153.
-            let mut dot_count = 0u32;
-            while dot_count < u32::from(DOTS_PER_LINE) * u32::from(LINE_COUNT) {
-                for elapsed in [2u32, 4, 12, 40] {
-                    let stat_ok = ppu.stat_unchanged_for(elapsed);
-                    let ly_ok = ppu.ly_unchanged_for(elapsed, double_speed);
-                    if stat_ok || ly_ok {
-                        let stat_before = ppu.read(0xFF41);
-                        let ly_before = ppu.read_ly(double_speed);
-                        let mut probe = ppu.clone();
-                        let mut probe_irq = irq.clone();
-                        for _ in 0..elapsed {
-                            probe.tick(&mut probe_irq);
-                        }
-                        if stat_ok {
-                            assert_eq!(
-                                probe.read(0xFF41),
-                                stat_before,
-                                "{model:?} ds={double_speed} line={} dot={} elapsed={elapsed}",
-                                ppu.line,
-                                ppu.dot
-                            );
-                        }
-                        if ly_ok {
-                            assert_eq!(
-                                probe.read_ly(double_speed),
-                                ly_before,
-                                "{model:?} ds={double_speed} line={} dot={} elapsed={elapsed}",
-                                ppu.line,
-                                ppu.dot
-                            );
-                        }
+    for (model, double_speed) in [(Model::Dmg, false), (Model::Cgb, false), (Model::Cgb, true)] {
+        let mut ppu = Ppu::new(model);
+        let mut irq = Interrupts::default();
+        ppu.write(0xFF40, 0x91, &mut irq);
+        ppu.write(0xFF43, 5, &mut irq);
+        ppu.write(0xFF45, 72, &mut irq);
+        // Check across representative dots on visible, VBlank, and line 153.
+        let mut dot_count = 0u32;
+        while dot_count < u32::from(DOTS_PER_LINE) * u32::from(LINE_COUNT) {
+            for elapsed in [2u32, 4, 12, 40] {
+                let stat_ok = ppu.stat_unchanged_for(elapsed);
+                let ly_ok = ppu.ly_unchanged_for(elapsed, double_speed);
+                if stat_ok || ly_ok {
+                    let stat_before = ppu.read(0xFF41);
+                    let ly_before = ppu.read_ly(double_speed);
+                    let mut probe = ppu.clone();
+                    let mut probe_irq = irq.clone();
+                    for _ in 0..elapsed {
+                        probe.tick(&mut probe_irq);
+                    }
+                    if stat_ok {
+                        assert_eq!(
+                            probe.read(0xFF41),
+                            stat_before,
+                            "{model:?} ds={double_speed} line={} dot={} elapsed={elapsed}",
+                            ppu.line,
+                            ppu.dot
+                        );
+                    }
+                    if ly_ok {
+                        assert_eq!(
+                            probe.read_ly(double_speed),
+                            ly_before,
+                            "{model:?} ds={double_speed} line={} dot={} elapsed={elapsed}",
+                            ppu.line,
+                            ppu.dot
+                        );
                     }
                 }
-                let step = if ppu.line == 0 || ppu.line == 72 || ppu.line >= 143 {
-                    1
-                } else {
-                    17
-                };
-                for _ in 0..step {
-                    ppu.tick(&mut irq);
-                }
-                dot_count += step;
             }
+            let step = if ppu.line == 0 || ppu.line == 72 || ppu.line >= 143 {
+                1
+            } else {
+                17
+            };
+            for _ in 0..step {
+                ppu.tick(&mut irq);
+            }
+            dot_count += step;
         }
     }
 }
 
+// OAM entries covering clipping, overlap, the ten-sprite limit and fetch alignment.
+const HBLANK_SPRITE_SETS: &[&[[u8; 4]]] = &[
+    &[],
+    &[[16, 0, 1, 0x01]],
+    &[[16, 167, 1, 0x01]],
+    &[[16, 24, 1, 0x89], [16, 20, 2, 0x02]],
+    &[
+        [16, 8, 1, 0x01],
+        [16, 16, 2, 0x02],
+        [16, 24, 3, 0x03],
+        [16, 32, 4, 0x04],
+        [16, 160, 5, 0x05],
+    ],
+    &[
+        [16, 8, 1, 0x01],
+        [16, 8, 2, 0x02],
+        [16, 8, 3, 0x03],
+        [16, 8, 4, 0x04],
+        [16, 8, 5, 0x05],
+        [16, 8, 6, 0x06],
+        [16, 8, 7, 0x07],
+        [16, 8, 8, 0x08],
+        [16, 8, 9, 0x09],
+        [16, 8, 10, 0x0A],
+    ],
+    &[
+        [16, 16, 1, 0x01],
+        [16, 16, 2, 0x02],
+        [16, 152, 3, 0x03],
+        [16, 160, 4, 0x04],
+        [16, 167, 5, 0x05],
+    ],
+    &[
+        [16, 1, 1, 0x01],
+        [16, 9, 2, 0x02],
+        [16, 17, 3, 0x03],
+        [16, 25, 4, 0x04],
+        [16, 33, 5, 0x05],
+        [16, 41, 6, 0x06],
+        [16, 49, 7, 0x07],
+        [16, 57, 8, 0x08],
+    ],
+];
+
 #[test]
 fn cgb_hblank_irq_fast_path_matches_dot_pipeline_for_sprites_and_scroll() {
-    let sprite_sets: &[&[[u8; 4]]] = &[
-        &[],
-        &[[16, 0, 1, 0x01]],
-        &[[16, 167, 1, 0x01]],
-        &[[16, 24, 1, 0x89], [16, 20, 2, 0x02]],
-        &[
-            [16, 8, 1, 0x01],
-            [16, 16, 2, 0x02],
-            [16, 24, 3, 0x03],
-            [16, 32, 4, 0x04],
-            [16, 160, 5, 0x05],
-        ],
-        &[
-            [16, 8, 1, 0x01],
-            [16, 8, 2, 0x02],
-            [16, 8, 3, 0x03],
-            [16, 8, 4, 0x04],
-            [16, 8, 5, 0x05],
-            [16, 8, 6, 0x06],
-            [16, 8, 7, 0x07],
-            [16, 8, 8, 0x08],
-            [16, 8, 9, 0x09],
-            [16, 8, 10, 0x0A],
-        ],
-        &[
-            [16, 16, 1, 0x01],
-            [16, 16, 2, 0x02],
-            [16, 152, 3, 0x03],
-            [16, 160, 4, 0x04],
-            [16, 167, 5, 0x05],
-        ],
-        &[
-            [16, 1, 1, 0x01],
-            [16, 9, 2, 0x02],
-            [16, 17, 3, 0x03],
-            [16, 25, 4, 0x04],
-            [16, 33, 5, 0x05],
-            [16, 41, 6, 0x06],
-            [16, 49, 7, 0x07],
-            [16, 57, 8, 0x08],
-        ],
-    ];
     for scx in 0..8u8 {
-        for sprites in sprite_sets {
+        for sprites in HBLANK_SPRITE_SETS {
             let mut reference = Ppu::new(Model::Cgb);
             let mut irq = Interrupts::default();
             reference.write(0xFF40, 0x93, &mut irq); // LCD + BG + OBJ, no window

@@ -35,7 +35,7 @@ and reproduce the behavior in a small test. A hardware score cannot override a
 mismatch. Don't reproduce unsafe host behavior or compromise save integrity.
 Improve the Rust architecture freely; use replay to prove the change.
 
-- **Idiomatic and safe.** `unsafe_code = "forbid"`. Plain owned data, enums for
+- **Idiomatic and safe.** The native library forbids unsafe code. Plain owned data, enums for
   states, newtypes for registers and addresses where they earn their keep.
 - **Well factored.** Small single-purpose modules with explicit inputs and
   outputs. The bus is a struct, not a class hierarchy. No deep nesting.
@@ -106,7 +106,7 @@ visible even when a performance change preserves every native digest.
 
 ### Regression gates
 
-1. `mise run check`: format, Clippy, all-feature Rustdoc with public documentation
+1. `mise run check`: format, [required lints](docs/linting.md), all-feature Rustdoc with public documentation
    required, build, ordinary tests, doctests and synthetic trace tests. No external
    cartridges or C++ build. To browse the implementation notes as well as the
    public API, run `cargo doc --locked --all-features --no-deps --document-private-items --open`.
