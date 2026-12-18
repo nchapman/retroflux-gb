@@ -8,7 +8,7 @@ ignored `.retroflux/` or `target/`. Use only lawfully available game content.
 
 Provision the [pinned Gambatte library](../../PLAN.md#pin-the-experiment) with
 `(cd ../retroflux && mise run gambatte:fetch)`. Build `cargo build --locked --release --bin retroflux-lab`
-in a Retroflux checkout at the [Cargo pin](../../Cargo.toml), `e80aacb`.
+in a Retroflux checkout at the [Cargo pin](../../Cargo.toml), `5d6e7f2`.
 One build handles both legacy `.rfm` and compressed `.rfr` inputs. Set
 `RETROFLUX_LAB` to override `../retroflux/target/release/retroflux-lab`.
 

@@ -9,6 +9,9 @@ pub struct Mbc5 {
     pub ram_enabled: bool,
     rom_bank: u16,
     ram_bank: u8,
+    // Motor samples belong to one host step, not to saved mapper state.
+    motor_on: u32,
+    motor_writes: u32,
 }
 
 impl Default for Mbc5 {
@@ -19,6 +22,8 @@ impl Default for Mbc5 {
             ram_enabled: false,
             rom_bank: 1,
             ram_bank: 0,
+            motor_on: 0,
+            motor_writes: 0,
         }
     }
 }
@@ -30,6 +35,19 @@ impl Mbc5 {
 
     pub fn ram_bank(&self) -> u8 {
         self.ram_bank & 0x0F
+    }
+
+    pub fn write_motor(&mut self, value: u8) {
+        self.ram_bank = value & 7;
+        self.motor_writes = self.motor_writes.saturating_add(1);
+        self.motor_on = self.motor_on.saturating_add(u32::from(value & 8 != 0));
+    }
+
+    pub fn take_motor_samples(&mut self) -> (u32, u32) {
+        (
+            std::mem::take(&mut self.motor_on),
+            std::mem::take(&mut self.motor_writes),
+        )
     }
 
     pub fn write(&mut self, address: u16, value: u8) {

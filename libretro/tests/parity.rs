@@ -61,7 +61,10 @@ impl Pair {
             save: temp.0.join("save"),
         };
         let mut native = TestHost::load(Content::Bytes(rom)).unwrap();
-        let mut exported = Capture::default();
+        let mut exported = Capture {
+            av: AvHistory::with_rumble(),
+            ..Capture::default()
+        };
         #[expect(
             unsafe_code,
             reason = "Loading our own test cdylib requires an unsafe FFI call"
@@ -246,11 +249,11 @@ fn rollover_rom() -> Vec<u8> {
 }
 
 // The loader admits only one plugin per process, even after unloading.
-fn rtc_child(test: &str, run: impl FnOnce()) {
-    const CHILD: &str = "RETROFLUX_GB_RTC_CHILD";
+fn isolated_child(test: &str, run: impl FnOnce()) {
+    const CHILD: &str = "RETROFLUX_GB_PARITY_CHILD";
     if std::env::var_os(CHILD).is_some() {
         run();
-        println!("RTC matched: {test}");
+        println!("Parity matched: {test}");
         return;
     }
     let output = Command::new(std::env::current_exe().unwrap())
@@ -260,14 +263,119 @@ fn rtc_child(test: &str, run: impl FnOnce()) {
         .unwrap();
     assert!(
         output.status.success()
-            && String::from_utf8_lossy(&output.stdout).contains(&format!("RTC matched: {test}")),
+            && String::from_utf8_lossy(&output.stdout).contains(&format!("Parity matched: {test}")),
         "{output:?}"
     );
 }
 
 #[test]
+fn rumble_pulse_uses_only_lower_window_writes_and_stops_on_silence() {
+    isolated_child(
+        "rumble_pulse_uses_only_lower_window_writes_and_stops_on_silence",
+        || {
+            use retroflux_sdk::RumbleMotor::{Strong, Weak};
+            let mut rom = support::working_rom(0x1c, 0);
+            let code = [
+                0x3e, 8, 0xea, 0, 0x40, 0xea, 0xff, 0x4f, // on twice
+                0xaf, 0xea, 0, 0x40, // off once
+                0xea, 0, 0x50, // bank only
+                0x18, 0xfe, // no more writes
+            ];
+            rom[0x100..0x100 + code.len()].copy_from_slice(&code);
+            let mut pair = Pair::open(&rom, "rumble-pulse");
+            pair.step();
+            // Callback trace from the same program on pinned Gambatte.
+            let pulse = [(0, Weak, 43690), (0, Strong, 43690)];
+            assert_eq!(pair.native.av.rumble(), pulse);
+            assert_eq!(pair.exported.av.rumble(), pulse);
+            pair.run(3);
+            let expected = [pulse, [(0, Weak, 0), (0, Strong, 0)]].concat();
+            assert_eq!(pair.native.av.rumble(), expected);
+            assert_eq!(pair.exported.av.rumble(), expected);
+        },
+    );
+}
+
+#[test]
+fn short_audio_write_silences_active_motors() {
+    use retroflux_core::{
+        AudioSink,
+        RumbleMotor::{Strong, Weak},
+        StereoSample,
+    };
+    use retroflux_sdk::NativeSession;
+    struct Audio {
+        reject: bool,
+    }
+    impl AudioSink for Audio {
+        fn write_samples(&mut self, samples: &[StereoSample]) -> usize {
+            if self.reject { 0 } else { samples.len() }
+        }
+    }
+    let mut rom = support::working_rom(0x1c, 0);
+    rom[0x100..0x107].copy_from_slice(&[0x3e, 8, 0xea, 0, 0x40, 0x18, 0xfb]);
+    let session = NativeSession::<retroflux_gb::GameBoy>::load(Content::Bytes(&rom)).unwrap();
+    let mut host = TestHost::from_session(
+        session,
+        FrameRecorder::default(),
+        Audio { reject: false },
+        AvHistory::with_rumble(),
+    );
+    host.run_frames(1).unwrap();
+    assert_eq!(host.av.rumble().last(), Some(&(0, Strong, u16::MAX)));
+    host.audio.reject = true;
+    assert!(host.run_frames(1).is_err());
+    assert!(host.av.rumble().ends_with(&[(0, Weak, 0), (0, Strong, 0)]));
+}
+
+#[test]
+fn rumble_reaches_native_and_exported_hosts() {
+    isolated_child("rumble_reaches_native_and_exported_hosts", || {
+        use retroflux_gb::RUMBLE_OPTION;
+        use retroflux_sdk::RumbleMotor::{Strong, Weak};
+        let mut rom = support::working_rom(0x1e, 3);
+        // Write motor-on continuously, even though RAM is disabled.
+        rom[0x100..0x107].copy_from_slice(&[0x3e, 8, 0xea, 0, 0x40, 0x18, 0xfb]);
+        let mut pair = Pair::open(&rom, "rumble");
+        pair.run(3);
+        let mut expected = vec![(0, Weak, u16::MAX), (0, Strong, u16::MAX)];
+        assert_eq!(pair.native.av.rumble(), expected);
+        assert_eq!(pair.exported.av.rumble(), expected);
+        for (value, strength) in [("5", 32770), ("0", 0), ("10", u16::MAX)] {
+            pair.native
+                .session()
+                .set_option(RUMBLE_OPTION, value)
+                .unwrap();
+            pair.session.set_option(RUMBLE_OPTION, value).unwrap();
+            pair.run(2);
+            expected.extend([(0, Weak, strength), (0, Strong, strength)]);
+            assert_eq!(pair.native.av.rumble(), expected);
+            assert_eq!(pair.exported.av.rumble(), expected);
+        }
+        pair.session.reset(&mut pair.exported.host()).unwrap();
+        pair.native.reset().unwrap();
+        assert_eq!(
+            &pair.exported.av.rumble()[expected.len()..],
+            [(0, Weak, 0), (0, Strong, 0)]
+        );
+        pair.step();
+        assert_eq!(
+            pair.exported.av.rumble().last(),
+            Some(&(0, Strong, u16::MAX))
+        );
+        pair.session.close(&mut pair.exported.host()).unwrap();
+        assert!(
+            pair.exported
+                .av
+                .rumble()
+                .ends_with(&[(0, Weak, 0), (0, Strong, 0)])
+        );
+    });
+}
+
+#[test]
 fn mbc3_rollover_and_replay() {
-    rtc_child("mbc3_rollover_and_replay", rollover_and_replay);
+    isolated_child("mbc3_rollover_and_replay", rollover_and_replay);
 }
 
 fn rollover_and_replay() {
@@ -320,7 +428,7 @@ fn unix_seconds() -> u64 {
 
 #[test]
 fn mbc3_default_offline_catch_up() {
-    rtc_child("mbc3_default_offline_catch_up", || {
+    isolated_child("mbc3_default_offline_catch_up", || {
         // Timer + RAM + battery. This guest exercises RAM without touching the clock.
         let mut pair = Pair::open(&support::working_rom(0x10, 3), "parity-offline");
         let mut clock = [0_u8; 16];

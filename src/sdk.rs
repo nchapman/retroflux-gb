@@ -21,6 +21,9 @@ use retroflux_sdk::{
 mod color;
 mod input;
 mod rtc;
+mod rumble;
+pub use rumble::RUMBLE_OPTION;
+pub(crate) use rumble::Rumble;
 mod video;
 
 pub use color::{
@@ -131,6 +134,7 @@ impl Emulator for GameBoy {
         video::OPTION,
         input::OPTIONS[0],
         input::OPTIONS[1],
+        rumble::OPTION,
     ];
 
     const OPTION_METADATA: &'static [retroflux_sdk::OptionMetadata] = &[
@@ -165,6 +169,7 @@ impl Emulator for GameBoy {
         video::METADATA,
         input::METADATA[0],
         input::METADATA[1],
+        rumble::METADATA,
     ];
 
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[
@@ -250,6 +255,8 @@ impl Emulator for GameBoy {
         self.pull_persistence(frame, now);
         self.bus.external_rtc = now.is_some();
         let buttons = self.bus.joypad.input.map(frame.joypad(0));
+        // Discard writes from raw run_cycles calls outside SDK playback.
+        self.bus.cartridge.take_motor_samples();
         let before = self.dots();
         let prefix = self.advance_frame(buttons);
         self.bus.external_rtc = false;
@@ -259,17 +266,23 @@ impl Emulator for GameBoy {
         let pixels = self
             .video
             .render(self.bus.ppu.frame().as_flattened(), duplicate);
-        frame.present_rgb565(pixels, WIDTH as u32, HEIGHT as u32, WIDTH)?;
-        let audio_result = {
-            let (head, tail) = self.bus.flush_audio_slices();
-            [prefix.as_slice(), head, tail]
-                .into_iter()
-                .filter(|samples| !samples.is_empty())
-                .try_for_each(|samples| frame.write_audio_pairs(samples))
-        };
+        let output = frame
+            .present_rgb565(pixels, WIDTH as u32, HEIGHT as u32, WIDTH)
+            .and_then(|()| {
+                let (head, tail) = self.bus.flush_audio_slices();
+                [prefix.as_slice(), head, tail]
+                    .into_iter()
+                    .filter(|samples| !samples.is_empty())
+                    .try_for_each(|samples| frame.write_audio_pairs(samples))
+            });
         self.bus.clear_audio_samples();
-        audio_result?;
+        if let Err(error) = output {
+            self.rumble.present(frame, (0, 0), false);
+            return Err(error);
+        }
         self.push_persistence(frame, now);
+        self.rumble
+            .present(frame, self.bus.cartridge.take_motor_samples(), duplicate);
         Ok(Step::Continue)
     }
 
@@ -325,6 +338,11 @@ impl Emulator for GameBoy {
                 self.select_model(ModelPreference::parse(value).ok_or_else(invalid)?);
                 if previous != self.model() {
                     self.update_colors();
+                }
+            }
+            RUMBLE_OPTION => {
+                if !self.rumble.set(value) {
+                    return Err(invalid().into());
                 }
             }
             BLENDING_OPTION => {

@@ -441,11 +441,27 @@ impl Cartridge {
             Mapper::Mbc1(mbc) => mbc.write(address, value),
             Mapper::Mbc2(mbc) => mbc.write(address, value),
             Mapper::Mbc3(mbc) => mbc.write(address, value),
+            // The pinned core uses bit 3 for rumble only in $4000–4FFF.
+            // $5000–5FFF still selects all four RAM bank bits.
+            Mapper::Mbc5(mbc)
+                if matches!(self.header.cart_type, 0x1c..=0x1e)
+                    && matches!(address, 0x4000..=0x4fff) =>
+            {
+                mbc.write_motor(value)
+            }
             Mapper::Mbc5(mbc) => mbc.write(address, value),
             Mapper::HuC1(mbc) => mbc.write(address, value),
             Mapper::HuC3(mbc) => mbc.write(address, value),
         }
         self.refresh_rom_windows();
+    }
+
+    /// Drain (active writes, total writes) since the last host boundary.
+    pub(crate) fn take_motor_samples(&mut self) -> (u32, u32) {
+        match &mut self.mapper {
+            Mapper::Mbc5(mbc) => mbc.take_motor_samples(),
+            _ => (0, 0),
+        }
     }
 
     /// Read from `$A000-$BFFF`.
@@ -791,6 +807,27 @@ mod tests {
         assert_eq!(cart.read_rom(0x4000), 0);
         cart.write_rom(0, 0);
         assert_eq!(cart.read_ram(0xA1FF), 0xFF);
+    }
+
+    #[test]
+    fn only_rumble_carts_use_bit_three_as_a_motor_in_the_lower_bank_window() {
+        for kind in 0x19..=0x1e {
+            let mut cart = banked_cart(kind, 4, 2);
+            cart.write_rom(0x0000, 0x0a);
+            cart.write_rom(0x5000, 2);
+            cart.write_ram(0xa000, 22);
+            cart.write_rom(0x5000, 10);
+            cart.write_ram(0xa000, 33);
+            for address in [0x4000, 0x4fff, 0x5000, 0x5fff] {
+                cart.write_rom(address, 10);
+                let motor = kind >= 0x1c && address < 0x5000;
+                assert_eq!(
+                    cart.read_ram(0xa000),
+                    if motor { 22 } else { 33 },
+                    "{kind:x} at {address:x}"
+                );
+            }
+        }
     }
 
     #[test]

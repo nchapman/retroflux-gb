@@ -59,6 +59,7 @@ pub struct GameBoy {
     pub(crate) bus: Bus,
     // Host choices, not snapshot state. The PPU holds the resolved colors.
     pub(crate) video: crate::sdk::Video,
+    pub(crate) rumble: crate::sdk::Rumble,
     pub(crate) emulated_rtc: bool,
     pub(crate) colorization: Colorization,
     pub(crate) manual_palette: palette::Palette,
@@ -153,6 +154,7 @@ impl GameBoy {
         }
         reader.finish()?;
         restored.video.reset();
+        restored.rumble.invalidate();
         *self = restored;
         Ok(())
     }
@@ -175,6 +177,7 @@ impl GameBoy {
             cpu: Self::startup_cpu(model, gba_signature),
             bus: Bus::new(cartridge, model),
             video: crate::sdk::Video::default(),
+            rumble: crate::sdk::Rumble::default(),
             emulated_rtc: false,
             colorization: Colorization::Manual,
             manual_palette: palette::DEFAULT,
@@ -322,6 +325,7 @@ impl GameBoy {
         input.reset();
         self.bus = Bus::new(cartridge, model);
         self.bus.joypad.input = input;
+        self.rumble.invalidate();
         self.video.reset();
         self.bus.ppu.set_dmg_palette(palette);
         self.frame_lead = 0;
@@ -339,6 +343,7 @@ impl GameBoy {
     pub(crate) fn reset_machine(&mut self) {
         self.cpu = Self::startup_cpu(self.model, self.gba_signature);
         self.bus.reset();
+        self.rumble.invalidate();
         self.video.reset();
         self.frame_lead = 0;
     }

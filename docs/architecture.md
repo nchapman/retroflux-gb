@@ -57,6 +57,7 @@ Use these case-sensitive keys with `--set-option 'key=value'`. The same
 | `retroflux_gb_mix_frames` | Disabled | Simple averages adjacent frames for flicker transparency. LCD Ghosting uses four past frames; LCD Ghosting (Fast) uses a running average. |
 | `retroflux_gb_turbo_period` | 4 | 4–120 frontend steps per X (turbo A) or Y (turbo B) cycle, or Disabled. Each press starts independently, on for half the period rounded down, capped at 15 steps. |
 | `retroflux_gb_opposing_directions` | Disabled | Enabled passes through left+right and up+down. By default each pair cancels. |
+| `retroflux_gb_rumble_level` | 10 | Controller strength 0–10 for rumble MBC5 cartridges. Zero disables feedback. |
 | `retroflux_gb_rtc` | Real time | Emulated for [deterministic recordings](save-states.md#cartridge-clocks). |
 
 For old recordings that relied on raw input, disable turbo and enable
@@ -66,10 +67,16 @@ frames, not `GameBoy::frame()` or emulated memory. For exact video replay
 from checkpoints, disable blending: display history clears on reset and
 restore. See [snapshot policy](save-states.md).
 
+Cartridge types $1C–1E use bit 3 of writes to $4000–4FFF for the motor;
+$5000–5FFF still selects all four RAM bank bits, matching the pinned core.
+On each non-duplicate step, both motors on port 0 receive the fraction of
+motor writes that were on, scaled by the selected strength. No writes means
+off. Feedback is optional, independent of RAM enable, and excluded from
+snapshots and battery saves. Unsupported hosts still see the same banking.
+
 Compared with [the pinned Gambatte options](https://github.com/libretro/gambatte-libretro/blob/c29be25df4e65241cb91830f138e2ef93a4cbdbd/libgambatte/libretro/libretro_core_options.h),
-audio is fixed to sinc, and boot ROMs, link networking, rumble output,
+audio is fixed to sinc, and boot ROMs, link networking,
 custom palette files and the TWB64 and PixelShift packs aren't supported.
-The current SDK has no rumble callback.
 
 ## Step boundaries and interrupts
 
