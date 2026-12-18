@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc"
+  ],
+  "cases": [
+    {
+      "id": "tas-dkc",
+      "content": "dkc.zip",
+      "recording": "dkc.rfr",
+      "goal": "Replay full: GBC Donkey Kong Country by DeathKontrol (TASVideos 4809M).",
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [
+        "tasvideos",
+        "full"
+      ],
+      "milestones": [
+        {
+          "frame": 37444,
+          "label": "A vertical rope hangs in the forest."
+        },
+        {
+          "frame": 112333,
+          "label": "The Kongs are inside a green cavern."
+        },
+        {
+          "frame": 149778,
+          "label": "K. Rool is down on the deck."
+        }
+      ]
+    }
+  ]
+}

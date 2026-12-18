@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc",
+    "gambatte_up_down_allowed=enabled",
+    "gambatte_gb_hwmode=GBA"
+  ],
+  "cases": [
+    {
+      "id": "tas-ages",
+      "content": "ages.zip",
+      "recording": "ages.rfr",
+      "goal": "Replay prefix: GBC The Legend of Zelda: Oracle of Ages by scorpianman42 (TASVideos 3127M).",
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 15000,
+          "label": "Link is in a green clearing."
+        },
+        {
+          "frame": 44000,
+          "label": "Link is in a dark room with blue brick walls."
+        },
+        {
+          "frame": 55000,
+          "label": "Link stands outside a purple building in the past."
+        }
+      ]
+    },
+    {
+      "id": "tas-shantae",
+      "content": "shantae.zip",
+      "recording": "shantae.rfr",
+      "goal": "Replay prefix: GBC Shantae by arandomgameTASer (TASVideos 5040M).",
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 2200,
+          "label": "A ship approaches the seaside tower."
+        },
+        {
+          "frame": 6600,
+          "label": "Shantae crosses the ship deck."
+        }
+      ]
+    }
+  ]
+}

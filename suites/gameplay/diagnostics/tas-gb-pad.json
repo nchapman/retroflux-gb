@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc",
+    "gambatte_up_down_allowed=enabled"
+  ],
+  "cases": [
+    {
+      "id": "tas-batman",
+      "content": "batman.zip",
+      "recording": "batman.rfr",
+      "goal": "Replay prefix: GB Batman: The Animated Series by Exonym (TASVideos 4507M).",
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 3150,
+          "label": "Batman alongside a ladder."
+        },
+        {
+          "frame": 8400,
+          "label": "Batman stands by a chain-link fence above the stairs."
+        }
+      ]
+    },
+    {
+      "id": "tas-wario",
+      "content": "wario.zip",
+      "recording": "wario.rfr",
+      "goal": "Replay prefix: GB Wario Land: Super Mario Land 3 by McHazard (TASVideos 2746M).",
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 2500,
+          "label": "Wario reaches the blocks marked with a skull."
+        },
+        {
+          "frame": 2949,
+          "label": "Wario stands on the skull block."
+        }
+      ]
+    },
+    {
+      "id": "tas-legends",
+      "content": "legends.zip",
+      "recording": "legends.rfr",
+      "goal": "Replay prefix: GB Castlevania Legends \"100%\" by strizer86 (TASVideos 4286M).",
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 1400,
+          "label": "Sonia enters the forest."
+        },
+        {
+          "frame": 4200,
+          "label": "Sonia jumps beside a pile of bricks."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc"
+  ],
+  "cases": [
+    {
+      "id": "tas-catrap",
+      "content": "catrap.zip",
+      "recording": "catrap.rfr",
+      "goal": "Replay prefix: GB Catrap by MattyXB & Alyosha (TASVideos 4461M).",
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 1800,
+          "label": "Round clear message."
+        },
+        {
+          "frame": 5400,
+          "label": "Round 5 clear message."
+        }
+      ]
+    },
+    {
+      "id": "tas-kirby-2",
+      "content": "kirby-2.zip",
+      "recording": "kirby-2.rfr",
+      "goal": "Replay prefix: GB Kirby's Dream Land 2 \"100%\" by 0xwas (TASVideos 2841M).",
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 4000,
+          "label": "Kirby is outdoors between the hills."
+        },
+        {
+          "frame": 8000,
+          "label": "A star block hangs above the doorway."
+        }
+      ]
+    },
+    {
+      "id": "tas-joker",
+      "content": "joker.zip",
+      "recording": "joker.rfr",
+      "goal": "Replay prefix: GB Batman: Return of the Joker by adelikat & Alyosha (TASVideos 4322M).",
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 600,
+          "label": "Stage 1 selected."
+        },
+        {
+          "frame": 3000,
+          "label": "Batman is beside a pipe in a brick passage."
+        }
+      ]
+    }
+  ]
+}

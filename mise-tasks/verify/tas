@@ -1,0 +1,12 @@
+#!/bin/sh
+#MISE description="Compare the current candidate on optional frozen TAS diagnostics"
+set -eu
+
+status=0
+for suite in tas-gb tas-gb-pad tas-gbc tas-gbc-agb; do
+    mise run lab -- suite run --suite "$suite" || {
+        result=$?
+        if [ "$result" -gt "$status" ]; then status=$result; fi
+    }
+done
+exit "$status"

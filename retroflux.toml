@@ -62,3 +62,31 @@ reason = "Uncontrolled real-time clock"
 plan = "suites/gameplay/diagnostics/rtc.json"
 pins = "suites/gameplay/diagnostics/rtc.sha256"
 workspace = "gameplay/cgb-v2"
+
+[suites.tas-gb]
+mode = "dmg"
+group = "diagnostics"
+plan = "suites/gameplay/diagnostics/tas-gb.json"
+pins = "suites/gameplay/diagnostics/tas-gb.sha256"
+workspace = "gameplay/tas-gb"
+
+[suites.tas-gb-pad]
+mode = "dmg"
+group = "diagnostics"
+plan = "suites/gameplay/diagnostics/tas-gb-pad.json"
+pins = "suites/gameplay/diagnostics/tas-gb-pad.sha256"
+workspace = "gameplay/tas-gb-pad"
+
+[suites.tas-gbc]
+mode = "cgb"
+group = "diagnostics"
+plan = "suites/gameplay/diagnostics/tas-gbc.json"
+pins = "suites/gameplay/diagnostics/tas-gbc.sha256"
+workspace = "gameplay/tas-gbc"
+
+[suites.tas-gbc-agb]
+mode = "cgb"
+group = "diagnostics"
+plan = "suites/gameplay/diagnostics/tas-gbc-agb.json"
+pins = "suites/gameplay/diagnostics/tas-gbc-agb.sha256"
+workspace = "gameplay/tas-gbc-agb"
