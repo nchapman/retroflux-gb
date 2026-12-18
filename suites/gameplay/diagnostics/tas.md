@@ -1,6 +1,6 @@
 # Optional TASVideos diagnostics
 
-These 9 power-on replays (243327 frames) are **not acceptance gates**.
+These 9 power-on replays (243,327 frames) are **not acceptance gates**.
 They compare video, audio and AV timing against the pinned reference.
 The Donkey Kong Country case uses the full movie and ends on the ship. All other cases are
 reviewed excerpts, not claims of full synchronization with the original emulator.
@@ -14,6 +14,37 @@ mise run lab -- suite run --suite tas-gb --case tas-catrap
 
 Only the listed suites run. Reference options are frozen per plan;
 the candidate uses the project mode settings. The pad and AGB profiles allow opposing directions; AGB also selects GBA hardware in Gambatte.
+
+## Match the reference profiles
+
+On Apple Silicon, the Rust export at `0d4d4e1` matched pinned Gambatte
+on all nine cases (243,327 frames) with the options below. This measures
+video, audio and AV metadata, not RAM or hardware accuracy. Only the
+input recording is complete for Donkey Kong Country; no credits post-roll
+is included.
+
+The project task above compares the candidate with its defaults. It
+doesn't translate Gambatte options into Rust options. In particular,
+`Auto` isn't the `GBA` startup signature requested by Oracle of Ages and
+Shantae in these routes. To reproduce the matched run with the
+[private inputs and pinned core](../setup.md), run from the repository root:
+
+```sh
+cargo build --locked --release -p retroflux-gb-libretro
+lab=${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}
+compare_tas() {
+    suite=$1
+    shift
+    "$lab" suite run ".retroflux/gameplay/$suite/lock.json" \
+        --reference ../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib \
+        --candidate target/release/libretroflux_gb_libretro.dylib "$@"
+}
+compare_tas tas-gb
+compare_tas tas-gb-pad --candidate-option retroflux_gb_opposing_directions=Enabled
+compare_tas tas-gbc
+compare_tas tas-gbc-agb --candidate-option retroflux_gb_opposing_directions=Enabled \
+    --candidate-option retroflux_gb_model=GBA
+```
 
 ## Sources and cut points
 

@@ -32,7 +32,7 @@ cargo build --locked --release -p retroflux-gb-libretro
 
 ## What’s verified
 
-On macOS ARM64, all 11 recorded gameplay routes matched the pinned reference on every step for video, stereo audio, audio/video metadata and system RAM.
+On macOS ARM64, all 11 acceptance routes matched the pinned reference on every step for video, stereo audio, audio/video metadata and system RAM.
 
 | Model | Matching routes | Steps compared |
 | --- | ---: | ---: |
@@ -40,6 +40,12 @@ On macOS ARM64, all 11 recorded gameplay routes matched the pinned reference on 
 | Game Boy Color (CGB) | 5/5 | 18,944 |
 
 Reset and full-checkpoint replay passed on all 11 routes, including WRAM and VRAM comparisons during replay. [Targeted save checks](suites/gameplay/README.md#lifecycle-coverage) confirmed that loading state preserved newer saves on all six battery-backed routes. The other five games have no battery RAM.
+
+In a separate [TASVideos comparison](suites/gameplay/diagnostics/tas.md#match-the-reference-profiles),
+all nine routes matched video, stereo audio and AV metadata across 243,327
+frames with matching hardware and input settings. That includes the full
+149,778-frame Donkey Kong Country recording. These optional diagnostics
+don't compare RAM or change the acceptance criteria.
 
 These results cover the recorded inputs, not every game, hardware revision or peripheral. The [gameplay suites](suites/gameplay/README.md) use private ROMs and recordings. See the [verification guide](PLAN.md#where-it-stands) for prerequisites and commands.
 

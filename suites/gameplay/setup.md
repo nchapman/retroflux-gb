@@ -21,7 +21,7 @@ inventory without a build or native library paths, run
 Use `doctor --public` instead of `suite list` to check public plans and pin
 structure without private files, as in CI.
 
-Lab feeds
+For the original suites, Lab feeds
 identical inputs to two libretro workers. Use Auto, no firmware, the internal
 GB - DMG palette, disabled CGB correction and sinc audio on Gambatte, and
 port defaults. Replay needs no player, network, user saves or checkpoints.
@@ -40,6 +40,11 @@ paths for its archives and inputs.
 | [Compatibility Color](compatibility/cgb.json) | [SHA-256](compatibility/cgb.sha256) | `cgb-v2/` | 29 `recordings/*.rfr` |
 | [Live RTC](diagnostics/rtc.json) | [SHA-256](diagnostics/rtc.sha256) | `cgb-v2/` | 2 more `recordings/*.rfr` |
 
+The four optional [TAS suites](diagnostics/tas.md) add nine recordings.
+Each uses its suite ID as the private directory name, with the game ZIPs
+and `.rfr` files directly beside `lock.json`. They have separate input and
+hardware profiles. The `roms/` layout below applies only to the table above.
+
 1. Obtain the exact reviewed inputs from the corpus owner, for example
    `.retroflux/gameplay/v1/movies/tetris.rfm`. Never regenerate them in place.
 2. Supply the named ZIPs under each directory’s `roms/` (a symlink is fine).
@@ -53,7 +58,7 @@ paths for its archives and inputs.
 
 ### Recreate a missing lock
 
-Only with the original inputs, select one of the four frozen suites, for example:
+Only with the original inputs, select a frozen suite, for example:
 
 ```sh
 mise run lab -- suite inspect --suite cgb-v2
@@ -76,21 +81,23 @@ To link private game collections, copy [macos-arm64.toml](macos-arm64.toml)
 to an ignored `retroflux.local.toml` in the repository root. Add
 `content = "/absolute/path/to/collections"` under `[paths]`, pointing
 to the parent of `Nintendo - Game Boy` and `Nintendo - Game Boy Color`.
-Use Lab directly with this reviewed file:
+Use Lab directly with this reviewed file. For new gameplay, authorize a
+[trusted model endpoint](https://github.com/nchapman/retroflux/blob/main/docs/playtest.md)
+to receive goals, actions and screen previews. Set `DECISION_URL` to that
+endpoint. If unavailable, stop rather than using the offline default.
 
 ```sh
 lab=${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}
-"$lab" --local retroflux.local.toml suite generate --mode dmg --trial pilot --case tetris
+"$lab" --local retroflux.local.toml suite generate --mode dmg --trial pilot --case tetris \
+    --player model --endpoint "$DECISION_URL"
 # Watch the recording and update the trial plan's milestones before inspection.
 "$lab" --local retroflux.local.toml suite inspect --trial pilot
 # Review .retroflux/trials/pilot/review.json before freezing.
 "$lab" --local retroflux.local.toml suite freeze --trial pilot
 ```
 
-Omit `--case` to use all presets. DMG defaults to offline novelty. CGB
-requires the model player, with no fallback. Only run the following command
-after authorizing a [trusted endpoint](https://github.com/nchapman/retroflux/blob/main/docs/playtest.md)
-to receive goals, actions and screen previews:
+CGB also enforces the model requirement in the project manifest.
+For a single Color pilot:
 
 ```sh
 "$lab" --local retroflux.local.toml suite generate --mode cgb --trial color-pilot \

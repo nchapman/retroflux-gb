@@ -1,9 +1,10 @@
 # Game Boy gameplay parity
 
-Lab replays identical inputs on pinned Gambatte and the Rust export, comparing
-video, stereo audio, AV metadata and system RAM at each step. **Acceptance
-requires all 11 original routes to match.** The 50 additional recordings
-broaden coverage without changing that baseline. See [measured results](results.md).
+Lab replays identical inputs on pinned Gambatte and the Rust export.
+**Acceptance requires all 11 original routes to match** on video, stereo
+audio, AV metadata and system RAM at each step. The 48 compatibility
+routes, two live clock probes and nine [TASVideos replays](diagnostics/tas.md)
+are separate. See [measured results](results.md).
 
 ## Run a comparison
 
@@ -26,8 +27,12 @@ mise run lab -- verify               # both acceptance locks, not the whole rele
 | --- | --- |
 | None | 6 Game Boy (DMG) and 5 Game Boy Color (CGB) acceptance routes |
 | `--group compatibility` | 19 DMG and 29 CGB additional frozen recordings |
-| `--group diagnostics` | Pokémon Gold and Crystal live with uncontrolled clocks |
+| `--group diagnostics` | Nine frozen TAS replays plus live Pokémon Gold and Crystal |
+| `--suite rtc` | Just the two live clock probes |
 | `--all` | All three groups, not lifecycle checks |
+
+For TAS only, `mise run verify:tas` uses candidate defaults. To reproduce the
+profile-matched results, [set the candidate options explicitly](diagnostics/tas.md#match-the-reference-profiles).
 
 Exit **0** means matched, **1** a difference, **2** blocked or invalid.
 A live RTC result is an observation only, not deterministic evidence. With

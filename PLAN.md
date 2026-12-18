@@ -79,8 +79,8 @@ mise run lab -- suite saves
 ```
 
 For broader coverage, `mise run lab -- suite run --group compatibility` runs
-48 frozen recordings and `--group diagnostics` compares Gold and Crystal live
-with uncontrolled clocks. Use `--all` for all three groups. These
+48 frozen recordings. `--group diagnostics` runs nine [frozen TAS cases](suites/gameplay/diagnostics/tas.md)
+and two live clock probes. Select `--suite rtc` for Gold and Crystal alone. Use `--all` for all three groups. These
 [additional results](suites/gameplay/results.md) don't change the release gates.
 
 The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
