@@ -185,6 +185,7 @@ and the separate persistent save regions aren't scheduler state.
 | --- | --- |
 | RGB565 lookup | Palette RAM words. Refresh on byte writes and rebuild on load. |
 | OAM line masks | Sprite Y bytes and height. CPU and DMA Y writes dirty the masks; a height change or restore also forces a rebuild before reuse. |
+| CGB background rows | Cache unblended RGB565 and priority per line. Match scroll, source row, map, tile addressing and palette colors. Changed CPU or DMA VRAM bytes and restore invalidate all rows. |
 | CGB object pixels | Already fetched FIFO entries and their OAM indices. Reset the count on a new line or restore; reconstruct missing entries from the FIFO, **not** current VRAM. |
 | Sinc buffer position | Only the next 32 contributions per side matter. The [double-length buffer](../src/apu/sinc.rs) keeps them contiguous and compacts once per 32 outputs; save the live window, not the head. |
 
@@ -196,10 +197,12 @@ The [LCD scheduler](../src/ppu/timing.rs) chooses the largest safe span:
   The visible-line shortcut excludes LCD startup, the last visible line and
   enabled HBlank STAT. It still accounts for the window, coincidence and
   next line. Never redraw an observed prefix from end-of-line registers.
-- **Drawing only:** a sprite-free CGB background can render directly if the
-  window cannot start and the budget reaches the HBlank request. Unlike a
-  whole line, this leaves the pipeline observable. Rebuild both FIFO halves
-  and the partial fetch determined by fine scroll.
+- **Drawing only:** render a long CGB background prefix directly if the
+  window cannot start. At double speed, include object stalls only when
+  the prefix passes every selected object. Rebuild both FIFO halves and
+  the partial fetch so a read or snapshot can interrupt the line.
+  Once STAT is high at the mode 0 edge, the next deadline can include
+  the following line's object stalls. An OAM write closes that prediction.
 - **Tile run:** an empty FIFO emits only on the last fetch dot. In steady
   state seven pixels are queued; the last two tiles determine the saved
   backing slots. Stop before a new sprite fetch or window transition. DMG
@@ -220,7 +223,9 @@ pulse can still advance its duty position, and a powered DAC still
 contributes its constant level. Count reloads from the current countdown
 (not necessarily the current period), retain the final duty latch and
 wave byte, and timestamp the last fetch for DMG wave RAM access. Still
-clock the noise shifter when enabled. Audible noise edges strictly inside a
+clock the noise shifter when enabled. For wide noise, derive a mask of
+output changes from the feedback bits; narrow noise still updates bit 6
+on every shift. Audible noise edges strictly inside a
 sample span update the incremental stereo mix without advancing every other
 channel. Leave an edge at the endpoint to normal event ordering. When the
 shifter is unclocked, fold the free-running divider once at the end instead.

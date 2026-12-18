@@ -867,6 +867,124 @@ fn cgb_hblank_irq_fast_path_matches_dot_pipeline_for_sprites_and_scroll() {
 }
 
 #[test]
+fn cgb_partial_scanlines_resume_with_the_dot_pipeline_state() {
+    for scx in [0, 1, 5, 7, 255] {
+        for sprites in HBLANK_SPRITE_SETS {
+            let mut base = Ppu::new(Model::Cgb);
+            base.irq_lead = DOUBLE_IRQ_LEAD_DOTS;
+            base.stat = STAT_HBLANK_INT;
+            base.lcdc = 0x93;
+            base.scx = scx;
+            for (i, entry) in sprites.iter().enumerate() {
+                base.oam[i * 4..i * 4 + 4].copy_from_slice(entry);
+            }
+            for i in 0..32 {
+                base.bg_palette.set_color(i, i as u16 * 937);
+                base.obj_palette.set_color(i, i as u16 * 483 + 17);
+            }
+            for (i, byte) in base.vram.iter_mut().enumerate() {
+                *byte = i.wrapping_mul(37).wrapping_add(i >> 7) as u8;
+            }
+            let mut irq = Interrupts::default();
+            for _ in 0..DOTS_PER_LINE {
+                base.tick(&mut irq);
+            }
+            for stop in [166, 199, 227, 249, 250, 251, 252, 257, 275, 360] {
+                let mut actual = base.clone();
+                let mut reference = base.clone();
+                let mut expected = Interrupts::default();
+                let mut got = Interrupts::default();
+                for _ in 0..stop {
+                    reference.tick(&mut expected);
+                }
+                actual.advance(Dots(stop), &mut got);
+                assert_eq!(got, expected);
+                assert_eq!(
+                    snapshot(&actual)
+                        .iter()
+                        .zip(snapshot(&reference))
+                        .position(|(a, b)| *a != b),
+                    None,
+                    "scx={scx} sprites={sprites:?} dot={stop}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cgb_repeated_background_tracks_cpu_dma_palette_and_restore_changes() {
+    let mut ppu = Ppu::new(Model::Cgb);
+    ppu.lcdc = LCDC_LCD_ENABLE | LCDC_BG_ENABLE | LCDC_BG_UNSIGNED;
+    ppu.bg_palette.set_color(0, 0);
+    ppu.bg_palette.set_color(1, 31);
+    ppu.bg_palette.set_color(2, 992);
+    let saved = snapshot(&ppu);
+    let mut irq = Interrupts::default();
+    let frame = Dots(u32::from(DOTS_PER_LINE) * u32::from(LINE_COUNT));
+    ppu.advance(frame, &mut irq);
+    ppu.advance(frame, &mut irq);
+    assert_eq!(ppu.frame()[1][0], cgb_to_rgb565(0));
+    ppu.write_vram(0x8002, 0x80, true);
+    ppu.advance(frame, &mut irq);
+    assert_eq!(ppu.frame()[1][0], cgb_to_rgb565(31));
+    ppu.bg_palette.set_color(1, 123);
+    ppu.advance(frame, &mut irq);
+    assert_eq!(ppu.frame()[1][0], cgb_to_rgb565(123));
+    ppu.dma_write_vram(0x8003, 0x40, 0);
+    ppu.advance(frame, &mut irq);
+    assert_eq!(ppu.frame()[1][1], cgb_to_rgb565(992));
+    ppu.scx = 1;
+    ppu.advance(frame, &mut irq);
+    assert_eq!(ppu.frame()[1][0], cgb_to_rgb565(992));
+    ppu.scx = 0;
+    ppu.bg_palette.set_color(1, 31);
+    ppu.advance(frame, &mut irq);
+    assert_eq!(ppu.frame()[1][1], cgb_to_rgb565(992));
+    ppu.load(&mut crate::state::Reader::new(&saved)).unwrap();
+    ppu.advance(frame, &mut irq);
+    assert_eq!(ppu.frame()[1][0], cgb_to_rgb565(0));
+}
+
+#[test]
+fn next_cgb_hblank_prediction_respects_sprite_waits_and_window_restart() {
+    for wx in [0, 7, 37, 166] {
+        for sprites in HBLANK_SPRITE_SETS {
+            let mut ppu = Ppu::new(Model::Cgb);
+            ppu.irq_lead = DOUBLE_IRQ_LEAD_DOTS;
+            ppu.stat = STAT_HBLANK_INT;
+            ppu.scx = 5;
+            ppu.lcdc = 0x93;
+            ppu.wx = wx;
+            ppu.wy = 2;
+            for (i, entry) in sprites.iter().enumerate() {
+                ppu.oam[i * 4..i * 4 + 4].copy_from_slice(entry);
+            }
+            let mut irq = Interrupts::default();
+            ppu.advance(Dots(u32::from(DOTS_PER_LINE) + 400), &mut irq);
+            for window in [false, true] {
+                let mut reference = ppu.clone();
+                if window {
+                    reference.lcdc |= LCDC_WIN_ENABLE;
+                }
+                let mut actual = reference.clone();
+                let mut expected = Interrupts::default();
+                let mut got = Interrupts::default();
+                let bound = actual.dots_to_interrupt();
+                for _ in 1..bound {
+                    reference.tick(&mut expected);
+                    assert_eq!(expected, Interrupts::default());
+                }
+                reference.tick(&mut expected);
+                actual.advance(Dots(bound), &mut got);
+                assert_eq!(got, expected);
+                assert_eq!(snapshot(&actual), snapshot(&reference));
+            }
+        }
+    }
+}
+
+#[test]
 fn hblank_deadline_does_not_underflow_past_hblank_dot() {
     let mut ppu = Ppu::new(Model::Cgb);
     let mut irq = Interrupts::default();

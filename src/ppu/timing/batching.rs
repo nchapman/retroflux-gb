@@ -4,12 +4,90 @@
 use super::*;
 use crate::ppu::{Fifo, render};
 
+/// VRAM changes invalidate all rows; scroll and palette can vary per line.
+#[derive(Clone, Debug, Default)]
+pub(in crate::ppu) struct BackgroundCache {
+    generation: u64,
+    rows: Vec<Option<BackgroundRow>>,
+}
+
+#[derive(Clone, Debug)]
+struct BackgroundRow {
+    generation: u64,
+    x: u8,
+    y: u8,
+    layout: u8,
+    colors: [u16; 32],
+    pixels: [u16; WIDTH],
+    priority: [u8; WIDTH],
+}
+
+impl BackgroundCache {
+    pub(in crate::ppu) fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        if self.generation == 0 {
+            self.rows.clear();
+        }
+    }
+}
+
 impl Ppu {
-    /// Fast-render a sprite-free, window-free CGB Drawing phase from
-    /// `dot == OAM_SCAN_DOTS` through `hblank_dot` using
-    /// `render_cgb_span`, while leaving every internal FIFO and fetcher field
-    /// byte-for-byte identical to the dot pipeline.
-    pub(super) fn try_render_cgb_drawing_no_sprites(
+    fn draw_background(&mut self, end: usize, priority: Option<&mut [u8; WIDTH]>) {
+        let line = usize::from(self.line);
+        let y = self.line.wrapping_add(self.scy);
+        let layout = self.lcdc & (LCDC_BG_MAP | LCDC_BG_UNSIGNED);
+        let colors = self.bg_palette.rgb565_table();
+        let BackgroundCache { rows, generation } = &mut self.bg_cache;
+        if rows.is_empty() {
+            rows.resize(usize::from(VISIBLE_LINES), None);
+        }
+        let slot = &mut rows[line];
+        if slot.as_ref().is_none_or(|r| {
+            r.generation != *generation
+                || r.x != self.scx
+                || r.y != y
+                || r.layout != layout
+                || r.colors != *colors
+        }) {
+            let row = slot.insert(BackgroundRow {
+                generation: *generation,
+                x: self.scx,
+                y,
+                layout,
+                colors: *colors,
+                pixels: [0; WIDTH],
+                priority: [0; WIDTH],
+            });
+            let map = if layout & LCDC_BG_MAP != 0 {
+                TILE_MAP_HIGH
+            } else {
+                TILE_MAP_LOW
+            };
+            render_cgb_span(
+                &self.vram,
+                &mut row.pixels,
+                Some(&mut row.priority),
+                colors,
+                CgbSpan {
+                    map_row_base: map | (usize::from(y >> 3) << 5),
+                    tile_row: usize::from(y & 7),
+                    start_col: self.scx >> 3,
+                    columns: 0..WIDTH,
+                    first_skip: usize::from(self.scx & 7),
+                    unsigned_tiles: layout & LCDC_BG_UNSIGNED != 0,
+                },
+            );
+        }
+        let row = slot.as_ref().expect("filled background row");
+        self.frame[line][..end].copy_from_slice(&row.pixels[..end]);
+        if let Some(out) = priority {
+            out[..end].copy_from_slice(&row.priority[..end]);
+        }
+    }
+
+    /// Draw an uninterrupted CGB background prefix. Each dot after the first
+    /// tile pushes one more pixel through the FIFO, including SCX discards.
+    pub(super) fn try_render_cgb_background(
         &mut self,
         end: u16,
         interrupts: &mut Interrupts,
@@ -21,40 +99,51 @@ impl Ppu {
             return false;
         }
         let fine_scroll = self.scx & 7;
-        let target_dot = self.cgb_hblank_dot(u16::from(fine_scroll), 0, false);
-        if end < target_dot {
+
+        // Leave short spans to the ordinary fetcher. Reconstructing the
+        // two trailing tiles only pays off after several complete tiles.
+        if end < OAM_SCAN_DOTS + DRAW_DOTS / 2 || self.sprite_fetcher.busy() {
             return false;
         }
+        // CGB object fetches freeze both the background fetcher and pixel
+        // output. Charge the complete stalls only if every selected object
+        // is behind the resulting output cursor; otherwise use the pipeline.
+        let stalls = if self.sprite_count == 0 {
+            0
+        } else {
+            if self.oam_hidden || self.irq_lead != crate::ppu::DOUBLE_IRQ_LEAD_DOTS {
+                return false;
+            }
+            self.sprites[..self.sprite_count].sort_unstable_by_key(|s| (s.x, s.index));
+            self.sprite_fetch_dots()
+        };
+        let target_dot = self.cgb_hblank_dot(u16::from(fine_scroll), stalls, false);
+        let stop = end.min(target_dot);
+        let start = OAM_SCAN_DOTS + DRAW_DOTS - WIDTH as u16 + stalls;
+        let popped = stop
+            .saturating_sub(start)
+            .min(WIDTH as u16 + u16::from(fine_scroll));
+        if popped < 2 * TILE_FETCH_DOTS {
+            return false;
+        }
+        let visible = (popped - u16::from(fine_scroll)) as u8;
+        if self.sprite_count != 0
+            && self.sprites[self.sprite_count - 1].x >= visible + OAM_X_OFFSET as u8
+        {
+            return false;
+        }
+
         // Enter Drawing at dot 81 (evaluates STAT and sets hblank_dot).
         self.dot = OAM_SCAN_DOTS + 1;
         self.mode = Mode::Drawing;
         self.evaluate_stat(interrupts);
         self.hblank_dot = target_dot;
 
-        // Render all 160 pixels directly into the scanline buffer.
-        let line = usize::from(self.line);
         let bg_y = self.line.wrapping_add(self.scy);
-        let map_base = if self.lcdc & LCDC_BG_MAP != 0 {
-            TILE_MAP_HIGH
-        } else {
-            TILE_MAP_LOW
-        };
-        let unsigned_tiles = self.lcdc & LCDC_BG_UNSIGNED != 0;
-        let bg_rgb565 = *self.bg_palette.rgb565_table();
-        render_cgb_span(
-            &self.vram,
-            &mut self.frame[line],
-            None,
-            &bg_rgb565,
-            CgbSpan {
-                map_row_base: map_base | (usize::from(bg_y >> 3) << 5),
-                tile_row: usize::from(bg_y & 7),
-                start_col: self.scx >> 3,
-                columns: 0..WIDTH,
-                first_skip: usize::from(fine_scroll),
-                unsigned_tiles,
-            },
-        );
+        self.draw_background(usize::from(visible), None);
+        if self.sprite_count != 0 {
+            self.draw_fetched_objects(visible);
+        }
 
         // Reconstruct the exact end-of-drawing pipeline state for snapshots:
         // tile 0..tiles_pushed alternate slots[0..8] (even) and slots[8..16] (odd).
@@ -65,45 +154,89 @@ impl Ppu {
         let vram = &self.vram;
         let read = |bank, addr| read_vram_bank(vram, bank, addr);
 
-        let tiles_pushed = 20 + u8::from(fine_scroll != 0);
-        let last_even = if fine_scroll == 0 { 18u8 } else { 20u8 };
-        let last_odd = 19u8;
-        self.fetcher.restart((c0 + last_even) & 31);
-        let even_pixels = self
-            .fetcher
-            .fetch_tile(&read, bg_layout, map_row, tile_row, true);
-        self.fetcher.restart((c0 + last_odd) & 31);
-        let odd_pixels = self
-            .fetcher
-            .fetch_tile(&read, bg_layout, map_row, tile_row, true);
+        let tiles_pushed = (popped as u8).div_ceil(TILE_PIXELS as u8);
         self.bg_fifo.clear();
-        self.bg_fifo.write_tile_at(0, even_pixels);
-        self.bg_fifo.write_tile_at(TILE_PIXELS, odd_pixels);
+        for tile in tiles_pushed - 2..tiles_pushed {
+            self.fetcher.restart((c0 + tile) % MAP_COLUMNS);
+            let pixels = self
+                .fetcher
+                .fetch_tile(&read, bg_layout, map_row, tile_row, true);
+            self.bg_fifo
+                .write_tile_at(usize::from(tile & 1) * TILE_PIXELS, pixels);
+        }
+        if visible < WIDTH as u8 {
+            self.bg_fifo.resume_after_pops(usize::from(popped));
+        }
 
-        // Advance the fetcher through the exact partial tile in progress when
-        // pixel_x reached 160.
-        let final_col = (c0 + tiles_pushed) & 31;
-        let partial_dots = if fine_scroll == 0 { 7 } else { fine_scroll - 1 };
-        self.fetcher.restart(final_col);
-        for _ in 0..partial_dots {
-            let _ = self.fetcher.tick(&read, bg_layout, map_row, tile_row, true);
+        let final_col = (c0 + tiles_pushed) % MAP_COLUMNS;
+        if tiles_pushed < LINE_TILES {
+            self.fetcher.restart(final_col);
+            for _ in 0..(popped - 1) % TILE_FETCH_DOTS {
+                let _ = self.fetcher.tick(&read, bg_layout, map_row, tile_row, true);
+            }
         }
 
         self.tiles_pushed = tiles_pushed;
         self.fetch_column = final_col;
-        self.pixel_x = WIDTH as u8;
+        self.pixel_x = visible;
         self.discarded = fine_scroll;
         self.fetch_delay = 0;
-        self.dot = target_dot;
-        self.evaluate_line_as(Mode::Hblank, interrupts);
-        if self.hdma_dot() <= target_dot {
+        self.dot = stop;
+        if self.hblank_irq_dot() <= stop {
+            self.evaluate_line_as(Mode::Hblank, interrupts);
+        }
+        if self.hdma_dot() <= stop {
             self.hdma_request = true;
         }
         #[cfg(feature = "stats")]
         {
-            self.work.fast_tiles += (WIDTH / TILE_PIXELS) as u64;
+            self.work.fast_tiles += u64::from(visible / TILE_PIXELS as u8);
+            self.work.detailed_pixels += u64::from(visible % TILE_PIXELS as u8);
         }
         true
+    }
+
+    // Fetch in screen order for the FIFO, but resolve overlaps in OAM
+    // order. A higher-priority object behind the background can hide a
+    // previously drawn object, so keep the original background available.
+    fn draw_fetched_objects(&mut self, visible: u8) {
+        let tall = self.lcdc & LCDC_OBJ_8X16 != 0;
+        let mut claimed = [u8::MAX; WIDTH];
+        let line = usize::from(self.line);
+        let frame = &mut self.frame[line];
+        let bg = self.bg_cache.rows[line]
+            .as_ref()
+            .expect("just drew background");
+        let info = &bg.priority;
+        for &sprite in &self.sprites[..self.sprite_count] {
+            self.sprite_fetcher.start(sprite, true);
+            let pixels = self
+                .sprite_fetcher
+                .finish(&|bank, addr| read_vram_bank(&self.vram, bank, addr), tall);
+            self.obj_fifo.push_tile(pixels);
+            if self.lcdc & LCDC_OBJ_ENABLE == 0 {
+                continue;
+            }
+            for p in pixels {
+                let x = p.x as usize;
+                if x >= usize::from(visible) || p.shade == 0 || claimed[x] < sprite.index {
+                    continue;
+                }
+                claimed[x] = sprite.index;
+                frame[x] = if self.lcdc & LCDC_BG_ENABLE == 0
+                    || info[x] & 3 == 0
+                    || (!p.behind_background && info[x] & ATTR_PRIORITY == 0)
+                {
+                    self.obj_palette.rgb565(p.palette, p.shade)
+                } else {
+                    bg.pixels[x]
+                };
+            }
+        }
+        self.next_sprite = self.sprite_count;
+        if visible == WIDTH as u8 {
+            self.obj_fifo.clear();
+        }
     }
 
     /// Emit `count` steady-state DMG background/window tiles directly from
@@ -496,30 +629,10 @@ impl Ppu {
         let mut bg_info = [0u8; WIDTH];
         let unsigned_tiles = self.lcdc & LCDC_BG_UNSIGNED != 0;
         let bg_rgb565 = *self.bg_palette.rgb565_table();
-        let frame_row = &mut self.frame[line_idx];
-
         if bg_end > 0 {
-            let bg_y = line.wrapping_add(self.scy);
-            let map_base = if self.lcdc & LCDC_BG_MAP != 0 {
-                TILE_MAP_HIGH
-            } else {
-                TILE_MAP_LOW
-            };
-            render_cgb_span(
-                &self.vram,
-                frame_row,
-                has_sprites.then_some(&mut bg_info),
-                &bg_rgb565,
-                CgbSpan {
-                    map_row_base: map_base | (usize::from(bg_y >> 3) << 5),
-                    tile_row: usize::from(bg_y & 7),
-                    start_col: self.scx >> 3,
-                    columns: 0..bg_end,
-                    first_skip: usize::from(self.scx & 7),
-                    unsigned_tiles,
-                },
-            );
+            self.draw_background(bg_end, has_sprites.then_some(&mut bg_info));
         }
+        let frame_row = &mut self.frame[line_idx];
         if win_active {
             let win_y = self.window_line;
             let map_base = if self.lcdc & LCDC_WIN_MAP != 0 {

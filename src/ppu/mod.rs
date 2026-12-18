@@ -186,6 +186,7 @@ pub struct Ppu {
     #[cfg(feature = "stats")]
     pub(crate) work: crate::stats::LcdWork,
     pub vram: Box<[u8; 0x4000]>,
+    bg_cache: timing::BackgroundCache,
     pub oam: [u8; 0xA0],
     // Driven by the bus for the duration of a DMA M-cycle only.
     oam_hidden: bool,
@@ -278,6 +279,7 @@ impl Ppu {
             #[cfg(feature = "stats")]
             work: Default::default(),
             vram: Box::new([0; 0x4000]),
+            bg_cache: timing::BackgroundCache::default(),
             oam: [0; 0xA0],
             oam_hidden: false,
             oam_line_mask: Box::new([0; HEIGHT]),
@@ -411,7 +413,14 @@ impl Ppu {
             return;
         }
         let index = (self.vram_bank as usize * 0x2000) | (address as usize & 0x1FFF);
-        self.vram[index] = value;
+        self.store_vram(index, value);
+    }
+
+    fn store_vram(&mut self, index: usize, value: u8) {
+        if self.vram[index] != value {
+            self.vram[index] = value;
+            self.bg_cache.invalidate();
+        }
     }
 
     /// True if the LCD is enabled; HDMA only runs HBlank transfers under it.

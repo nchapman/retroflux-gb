@@ -265,7 +265,7 @@ impl Ppu {
     pub fn write_vram(&mut self, address: u16, value: u8, double_speed: bool) {
         if !self.vram_blocked(double_speed) {
             let index = ((self.vram_bank as usize) * 0x2000) | (address as usize & 0x1FFF);
-            self.vram[index] = value;
+            self.store_vram(index, value);
         }
     }
 

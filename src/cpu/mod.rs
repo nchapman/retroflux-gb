@@ -139,6 +139,18 @@ impl Cpu {
         }
     }
 
+    // Share the full address decoder across specialized opcodes instead of
+    // inlining it at every operand access. Keep instruction fetches inline.
+    #[inline(never)]
+    fn read(bus: &mut Bus, address: u16) -> u8 {
+        bus.read(address)
+    }
+
+    #[inline(never)]
+    fn write(bus: &mut Bus, address: u16, value: u8) {
+        bus.write(address, value);
+    }
+
     /// Read the byte at `pc` and advance.
     #[inline(always)]
     fn fetch(&mut self, bus: &mut Bus) -> u8 {
@@ -174,16 +186,16 @@ impl Cpu {
     #[inline(always)]
     fn push(&mut self, bus: &mut Bus, value: u16) {
         self.sp = self.sp.wrapping_sub(1);
-        bus.write(self.sp, (value >> 8) as u8);
+        Self::write(bus, self.sp, (value >> 8) as u8);
         self.sp = self.sp.wrapping_sub(1);
-        bus.write(self.sp, value as u8);
+        Self::write(bus, self.sp, value as u8);
     }
 
     #[inline(always)]
     fn pop(&mut self, bus: &mut Bus) -> u16 {
-        let low = bus.read(self.sp);
+        let low = Self::read(bus, self.sp);
         self.sp = self.sp.wrapping_add(1);
-        let high = bus.read(self.sp);
+        let high = Self::read(bus, self.sp);
         self.sp = self.sp.wrapping_add(1);
         (high as u16) << 8 | low as u16
     }
@@ -198,7 +210,7 @@ impl Cpu {
             3 => self.e,
             4 => self.h,
             5 => self.l,
-            6 => bus.read(self.hl()),
+            6 => Self::read(bus, self.hl()),
             _ => self.a,
         }
     }
@@ -212,7 +224,7 @@ impl Cpu {
             3 => self.e = value,
             4 => self.h = value,
             5 => self.l = value,
-            6 => bus.write(self.hl(), value),
+            6 => Self::write(bus, self.hl(), value),
             _ => self.a = value,
         }
     }
@@ -245,7 +257,7 @@ impl Cpu {
             self.pc = self.pc.wrapping_sub(1);
             self.halt_bug = false;
         }
-        self.execute(opcode, bus);
+        self.dispatch(opcode, bus);
         bus.finish_instruction();
     }
 
@@ -255,26 +267,31 @@ impl Cpu {
     /// check. Dispatch precedes the deadline test: a return address pushed
     /// at presentation must already be visible in that step's RAM.
     pub fn run_until(&mut self, bus: &mut Bus, limit: u64) {
+        // A local CPU lets the optimizer keep registers and latches live
+        // across instructions. The bus never observes CPU state directly.
+        let mut cpu = self.clone();
         loop {
-            self.step(bus);
+            cpu.step(bus);
             // EI takes effect after the *following* instruction, so suppress
             // interrupt dispatch for this iteration when `ei_defer` is set.
-            if self.ei_defer {
-                self.ei_defer = false;
-            } else if !self.halted
-                && self.ime
+            if cpu.ei_defer {
+                cpu.ei_defer = false;
+            } else if !cpu.halted
+                && cpu.ime
                 && let Some(vector) = bus.acknowledge_interrupt()
             {
-                self.service_interrupt(bus, vector);
+                cpu.service_interrupt(bus, vector);
             }
-            if self.halted || bus.dots() >= limit.min(bus.blit_next()) {
+            if cpu.halted || bus.dots() >= limit.min(bus.blit_next()) {
                 break;
             }
         }
+        *self = cpu;
     }
 
     /// Accept the interrupt whose request bit has already been cleared:
     /// two idle cycles, the push, then one more before the handler's fetch.
+    #[inline(always)]
     pub fn service_interrupt(&mut self, bus: &mut Bus, vector: u16) {
         self.ime = false;
         self.halted = false;
@@ -287,6 +304,7 @@ impl Cpu {
 
     // Select the interrupt before the CGB wake cycle. A request in
     // that cycle must not displace the one which woke the CPU.
+    #[inline(always)]
     pub fn wake(&mut self, bus: &mut Bus) {
         self.halted = false;
         self.switch_wait = 0;
@@ -303,6 +321,7 @@ impl Cpu {
         }
     }
 
+    #[inline(always)]
     fn halt(&mut self, bus: &mut Bus) {
         let pending = bus.interrupts().pending() != 0;
         if !pending {
@@ -571,6 +590,21 @@ mod tests {
             let (_, bus) = run(&[0xCB, opcode], 1);
             assert_eq!(bus.dots(), expected, "CB {opcode:#04x}");
         }
+    }
+
+    #[test]
+    fn playback_commits_interrupt_entry_at_the_deadline() {
+        // EI; INC B. Dispatch must push the PC after INC B, even when that
+        // instruction reaches the playback deadline exactly.
+        let (mut cpu, mut bus) = run(&[0xFB, 0x04], 0);
+        bus.interrupts_mut().enabled = crate::interrupt::VBLANK;
+        bus.interrupts_mut().flagged = crate::interrupt::VBLANK;
+        cpu.run_until(&mut bus, 8);
+        assert_eq!((cpu.b, cpu.instructions), (1, 2));
+        assert!(!cpu.ime && !cpu.ei_defer);
+        assert_eq!((cpu.pc, cpu.sp, bus.dots()), (0x40, 0xFFFC, 28));
+        assert_eq!(bus.peek_raw(cpu.sp), 0x02);
+        assert_eq!(bus.peek_raw(cpu.sp + 1), 0x01);
     }
 
     #[test]

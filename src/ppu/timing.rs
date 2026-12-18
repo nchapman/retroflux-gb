@@ -10,6 +10,8 @@
 mod batching;
 mod drawing;
 
+pub(super) use batching::BackgroundCache;
+
 use super::render::{
     ATTR_BANK, ATTR_DMG_PALETTE, ATTR_FLIP_X, ATTR_FLIP_Y, ATTR_PALETTE, ATTR_PRIORITY, Fetcher,
     OAM_X_OFFSET, Sprite, TILE_FETCH_DOTS, TILE_PIXELS,
@@ -165,25 +167,29 @@ impl Ppu {
         }
     }
 
-    /// Lower bound on the CGB HBlank dot for the current visible line during OAM scan,
+    /// Lower bound on the CGB HBlank dot for the current or next visible line,
     /// assuming no intervening OAM, LCDC, SCX or window writes.
-    fn peek_cgb_hblank_dot(&self) -> u16 {
+    fn peek_cgb_hblank_dot(&self, line: u8) -> u16 {
         // A window can shorten sprite waits by restarting the tile grid.
         // Recheck at the earliest HBlank once drawing has latched the stalls.
-        if self.lcdc & LCDC_WIN_ENABLE != 0 && (self.window_triggered || self.wy == self.line) {
+        if self.lcdc & LCDC_WIN_ENABLE != 0 && (self.window_triggered || self.wy == line) {
             return OAM_SCAN_DOTS + DRAW_DOTS;
         }
         let fine_scroll = self.scx & 7;
         let mut sprite_dots = 0u16;
         let mut waits = [0u8; LINE_TILES as usize + 1];
-        let mut count = self.sprite_count;
+        let current = line == self.line;
+        let mut count = if current { self.sprite_count } else { 0 };
         for sprite in &self.sprites[..count] {
             add_cgb_sprite_penalty(sprite.x, fine_scroll, &mut waits, &mut sprite_dots);
         }
         if count < MAX_SPRITES {
             let obj_8x16 = self.lcdc & LCDC_OBJ_8X16 != 0;
-            let line = self.line;
-            let start_entry = usize::from(self.dot / OAM_ENTRY_DOTS);
+            let start_entry = if current {
+                usize::from(self.dot / OAM_ENTRY_DOTS)
+            } else {
+                0
+            };
             let entries = self.oam.as_chunks::<OAM_ENTRY_BYTES>().0;
             if !self.oam_mask_dirty && self.oam_mask_8x16 == obj_8x16 {
                 let mut bits = self.oam_line_mask[usize::from(line)] & !((1u64 << start_entry) - 1);
@@ -263,7 +269,7 @@ impl Ppu {
             if self.line < VISIBLE_LINES {
                 let hblank_irq = if self.mode == Mode::OamScan && !self.brief_hblank {
                     if self.model.is_cgb() {
-                        self.peek_cgb_hblank_dot() - self.hblank_lead()
+                        self.peek_cgb_hblank_dot(self.line) - self.hblank_lead()
                     } else {
                         min_next
                     }
@@ -276,12 +282,26 @@ impl Ppu {
                     dots = dots.min(u32::from(hblank_irq - self.dot));
                 } else if self.window_pending() {
                     dots = 1;
-                } else if self.mode != Mode::Hblank {
+                } else if self.mode != Mode::Hblank && !self.stat_line {
+                    // If STAT is already high, entering mode 0 cannot
+                    // request a second interrupt on that same edge.
                     dots = dots.min(u32::from(
                         (self.hblank_dot + 1).saturating_sub(self.dot).max(1),
                     ));
                 } else if self.line + 1 < VISIBLE_LINES {
-                    dots = dots.min(u32::from(DOTS_PER_LINE - self.dot + min_next));
+                    // When the next scan has a known OAM mask, include its
+                    // object stalls instead of waking at the sprite-free edge.
+                    // A CPU OAM write closes this prediction before it can run.
+                    let next = if self.model.is_cgb()
+                        && self.irq_lead == super::DOUBLE_IRQ_LEAD_DOTS
+                        && !self.oam_mask_dirty
+                        && !self.oam_hidden
+                    {
+                        self.peek_cgb_hblank_dot(self.line + 1) - self.hblank_lead()
+                    } else {
+                        min_next
+                    };
+                    dots = dots.min(u32::from(DOTS_PER_LINE - self.dot + next));
                 }
             } else {
                 dots = dots.min(self.dots_to_position(0, min_next));
@@ -493,10 +513,17 @@ impl Ppu {
                 && self.dot == OAM_SCAN_DOTS
                 && self.mode == Mode::OamScan
                 && !self.brief_hblank
-                && self.sprite_count == 0
-                && self.try_render_cgb_drawing_no_sprites(end, interrupts)
+                && self.try_render_cgb_background(end, interrupts)
             {
                 continue;
+            }
+            if self.dmg_pixels.is_none()
+                && self.mode == Mode::Drawing
+                && self.pixel_x >= (WIDTH - TILE_PIXELS) as u8
+                && end > self.hblank_dot
+                && self.try_finish_cgb_line(end, interrupts)
+            {
+                break;
             }
             if self.try_skip_fetch_delay(end) {
                 continue;
@@ -554,6 +581,39 @@ impl Ppu {
                 }
             }
         }
+    }
+
+    // A STAT interrupt can split the line just before the last pixels.
+    // Drain already queued pixels without rechecking all drawing events
+    // on each intervening dot. The next fetch must not push another tile.
+    fn try_finish_cgb_line(&mut self, end: u16, interrupts: &mut Interrupts) -> bool {
+        let left = WIDTH as u8 - self.pixel_x;
+        if self.irq_lead != super::DOUBLE_IRQ_LEAD_DOTS
+            || self.dot + u16::from(left) > end
+            || self.bg_fifo.len() < usize::from(left)
+            || self.fetch_delay != 0
+            || (self.tiles_pushed < LINE_TILES && self.fetcher.dots_to_push() <= left)
+            || self.sprite_fetcher.busy()
+            || !self.no_reachable_sprites()
+            || self.window_pending()
+            || (self.window_active && self.discarded != 0)
+        {
+            return false;
+        }
+        if self.dot < self.hblank_irq_dot() {
+            self.evaluate_line_as(Mode::Hblank, interrupts);
+        }
+        if self.dot < self.hdma_dot() {
+            self.hdma_request = true;
+        }
+        for _ in 0..left {
+            self.fetch_background(false);
+            self.tick_pixel_output();
+        }
+        self.dot = end;
+        self.mode = Mode::Hblank;
+        self.evaluate_stat(interrupts);
+        true
     }
 
     /// Finish a drained visible HBlank line across `irq_dot` and line rollover

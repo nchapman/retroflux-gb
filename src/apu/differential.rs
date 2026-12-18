@@ -310,6 +310,43 @@ fn muted_wave_preserves_the_last_fetch_and_ram_access_window() {
 }
 
 #[test]
+fn wide_noise_batches_match_every_initial_register_and_shift_count() {
+    let mut noise = Apu::post_boot(Model::Cgb).noise;
+    for initial in 0..=0x7fff {
+        noise.lfsr = initial;
+        let mut reference = noise;
+        let mut changes = 0;
+        for count in 1..=16 {
+            let before = reference.lfsr;
+            reference.shift(0);
+            changes |= u32::from((before ^ reference.lfsr) & 1) << (count - 1);
+            let mut actual = noise;
+            assert_eq!(actual.shift_many(0, count), changes);
+            assert_eq!(actual.lfsr, reference.lfsr);
+        }
+    }
+}
+
+#[test]
+fn fast_noise_transitions_match_the_two_dot_mix_at_sample_boundaries() {
+    for width in [0, 8] {
+        let mut reference = Apu::post_boot(Model::Cgb);
+        reference.write(NR50, 0x37);
+        reference.write(NR42, 0xf1);
+        reference.write(NR43, width);
+        reference.write(NR44, 0x80);
+        let mut actual = reference.clone();
+        for routes in [0x88, 0x80, 0x08, 0, 0x88] {
+            actual.write(NR51, routes);
+            reference.write(NR51, routes);
+            for ticks in [64, 64, 63, 1, 257] {
+                compare_ticks(&mut actual, &mut reference, ticks);
+            }
+        }
+    }
+}
+
+#[test]
 fn inaudible_noise_keeps_its_phase_until_routing_or_envelope_changes() {
     for width in [0, 8] {
         for volume in [0, 13] {

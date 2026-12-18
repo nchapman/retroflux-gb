@@ -157,6 +157,13 @@ impl<T: Copy + Default, const N: usize> Fifo<T, N> {
 }
 
 impl Fifo<BgPixel> {
+    /// Resume after fetching whole tiles into alternating slots and
+    /// consuming a prefix of their pixels.
+    pub fn resume_after_pops(&mut self, popped: usize) {
+        self.head = popped % self.slots.len();
+        self.len = popped.next_multiple_of(TILE_PIXELS) - popped;
+    }
+
     #[inline]
     pub fn pop_tile(&mut self) -> [BgPixel; TILE_PIXELS] {
         debug_assert!(self.len >= TILE_PIXELS);

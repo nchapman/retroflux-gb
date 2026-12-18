@@ -207,18 +207,38 @@ impl Noise {
         self.lfsr = 0x7fff;
     }
 
+    /// Advance up to one sample and return a mask of shifts that flip
+    /// the output bit, starting at the least significant bit.
     #[inline(always)]
-    fn advance_clocked(&mut self, elapsed: u64, nr43: u8, period: u64) -> bool {
-        if self.timer > elapsed {
-            self.timer -= elapsed;
-            return false;
+    fn shift_many(&mut self, nr43: u8, count: u32) -> u32 {
+        // The shortest noise period is four ticks. Even if the first
+        // shift is due immediately, a sample holds at most 16 shifts.
+        const { assert!(sinc::PHASES <= 16 * 4) }
+        debug_assert!((1..=16).contains(&count));
+        if nr43 >= 0xe0 {
+            return 0;
         }
-        while self.timer <= elapsed {
-            self.shift(nr43);
-            self.timer += period;
+        if nr43 & 8 != 0 {
+            // Narrow mode also overwrites bit 6 on every shift.
+            let mut changes = 0;
+            for i in 0..count {
+                let before = self.lfsr;
+                self.shift(nr43);
+                changes |= u32::from((before ^ self.lfsr) & 1) << i;
+            }
+            return changes;
         }
-        self.timer -= elapsed;
-        true
+
+        // In wide mode, bit i+15 of the output stream is bit i XOR
+        // bit i+1. The initial register supplies bits 0..14, so we can
+        // append 14 feedback bits at once, then repeat for bits 29..30.
+        let mut stream = u32::from(self.lfsr);
+        for start in [0, 14] {
+            let window = stream >> start;
+            stream |= ((window ^ (window >> 1)) & 0x3fff) << (start + 15);
+        }
+        self.lfsr = ((stream >> count) & 0x7fff) as u16;
+        (stream ^ (stream >> 1)) & ((1 << count) - 1)
     }
 
     fn advance_unclocked(&mut self, elapsed: u64, period: u64) {

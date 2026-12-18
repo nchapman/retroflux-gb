@@ -496,7 +496,11 @@ impl Bus {
                 let offset = self.wram_offset(address);
                 self.wram[offset] = value;
             }
-            0xFE00..=0xFE9F => self.ppu.write_oam(address, value),
+            0xFE00..=0xFE9F => {
+                self.ppu.write_oam(address, value);
+                // A changed sprite can bring the next HBlank IRQ forward.
+                self.window = Window::closed(self.dots);
+            }
             0xFEA0..=0xFEFF => {
                 if self.model.is_cgb() && !self.ppu.oam_blocked() {
                     self.oam_tail[usize::from(address - 0xfea0)] = value;

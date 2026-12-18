@@ -95,7 +95,8 @@ impl Apu {
         let wave_routed = wave_level != 0 && Channel::Wave.routed(routes);
         let sq1_routed = Channel::One.routed(routes);
         let sq2_routed = Channel::Two.routed(routes);
-        let noise_routed = Channel::Noise.routed(routes);
+        let noise_routed =
+            Channel::Noise.routed(routes) && self.power && self.registers[NR42] & 0xF8 != 0;
         let wave_period = self.wave_period_ticks();
         let mut sq1_period = Self::pulse_period_ticks(self.square1.frequency);
         let sq2_period = Self::pulse_period_ticks(self.square2.frequency);
@@ -104,12 +105,11 @@ impl Apu {
         let mut wave_audible = self.wave.enabled && wave_routed;
         let mut sq1_audible = self.square1.audible(sq1_routed);
         let mut sq2_audible = self.square2.audible(sq2_routed);
-        let mut noise_audible = self.noise.clocked && self.noise.volume != 0 && noise_routed;
+        let mut noise_audible = self.noise.volume != 0 && noise_routed;
 
         let sq1_dac = self.power && self.registers[NR12] & 0xF8 != 0;
         let sq2_dac = self.power && self.registers[NR22] & 0xF8 != 0;
         let wave_dac = self.power && self.wave.dac;
-        let noise_dac = self.power && self.registers[NR42] & 0xF8 != 0;
 
         let mut mix = IncrementalMix::new(self, wave_level);
         // While `noise.clocked` is false, the noise divider still free-runs
@@ -122,12 +122,13 @@ impl Apu {
             // A timer edge at the end of a tick changes the *next* mix.
             self.push_mix([mix.left, mix.right]);
 
-            let noise_elapsed = if noise_audible && noise_dac && self.noise.timer < u64::from(span)
-            {
-                self.step_noise_mid_sample(span, nr43, noise_period, &mut mix)
+            // Channel4::update includes the shift due at an envelope
+            // edge before the envelope can stop the shifter.
+            if self.noise.clocked {
+                self.advance_noise(span, nr43, noise_period, noise_audible, &mut mix);
             } else {
-                u64::from(span)
-            };
+                unclocked_noise_ticks += u64::from(span);
+            }
 
             self.now += u64::from(span);
             ticks -= span;
@@ -137,19 +138,7 @@ impl Apu {
                 mix.apply_channel_delta(Channel::Wave, self.wave.digital_level(wave_level));
             }
 
-            // Channel4::update includes the shift due at an envelope
-            // edge before the envelope can stop the shifter.
-            let shifted = if self.noise.clocked {
-                self.noise
-                    .advance_clocked(noise_elapsed, nr43, noise_period)
-            } else {
-                unclocked_noise_ticks += noise_elapsed;
-                false
-            };
             let mut sequencer_changed = self.advance_sequencer(span);
-            if shifted && noise_dac && !sequencer_changed {
-                mix.apply_channel_delta(Channel::Noise, self.noise.digital_level());
-            }
 
             if self.square1.advance_duty(span, sq1_period) && sq1_dac && !sequencer_changed {
                 mix.apply_channel_delta(Channel::One, self.square1.digital_level());
@@ -170,7 +159,7 @@ impl Apu {
                 wave_audible = self.wave.enabled && wave_routed;
                 sq1_audible = self.square1.audible(sq1_routed);
                 sq2_audible = self.square2.audible(sq2_routed);
-                noise_audible = self.noise.clocked && self.noise.volume != 0 && noise_routed;
+                noise_audible = self.noise.volume != 0 && noise_routed;
                 if ticks != 0 {
                     mix.refresh(self, wave_level);
                 }
@@ -254,70 +243,52 @@ impl Apu {
         self.power
     }
 
-    /// Step high-frequency noise edges strictly inside `[self.now, self.now + span)`.
-    ///
-    /// Because `span <= sample`, every edge here has `phase != 0` (no output sample
-    /// can be emitted) and no other channel or sequencer event occurs until `end_now`,
-    /// so we can push deltas directly via `Sinc::push_mid_sample` and return the
-    /// remaining ticks to `end_now` for the final noise timer update.
+    /// The span ends at or before the next sample. Fold the shifter in
+    /// one batch and only visit edges where the noise output toggles.
     #[inline(always)]
-    fn step_noise_mid_sample(
+    fn advance_noise(
         &mut self,
         span: u32,
         nr43: u8,
-        noise_period: u64,
+        period: u64,
+        audible: bool,
         mix: &mut IncrementalMix,
-    ) -> u64 {
-        let routes = mix.routes;
-        let l_vol = mix.l_vol;
-        let r_vol = mix.r_vol;
-        let left = &mut mix.left;
-        let right = &mut mix.right;
-        let noise_cur = &mut mix.levels[Channel::Noise as usize];
-        let mut noise_now = self.now;
-        let end_now = self.now + u64::from(span);
-        let mut nt = self.noise.timer;
-        let n_vol = i16::from(self.noise.volume);
-        let n_l = if routes & 0x80 != 0 {
-            n_vol * 2 * l_vol
-        } else {
-            0
-        };
-        let n_r = if routes & 0x08 != 0 {
-            n_vol * 2 * r_vol
-        } else {
-            0
-        };
-        while noise_now + nt < end_now {
-            noise_now += nt;
-            nt = noise_period;
-            let old_low = self.noise.lfsr & 1;
-            self.noise.shift(nr43);
-            let new_low = self.noise.lfsr & 1;
-            if new_low != old_low {
-                if new_low == 0 {
-                    *left += n_l;
-                    *right += n_r;
-                    *noise_cur = n_vol;
-                } else {
-                    *left -= n_l;
-                    *right -= n_r;
-                    *noise_cur = 0;
-                }
+    ) {
+        let elapsed = u64::from(span);
+        let first = self.noise.timer;
+        if first > elapsed {
+            self.noise.timer -= elapsed;
+            return;
+        }
+        let after = elapsed - first;
+        let count = (1 + after / period) as u32;
+        self.noise.timer = period - after % period;
+        let mut changes = self.noise.shift_many(nr43, count);
+        if !audible {
+            return;
+        }
+        #[cfg(feature = "stats")]
+        if let Some(work) = &mut self.work {
+            // A shift exactly at the end does not split this span.
+            work.spans += u64::from(count) - u64::from(self.noise.timer == period);
+        }
+        let volume = i16::from(self.noise.volume);
+        while changes != 0 {
+            let offset = first + u64::from(changes.trailing_zeros()) * period;
+            changes &= changes - 1;
+            let next = volume - mix.levels[Channel::Noise as usize];
+            mix.apply_channel_delta(Channel::Noise, next);
+            // Leave a coincident edge for the next span's combined mix.
+            if offset < elapsed {
+                let input = [mix.left, mix.right];
                 #[cfg(feature = "stats")]
                 if let Some(work) = &mut self.work {
-                    work.mix_changes += u64::from(self.sinc.last_input() != [*left, *right]);
+                    work.mix_changes += u64::from(self.sinc.last_input() != input);
                 }
                 self.sinc
-                    .push_mid_sample((noise_now & (sinc::PHASES - 1)) as usize, [*left, *right]);
-            }
-            #[cfg(feature = "stats")]
-            if let Some(work) = &mut self.work {
-                work.spans += 1;
+                    .push_mid_sample(((self.now + offset) & (sinc::PHASES - 1)) as usize, input);
             }
         }
-        self.noise.timer = nt;
-        end_now - noise_now
     }
 
     pub(super) fn sequencer_step(&mut self) {

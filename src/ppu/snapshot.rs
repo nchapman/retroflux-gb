@@ -118,6 +118,7 @@ impl Ppu {
     }
 
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
+        self.bg_cache.invalidate();
         self.vram.copy_from_slice(reader.get_slice(0x4000)?);
         self.oam.copy_from_slice(reader.get_slice(0xA0)?);
         self.oam_mask_dirty = true;
