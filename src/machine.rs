@@ -95,8 +95,7 @@ impl GameBoy {
         self.cpu.save(&mut writer);
         self.bus.save(&mut writer);
         writer.put(self.frame_lead);
-        debug_assert_eq!(writer.position(), Self::SAVE_STATE_BYTES);
-        Ok(())
+        writer.finish()
     }
 
     /// Restore a snapshot written by [`Self::save_state`]. The image is
@@ -146,9 +145,7 @@ impl GameBoy {
         if !(-i64::MAX / 2..=MAX_STEP_WITH_OVERRUN as i64).contains(&restored.frame_lead) {
             return Err(StateError::Corrupt);
         }
-        if reader.position() != bytes.len() {
-            return Err(StateError::Corrupt);
-        }
+        reader.finish()?;
         *self = restored;
         Ok(())
     }

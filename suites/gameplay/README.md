@@ -11,6 +11,8 @@ On Apple silicon macOS, [set up Lab, the oracle and private inputs](setup.md).
 From the repository root with `GB_SUITE` unset:
 
 ```sh
+mise run suite:list                 # public inventory and pin status
+mise run suite:doctor               # check local paths and inputs without loading cores
 mise run suite:fast                 # four acceptance routes, two per model
 mise run suite:case -- mario-golf   # one Color acceptance route
 mise run suite:acceptance           # both full acceptance locks
@@ -23,7 +25,9 @@ mise run suite:acceptance           # both full acceptance locks
 | `suite:rtc` | Pokémon Gold and Crystal, compared live without clock control |
 | `suite:all` | All three groups above, not the separate lifecycle checks |
 
-Compatibility and RTC need the [unpublished recording Lab build](setup.md#choose-a-lab-build).
+These groups are defined in [retroflux.toml](../../retroflux.toml). Group
+tasks ignore `GB_SUITE`. Append `-- --json` for Lab's `suites[].report`
+batch output; single-lock replay and lifecycle tasks return the inner report.
 Neither a match nor a difference on a live real-time clock (RTC) route establishes
 parity. Deterministic verification is blocked until both clocks are controlled.
 
@@ -42,6 +46,20 @@ GB_SUITE=v2 mise run suite:fast
 GB_SUITE=cgb-v2 mise run suite:case -- mario-golf
 GB_SUITE=cgb-v1 mise run suite:full -- --json > target/gameplay.json
 ```
+
+## Investigate and benchmark
+
+```sh
+GB_SUITE=v2 mise run suite:investigate -- prehistorik-man
+GB_SUITE=cgb-v2 mise run suite:bench -- mario-golf --trials 3
+```
+
+Investigation returns JSON with the first differing frame and channel details
+or the matched endpoint. For automatic bus captures on a difference, explicitly
+authorize both trusted adapters in an ignored `retroflux.local.toml` and invoke
+Lab directly after building the export. See [project paths](https://github.com/nchapman/retroflux/blob/main/docs/projects.md)
+and the [GB capture bridge](https://github.com/nchapman/retroflux/blob/main/tools/gb-investigate/README.md).
+The bench task times the candidate export only. It is not a parity test.
 
 ## Lifecycle coverage
 

@@ -3,84 +3,63 @@
 import json
 import os
 from pathlib import Path
-import struct
 import subprocess
 import sys
-import tempfile
-
-from gameplay import FROZEN, PRIVATE, check_pins, manifest, recording_lab
+import tomllib
 
 
-BUTTONS = 'B Y Select Start Up Down Left Right A X L R L2 R2 L3 R3'.split()
+FROZEN = ('v1', 'cgb-v1', 'v2', 'cgb-v2')
 
 
-def recording(command, path):
+def verify_recording(source, expected):
+    lab = os.getenv('RETROFLUX_LAB') or '../retroflux/target/debug/retroflux-lab'
     try:
-        result = subprocess.run([recording_lab(), 'recording', command, path, '--json'],
+        result = subprocess.run([lab, 'recording', 'verify', source, '--json'],
                                 check=True, stdout=subprocess.PIPE)
     except (OSError, subprocess.CalledProcessError) as error:
-        raise ValueError(f'{error}\nCheck RETROFLUX_RECORDING_LAB (requires recording support)') from error
-    return json.loads(result.stdout)
-
-
-def raw_movie(source, movie, expected):
-    # Lab 2c936b8 can inspect but not export raw input. Preserve all four pads
-    # and axes: the pinned SDK verifies the logical checksum before timing.
-    info = recording('verify', source)
-    if not info['verified'] or (info['content_id'], info['checksum'], info['frames']) != (
+        raise ValueError(f'{error}\nCheck RETROFLUX_LAB (requires recording support)') from error
+    info = json.loads(result.stdout)
+    if info['verified'] is not True or (info['content_id'], info['checksum'], info['frames']) != (
             expected['content'], expected['recording_checksum'], expected['frames']):
         raise ValueError(f'{source}: recording does not match the frozen lock')
-    frame = bytearray(40)
-    current = 1
-    with movie.open('wb') as out:
-        out.write(b'RFXINPT\x01' + bytes.fromhex(info['content_id']))
-        for change in recording('inspect', source)['changes']:
-            step, player = change['frame'], change['player']
-            if not current <= step <= info['frames'] or not 1 <= player <= 4:
-                raise ValueError(f'{source}: invalid recording change')
-            out.write(frame * (step - current))
-            current = step
-            mask = sum(1 << BUTTONS.index(button) for button in change['buttons'])
-            struct.pack_into('<H4h', frame, (player - 1) * 10, mask, *change['left'], *change['right'])
-        out.write(frame * (info['frames'] - current + 1))
-        out.write(bytes.fromhex(info['checksum']))
 
 
-def replay_args(suite, tmp):
+def replay_args(suite):
     if suite not in FROZEN:
         raise ValueError(f'Expected GB_SUITE to be one of: {", ".join(FROZEN)}')
-    check_pins(manifest(suite))
-    directory = PRIVATE / suite
     try:
+        with Path('retroflux.toml').open('rb') as manifest:
+            project = tomllib.load(manifest)
+        config = project['suites'][suite]
+        directory = Path(project['project']['workspace']) / config['workspace']
+        subprocess.run(['shasum', '-a', '256', '-c', Path(config['pins'])], stdout=sys.stderr, check=True)
         lock = json.loads((directory / 'lock.json').read_text())
-        return build_args(directory, lock, tmp)
-    except (KeyError, TypeError, struct.error, ValueError) as error:
-        raise ValueError(f'{suite}: invalid lock or recording: {error}') from error
+        return build_args(directory, lock)
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f'{suite}: invalid project, lock or recording: {error}') from error
 
 
-def build_args(directory, lock, tmp):
+def build_args(directory, lock):
     args = ['--replay']
     for case in lock['plan']['cases']:
         name = case['id']
         expected = lock['expected'][name]
         if 'recording' in case:
-            # The pinned SDK reads raw movies. Conversion preserves the logical checksum.
-            movie = tmp / f'{name}.rfm'
-            raw_movie(directory / case['recording'], movie, expected)
+            source = directory / case['recording']
+            verify_recording(source, expected)
             checksum = expected['recording_checksum']
         else:
-            movie = directory / case['movie']
+            source = directory / case['movie']
             checksum = expected['movie_checksum']
-        args.extend([name, directory / case['content'], movie, checksum])
+        args.extend([name, directory / case['content'], source, checksum])
     return args
 
 
 if __name__ == '__main__':
     os.chdir(Path(__file__).resolve().parents[1])
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            args = replay_args(os.getenv('GB_SUITE') or 'v1', Path(tmp))
-            subprocess.run(['cargo', 'run', '--locked', '--release', '--example', 'bench', '--',
-                            *args], check=True)
+        args = replay_args(os.getenv('GB_SUITE') or 'v1')
+        subprocess.run(['cargo', 'run', '--locked', '--release', '--example', 'bench', '--',
+                        *args], check=True)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

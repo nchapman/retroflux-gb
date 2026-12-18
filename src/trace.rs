@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use retroflux_trace::sm83::{
     self, Format, Instruction, Model, Record,
     bus::{self, Event, Kind},
-    movie::{self, Movie},
+    recording::{self, Recording},
 };
 
 use crate::cpu::Cpu;
@@ -119,8 +119,8 @@ impl Probe {
 ///
 /// Returns an I/O error for an unreadable or invalid recording, mismatched
 /// content or a starting step outside the movie.
-pub fn open_movie(path: &std::path::Path, rom: &[u8], first: u32) -> io::Result<Movie> {
-    Movie::open_with_mapper(path, rom, first, |mask| {
+pub fn open_movie(path: &std::path::Path, rom: &[u8], first: u32) -> io::Result<Recording> {
+    Recording::open_with_mapper(path, rom, first, |mask| {
         let buttons = Buttons::from(retroflux_sdk::Joypad(mask));
         buttons.actions | (buttons.directions << 4)
     })
@@ -130,7 +130,7 @@ pub fn open_movie(path: &std::path::Path, rom: &[u8], first: u32) -> io::Result<
 /// records, including a trace header before the first record.
 ///
 /// With no movie, input is neutral. Use [`open_movie`] for native input
-/// semantics. The default [`Movie::open`] maps turbo buttons and opposing
+/// semantics. The default [`Recording::open`] maps turbo buttons and opposing
 /// directions as Gambatte does.
 ///
 /// # Errors
@@ -144,7 +144,7 @@ pub fn capture<W: Write>(
     model: Model,
     format: Format,
     count: u32,
-    movie: Option<&Movie>,
+    movie: Option<&Recording>,
 ) -> io::Result<()> {
     if !(1..=10_000_000).contains(&count) {
         return Err(io::Error::other("expected 1 to 10000000 records"));
@@ -160,10 +160,10 @@ pub fn capture<W: Write>(
             return Err(io::Error::other("movie belongs to a different ROM"));
         }
         let first = header
-            .movie
+            .recording
             .ok_or_else(|| io::Error::other("missing movie window"))?
             .first;
-        let mut writer = movie::Writer::new(out, movie, format, model, count)?;
+        let mut writer = recording::Writer::new(out, movie, format, model, count)?;
         run(
             gb,
             format,

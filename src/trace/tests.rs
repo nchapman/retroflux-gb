@@ -290,7 +290,7 @@ fn writes_report_driven_bytes_even_when_ignored() {
 }
 
 fn write_movie(path: &std::path::Path, guest: &[u8], masks: &[u16]) {
-    let mut bytes = retroflux_trace::movie::MAGIC.to_vec();
+    let mut bytes = retroflux_trace::recording::MAGIC.to_vec();
     bytes.extend(
         blake3::Hasher::new()
             .update(&[1])
@@ -300,7 +300,7 @@ fn write_movie(path: &std::path::Path, guest: &[u8], masks: &[u16]) {
     );
     for mask in masks {
         bytes.extend(mask.to_le_bytes());
-        bytes.extend([0; retroflux_trace::movie::FRAME_BYTES - 2]);
+        bytes.extend([0; retroflux_trace::recording::FRAME_BYTES - 2]);
     }
     bytes.extend(blake3::hash(&bytes).as_bytes());
     std::fs::write(path, bytes).unwrap();
@@ -361,14 +361,14 @@ fn native_movie_uses_export_controls_including_pre_roll() {
         &[0x2f2, 0x2f2, 0x2f2, 0x2f2, 0, 256, 1, 4, 8, 128, 64, 16, 32],
     );
 
-    let reference = Movie::open(&path, &guest, 2).unwrap();
+    let reference = Recording::open(&path, &guest, 2).unwrap();
     let native = open_movie(&path, &guest, 2).unwrap();
     assert_eq!(&reference.buttons()[..5], [3, 3, 0, 0, 0]);
     assert_eq!(
         native.buttons(),
         [0xf0, 0xf0, 0xf0, 0xf0, 0, 1, 2, 4, 8, 16, 32, 64, 128]
     );
-    let header = |m: &Movie| m.header(Format::Bus, Model::Dmg, 1);
+    let header = |m: &Recording| m.header(Format::Bus, Model::Dmg, 1);
     assert_eq!(header(&native), header(&reference));
 }
 

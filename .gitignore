@@ -1,6 +1,7 @@
 /target/
 /.pi/
 mise.local.toml
+retroflux.local.toml
 .env
 .env.local
 .DS_Store

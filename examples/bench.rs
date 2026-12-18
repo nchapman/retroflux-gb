@@ -14,7 +14,7 @@ use std::{
 use retroflux_gb::GameBoy;
 use retroflux_sdk::{Button, Content, CoreError, Joypad, Step};
 use retroflux_test_host::TestHost;
-use retroflux_trace::movie::Replay;
+use retroflux_trace::recording::Replay;
 
 const WARMUP: usize = 12;
 const FRAMES: usize = 120;
@@ -234,7 +234,7 @@ fn replay_rejects_oversized_cartridge_entries() {
 
 #[test]
 fn replay_samples_player_one_from_the_first_frame_and_checks_the_lock() {
-    use retroflux_trace::movie::{FRAME_BYTES, MAGIC};
+    use retroflux_trace::recording::{FRAME_BYTES, MAGIC};
 
     // Select action buttons and copy JOYP to WRAM in a loop.
     let rom = synthetic(

@@ -50,13 +50,14 @@ impl Ppu {
         writer.put(self.model);
         // One word per pixel on both models. Store DMG indices instead of
         // host colors so loading a state retains the current preference.
+        // Batch each row to avoid opening a codec cursor for every pixel.
         if let Some(indices) = &self.dmg_pixels {
-            for &index in indices.as_flattened() {
-                writer.put(u16::from(index));
+            for row in indices.iter() {
+                writer.put_slice(row.map(|index| [index, 0]).as_flattened());
             }
         } else {
-            for &pixel in self.frame.as_flattened() {
-                writer.put(pixel);
+            for row in self.frame.iter() {
+                writer.put_slice(row.map(u16::to_le_bytes).as_flattened());
             }
         }
         self.bg_palette.save(writer);
@@ -124,14 +125,17 @@ impl Ppu {
         if reader.get::<Model>()? != self.model {
             return Err(StateError::DifferentModel);
         }
+        let frame = reader.get_slice(WIDTH * HEIGHT * u16::SIZE)?;
+        let (words, _) = frame.as_chunks::<2>();
         if let Some(indices) = &mut self.dmg_pixels {
-            for (rgb, index) in self
+            for ((rgb, index), &word) in self
                 .frame
                 .as_flattened_mut()
                 .iter_mut()
                 .zip(indices.as_flattened_mut())
+                .zip(words)
             {
-                let stored = reader.get::<u16>()?;
+                let stored = u16::from_le_bytes(word);
                 *rgb = *self
                     .dmg_palette
                     .as_flattened()
@@ -140,8 +144,8 @@ impl Ppu {
                 *index = stored as u8;
             }
         } else {
-            for pixel in self.frame.as_flattened_mut() {
-                *pixel = reader.get()?;
+            for (pixel, &word) in self.frame.as_flattened_mut().iter_mut().zip(words) {
+                *pixel = u16::from_le_bytes(word);
             }
         }
         self.bg_palette.load(reader)?;

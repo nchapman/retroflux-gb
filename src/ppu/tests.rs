@@ -52,6 +52,30 @@ fn mid_line_snapshot_matches_wire_size_and_resumes() {
 }
 
 #[test]
+fn v8_frame_words_cross_scanlines_without_padding() {
+    // VRAM, OAM and model precede the first little-endian pixel word.
+    let boundary = 0x4000 + 0xa0 + 1 + WIDTH * 2;
+    let mut cgb = Ppu::new(Model::Cgb);
+    cgb.frame[0][WIDTH - 1] = 0x1234;
+    cgb.frame[1][0] = 0xabcd;
+    let bytes = snapshot(&cgb);
+    assert_eq!(
+        &bytes[boundary - 2..boundary + 2],
+        &[0x34, 0x12, 0xcd, 0xab]
+    );
+
+    let mut dmg = Ppu::new(Model::Dmg);
+    let indices = dmg.dmg_pixels.as_mut().unwrap();
+    indices[0][WIDTH - 1] = 11;
+    indices[1][0] = 3;
+    let mut bytes = snapshot(&dmg);
+    assert_eq!(&bytes[boundary - 2..boundary + 2], &[11, 0, 3, 0]);
+    // Reject a nonzero high byte instead of truncating to a valid index.
+    bytes[boundary + 1] = 1;
+    assert_eq!(dmg.load(&mut Reader::new(&bytes)), Err(StateError::Corrupt));
+}
+
+#[test]
 fn rejects_wrong_model_and_invalid_render_state() {
     let ppu = Ppu::new(Model::Dmg);
     let bytes = snapshot(&ppu);

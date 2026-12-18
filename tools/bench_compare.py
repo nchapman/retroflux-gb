@@ -80,7 +80,7 @@ def compare(args, tmp):
     suite = os.getenv('GB_SUITE')
     flags = ['--trial-windows' if args.windows else '--trial']
     if suite:
-        flags.extend(replay_args(suite, tmp))
+        flags.extend(replay_args(suite))
     print(f'Base {commit} vs worktree | {suite or "synthetic"} | release | '
           f'{subprocess.check_output(["rustc", "-V"], text=True).strip()}', flush=True)
     source = tmp / 'base'

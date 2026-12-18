@@ -8,24 +8,16 @@ ignored `.retroflux/` or `target/`. Use only lawfully available game content.
 
 Provision the [pinned Gambatte library](../../PLAN.md#pin-the-experiment) with
 `(cd ../retroflux && mise run gambatte:fetch)`. Build `cargo build --locked --bin retroflux-lab`
-in a Retroflux checkout at the revision for each group you need:
+in a Retroflux checkout at the [Cargo pin](../../Cargo.toml), `4ae5e8e`.
+One build handles both legacy `.rfm` and compressed `.rfr` inputs. Set
+`RETROFLUX_LAB` to override `../retroflux/target/debug/retroflux-lab`.
 
-| Inputs | Retroflux revision | Executable override |
-| --- | --- | --- |
-| Acceptance (`.rfm`) | `7025ff9`, the [Cargo pin](../../Cargo.toml) | `RETROFLUX_LAB` |
-| Compatibility and live RTC (`.rfr`) | `2c936b8`, **local sibling only, not published** | `RETROFLUX_RECORDING_LAB` |
+The [project manifest](../../retroflux.toml) names the oracle digest, modes,
+plans, pins and lifecycle requirements. The mise tasks explicitly authorize
+the usual oracle and freshly built export via a temporary paths file.
+They never load a local file or trace adapter from the checkout implicitly.
 
-Both variables independently default to `../retroflux/target/debug/retroflux-lab`.
-For mixed runs, keep separate executables so rebuilding one cannot replace the
-other. For example, with the pinned build in `../retroflux` and the local
-recording build in a second checkout named `../retroflux-recording`:
-
-```sh
-export RETROFLUX_LAB="$PWD/../retroflux/target/debug/retroflux-lab"
-export RETROFLUX_RECORDING_LAB="$PWD/../retroflux-recording/target/debug/retroflux-lab"
-```
-
-Without access to the recording build, run acceptance separately. Lab feeds
+Lab feeds
 identical inputs to two libretro workers. Use Auto, no firmware, the internal
 GB - DMG palette, disabled CGB correction and sinc audio on Gambatte, and
 port defaults. Replay needs no player, network, user saves or checkpoints.
@@ -47,13 +39,13 @@ paths for its archives and inputs.
 1. Obtain the exact reviewed inputs from the corpus owner, for example
    `.retroflux/gameplay/v1/movies/tetris.rfm`. Never regenerate them in place.
 2. Supply the named ZIPs under each directory’s `roms/` (a symlink is fine).
-   For `cgb-v2`, also provide `dmg-roms/` for Pokémon Yellow. `suite:inspect`
+   For `cgb-v2`, manually link `dmg-roms/` for Pokémon Yellow. `suite:inspect`
    can link the `Nintendo - Game Boy` and `Nintendo - Game Boy Color` folders
    under `RETROFLUX_GB_ROMS` (default `~/Desktop`) if those links are missing.
 3. Restore the approved `lock.json` in each frozen suite directory. **RTC has
    no lock**: Gold and Crystal share the Color directory but their checksums
    pin the inputs directly, not oracle observations. No `jq` is needed for RTC.
-4. [Run the selected checks](README.md). The frozen pins cover the plan and
+4. Check paths and pins with `mise run suite:doctor`, then [run the selected checks](README.md). The frozen pins cover the plan and
    private lock, including content, inputs, effective options and observations
    such as WRAM. The controls, not the observations, are the replay data.
 
@@ -67,10 +59,10 @@ GB_SUITE=cgb-v2 mise run suite:inspect
 GB_SUITE=cgb-v2 mise run suite:freeze
 ```
 
-Inspection replays the reference twice and writes `review.json`. Freeze checks
-those observations with two more replays and won't replace an existing lock.
-If the pin check fails, verify inputs and build. Move the rejected local lock
-aside before retrying; don't update the pin to accept a different recording.
+If the original review exists, check it and skip inspection. Lab will not
+overwrite an existing review or lock. Freeze publishes a restored lock only
+if its bytes match the approved digest, including legacy movie layouts.
+If restoration fails, recover the original artifacts. Do not change the pin.
 
 ## Record CGB gameplay with the decision player
 
@@ -93,7 +85,7 @@ or save states.
 Each route starts from power-on on pinned Gambatte. A verified movie proves
 repeatability, not progress. Review the gameplay before adding milestones,
 tags and a lock. For a single pilot, append `-- mario-deluxe` to generation.
-Use individual IDs for the remaining cases; generation won't overwrite movies.
+Use a fresh trial name for each attempt; generation won't replace an existing plan.
 
 ## Prepare new routes separately
 
@@ -113,14 +105,15 @@ is reserved for model-driven Color runs.
 ```
 
 For a single route use `GB_SUITE=trial-02 mise run suite:generate -- tetris`.
-Remove unrecorded cases from that local plan before inspection. Only an
+Lab copies only the selected route into that trial’s plan. Only an
 explicit `GB_PLAYER=model` uses `DECISION_URL` and sends goals and previews
 to the trusted decision server. Each case uses a fresh power-on session.
 
 Watch the recordings with the same options and empty system directory as
 [the suite](https://github.com/nchapman/retroflux/blob/main/docs/suites.md#review-then-freeze). In
-`.retroflux/gameplay/<name>/plan.json`, retain useful cases, label actual
+`.retroflux/trials/<name>/plan.json`, retain useful cases, label actual
 milestones with one-based frame numbers, and add coverage tags and required
 tags. A failed attempt can still exercise a useful transition. With the same
-`GB_SUITE` set, run `mise run suite:freeze` then `mise run suite:full`.
+`GB_SUITE` set, run `mise run suite:freeze`. Replay the resulting private lock
+with Lab’s [explicit suite command](https://github.com/nchapman/retroflux/blob/main/docs/suites.md), not `suite:full` (reviewed suites only).
 Review scope changes and new pins separately before adopting another version.

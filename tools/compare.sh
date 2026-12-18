@@ -36,7 +36,7 @@ result=0
 for rom in "$dir/dmg.gb" "$dir/cgb.gbc" "$dir/battery.gb"; do
     channels=video,audio,av,system
     case $rom in */battery.gb) channels=$channels,save ;; esac
-    movie=$dir/${rom##*/}.rfm
+    movie=$dir/${rom##*/}.rfr
     "$rf" run --core "$ref" --headless --frames 300 --record-input "$movie" \
         --set-option "$color" --set-option "$palette" --set-option "$raw" --set-option "$audio" "$rom" || exit 2
     shasum -a 256 "$rom" "$movie"

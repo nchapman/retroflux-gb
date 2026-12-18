@@ -60,51 +60,38 @@ impl fmt::Display for StateError {
 
 impl std::error::Error for StateError {}
 
-/// Writes into a pre-sized buffer; every method panics if the buffer is too
-/// small, which only a layout bug can cause.
-pub struct Writer<'a> {
-    bytes: &'a mut [u8],
-    position: usize,
-}
+/// The caller has already checked the image size. A write past the end
+/// indicates a layout bug, not invalid user input.
+pub struct Writer<'a>(retroflux_state::Writer<'a>);
 
 impl<'a> Writer<'a> {
     pub fn new(bytes: &'a mut [u8]) -> Self {
-        Self { bytes, position: 0 }
+        Self(retroflux_state::Writer::new(bytes))
     }
 
     pub fn put<T: StateValue>(&mut self, value: T) {
-        assert!(
-            self.position + T::SIZE <= self.bytes.len(),
-            "state buffer too small"
-        );
         value.write(self);
     }
 
     pub fn put_slice(&mut self, values: &[u8]) {
-        let end = self.position + values.len();
-        self.bytes[self.position..end].copy_from_slice(values);
-        self.position = end;
-    }
-
-    fn byte(&mut self, value: u8) {
-        self.bytes[self.position] = value;
-        self.position += 1;
+        self.0.bytes(values).expect("state buffer too small");
     }
 
     pub fn position(&self) -> usize {
-        self.position
+        self.0.position()
+    }
+
+    pub fn finish(self) -> Result<(), StateError> {
+        self.0.finish().map_err(|_| StateError::Corrupt)
     }
 }
 
 /// Reads a section in the same order it was written.
-pub struct Reader<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
+pub struct Reader<'a>(retroflux_state::Reader<'a>);
 
 impl<'a> Reader<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, position: 0 }
+        Self(retroflux_state::Reader::new(bytes))
     }
 
     pub fn get<T: StateValue>(&mut self) -> Result<T, StateError> {
@@ -112,104 +99,36 @@ impl<'a> Reader<'a> {
     }
 
     pub fn get_slice(&mut self, count: usize) -> Result<&'a [u8], StateError> {
-        let end = self
-            .position
-            .checked_add(count)
-            .ok_or(StateError::Corrupt)?;
-        let slice = self
-            .bytes
-            .get(self.position..end)
-            .ok_or(StateError::Corrupt)?;
-        self.position = end;
-        Ok(slice)
+        self.0.bytes(count).map_err(|_| StateError::Corrupt)
     }
 
-    fn byte(&mut self) -> Result<u8, StateError> {
-        let value = *self.bytes.get(self.position).ok_or(StateError::Corrupt)?;
-        self.position += 1;
-        Ok(value)
-    }
-
+    #[cfg(test)]
     pub fn position(&self) -> usize {
-        self.position
+        self.0.position()
+    }
+
+    pub fn finish(self) -> Result<(), StateError> {
+        self.0.finish().map_err(|_| StateError::Corrupt)
     }
 }
 
-/// A value with a fixed image size.
+/// GB records keep their own tag and device validation. The shared codec
+/// supplies the wire representation of primitives and fixed arrays.
 pub trait StateValue: Sized {
     const SIZE: usize;
     fn write(&self, writer: &mut Writer<'_>);
     fn read(reader: &mut Reader<'_>) -> Result<Self, StateError>;
 }
 
-macro_rules! primitive {
-    ($($ty:ty),*) => {$(
-        impl StateValue for $ty {
-            const SIZE: usize = core::mem::size_of::<$ty>();
-            fn write(&self, writer: &mut Writer<'_>) {
-                for byte in self.to_le_bytes() {
-                    writer.byte(byte);
-                }
-            }
-            fn read(reader: &mut Reader<'_>) -> Result<Self, StateError> {
-                let mut bytes = [0u8; core::mem::size_of::<$ty>()];
-                for byte in &mut bytes {
-                    *byte = reader.byte()?;
-                }
-                Ok(<$ty>::from_le_bytes(bytes))
-            }
-        }
-    )*};
-}
+impl<T: retroflux_state::State> StateValue for T {
+    const SIZE: usize = T::SIZE;
 
-primitive!(u8, u16, u32, u64, i16, i32, i64);
-
-impl StateValue for bool {
-    const SIZE: usize = 1;
     fn write(&self, writer: &mut Writer<'_>) {
-        writer.put(u8::from(*self));
+        writer.0.write(self).expect("state buffer too small");
     }
-    fn read(reader: &mut Reader<'_>) -> Result<Self, StateError> {
-        match reader.get::<u8>()? {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(StateError::Corrupt),
-        }
-    }
-}
 
-impl<T: StateValue + Copy + Default, const N: usize> StateValue for [T; N] {
-    const SIZE: usize = T::SIZE * N;
-    fn write(&self, writer: &mut Writer<'_>) {
-        for item in self {
-            writer.put(*item);
-        }
-    }
     fn read(reader: &mut Reader<'_>) -> Result<Self, StateError> {
-        let mut items = [T::default(); N];
-        for item in &mut items {
-            *item = reader.get()?;
-        }
-        Ok(items)
-    }
-}
-
-impl<T: StateValue + Copy> StateValue for Option<T> {
-    const SIZE: usize = 1 + T::SIZE;
-    fn write(&self, writer: &mut Writer<'_>) {
-        writer.put(self.is_some());
-        if let Some(value) = self {
-            writer.put(*value);
-        } else {
-            for _ in 0..T::SIZE {
-                writer.byte(0);
-            }
-        }
-    }
-    fn read(reader: &mut Reader<'_>) -> Result<Self, StateError> {
-        let some = reader.get::<bool>()?;
-        let value = reader.get::<T>()?;
-        Ok(some.then_some(value))
+        reader.0.read().map_err(|_| StateError::Corrupt)
     }
 }
 
@@ -224,8 +143,7 @@ mod tests {
 
     #[test]
     fn primitives_and_arrays_round_trip_in_fixed_space() {
-        let size =
-            u8::SIZE + u16::SIZE + u64::SIZE + bool::SIZE + <[u16; 3]>::SIZE + <Option<u16>>::SIZE;
+        let size = u8::SIZE + u16::SIZE + u64::SIZE + bool::SIZE + <[u16; 3]>::SIZE;
         let mut bytes = vec![0u8; size];
         {
             let mut writer = Writer::new(&mut bytes);
@@ -234,7 +152,6 @@ mod tests {
             writer.put(0x789ABCDEFEDCBA98u64);
             writer.put(true);
             writer.put([1u16, 2, 3]);
-            writer.put(Some(0xBEEFu16));
             assert_eq!(writer.position(), size, "the sizes add up");
         }
         let mut reader = Reader::new(&bytes);
@@ -243,7 +160,6 @@ mod tests {
         assert_eq!(reader.get::<u64>().unwrap(), 0x789ABCDEFEDCBA98);
         assert!(reader.get::<bool>().unwrap());
         assert_eq!(reader.get::<[u16; 3]>().unwrap(), [1, 2, 3]);
-        assert_eq!(reader.get::<Option<u16>>().unwrap(), Some(0xBEEF));
         assert_eq!(
             reader.get::<u8>(),
             Err(StateError::Corrupt),

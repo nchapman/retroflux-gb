@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -21,63 +20,78 @@ def trial(short, long):
 
 
 class ReplayTests(unittest.TestCase):
-    @patch.dict(os.environ, RETROFLUX_LAB='other', RETROFLUX_RECORDING_LAB='my lab')
-    @patch('subprocess.run')
-    def test_locked_replay_inputs(self, run):
-        with tempfile.TemporaryDirectory() as directory:
-            for suite in ['v1', 'cgb-v1', 'v2', 'cgb-v2']:
-                with self.subTest(suite=suite):
-                    self.check_suite(suite, Path(directory), run)
+    info = {'verified': True, 'checksum': DIGEST, 'content_id': 'b' * 64, 'frames': 3}
 
-    def check_suite(self, suite, tmp, run):
-        root = Path('.retroflux/gameplay') / suite
+    def replay(self, suite):
         key = 'recording' if suite.endswith('v2') else 'movie'
         source = 'recordings/game.rfr' if key == 'recording' else 'movies/game.rfm'
         case = {'id': 'game', 'content': 'roms/A Game.zip', key: source}
         expected = {key + '_checksum': DIGEST, 'content': 'b' * 64, 'frames': 3}
         lock = {'plan': {'cases': [case]}, 'expected': {'game': expected}}
-        info = {'verified': True, 'checksum': DIGEST, 'content_id': 'b' * 64, 'frames': 3}
-        changes = [{'frame': 1, 'player': 1, 'buttons': ['A'], 'left': [0, 0], 'right': [0, 0]},
-                   {'frame': 3, 'player': 2, 'buttons': ['B'], 'left': [-1, 2], 'right': [0, 0]}]
-        run.side_effect = [None, subprocess.CompletedProcess([], 0, json.dumps(info)),
-                           subprocess.CompletedProcess([], 0, json.dumps({'changes': changes}))]
-        with patch.object(Path, 'read_text', return_value=json.dumps(lock)):
-            args = replay_args(suite, tmp)
-        movie = tmp / 'game.rfm' if key == 'recording' else root / source
-        self.assertEqual(args, ['--replay', 'game', root / 'roms/A Game.zip', movie, DIGEST])
-        if key == 'recording':
-            self.assertEqual(run.call_args.args[0], ['my lab', 'recording', 'inspect', root / source, '--json'])
-            p1 = bytes([0, 1]) + bytes(8)
-            p2 = bytes([1, 0, 255, 255, 2, 0]) + bytes(4)
-            self.assertEqual(movie.read_bytes(), b'RFXINPT' + bytes([1]) + bytes.fromhex(info['content_id'])
-                             + (p1 + bytes(30)) * 2 + p1 + p2 + bytes(20) + bytes.fromhex(DIGEST))
+        with patch.object(Path, 'read_text', autospec=True, return_value=json.dumps(lock)) as read:
+            args = replay_args(suite)
+        read.assert_called_once_with(Path('.retroflux/gameplay') / suite / 'lock.json')
+        return args
+
+    @patch.dict(os.environ, RETROFLUX_LAB='my lab')
+    @patch('subprocess.run')
+    def test_locked_replay_inputs(self, run):
+        run.return_value.stdout = json.dumps(self.info)
+        for suite in ['v1', 'cgb-v1', 'v2', 'cgb-v2']:
+            with self.subTest(suite=suite):
+                run.reset_mock()
+                root = Path('.retroflux/gameplay') / suite
+                mode = 'cgb' if suite.startswith('cgb-') else 'dmg'
+                if suite.endswith('v2'):
+                    group = 'compatibility'
+                    source = root / 'recordings/game.rfr'
+                else:
+                    group = 'acceptance'
+                    source = root / 'movies/game.rfm'
+                self.assertEqual(self.replay(suite),
+                                 ['--replay', 'game', root / 'roms/A Game.zip', source, DIGEST])
+                pins = Path('suites/gameplay') / group / f'{mode}.sha256'
+                self.assertEqual(run.call_args_list[0].args[0], ['shasum', '-a', '256', '-c', pins])
+                if group == 'compatibility':
+                    self.assertEqual(run.call_count, 2)
+                    run.assert_called_with(['my lab', 'recording', 'verify', source, '--json'],
+                                           check=True, stdout=subprocess.PIPE)
+                else:
+                    run.assert_called_once()
+
+    @patch('subprocess.run')
+    def test_recording_must_match_every_locked_field(self, run):
+        for field, value in [('verified', False), ('frames', 4), ('content_id', DIGEST),
+                             ('checksum', 'a' * 63 + 'b')]:
+            with self.subTest(field=field):
+                run.return_value.stdout = json.dumps({**self.info, field: value})
+                with self.assertRaisesRegex(ValueError, 'game.rfr.*frozen lock'):
+                    self.replay('v2')
 
     @patch('subprocess.run')
     def test_malformed_lab_response_identifies_suite(self, run):
-        lock = {'plan': {'cases': [{'id': 'game', 'recording': 'game.rfr'}]}, 'expected': {'game': {}}}
         run.return_value.stdout = '{}'
-        with patch.object(Path, 'read_text', return_value=json.dumps(lock)):
-            with self.assertRaisesRegex(ValueError, 'v2'):
-                replay_args('v2', Path('tmp'))
+        with self.assertRaisesRegex(ValueError, 'v2'):
+            self.replay('v2')
 
     @patch('subprocess.run', side_effect=subprocess.CalledProcessError(1, 'shasum'))
-    def test_failed_pin_stops_before_conversion(self, run):
+    def test_failed_pin_stops_before_verification(self, run):
         with self.assertRaises(subprocess.CalledProcessError):
-            replay_args('v2', Path('tmp'))
+            replay_args('v2')
         run.assert_called_once()
 
     @patch('subprocess.run')
     def test_unreviewed_suite_is_rejected_before_reading_files(self, run):
         with self.assertRaisesRegex(ValueError, 'GB_SUITE'):
-            replay_args('rtc', Path('tmp'))
+            replay_args('rtc')
         run.assert_not_called()
 
+    @patch.dict(os.environ, RETROFLUX_LAB='')
     @patch('subprocess.run', side_effect=[None, subprocess.CalledProcessError(2, 'lab')])
-    def test_failed_conversion_reports_required_lab(self, run):
-        lock = {'plan': {'cases': [{'id': 'game', 'recording': 'game.rfr'}]}, 'expected': {'game': {}}}
-        with patch.object(Path, 'read_text', return_value=json.dumps(lock)):
-            with self.assertRaisesRegex(ValueError, 'RETROFLUX_RECORDING_LAB'):
-                replay_args('v2', Path('tmp'))
+    def test_failed_verification_reports_required_lab(self, run):
+        with self.assertRaisesRegex(ValueError, 'RETROFLUX_LAB'):
+            self.replay('v2')
+        self.assertEqual(run.call_args.args[0][0], '../retroflux/target/debug/retroflux-lab')
 
 
 class ComparisonTests(unittest.TestCase):

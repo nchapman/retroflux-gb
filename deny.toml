@@ -4,7 +4,7 @@ unmaintained = "all"
 
 [licenses]
 include-dev = true
-allow = ["MIT", "ISC", "Zlib", "0BSD", "CC0-1.0", "Unicode-3.0"]
+allow = ["MIT", "ISC", "Zlib", "0BSD", "BSD-2-Clause", "BSD-3-Clause", "CC0-1.0", "Unicode-3.0"]
 exceptions = [
     { crate = "retroflux-gb", allow = ["GPL-2.0-only"] },
     { crate = "retroflux-gb-libretro", allow = ["GPL-2.0-only"] },

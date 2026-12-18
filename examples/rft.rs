@@ -6,7 +6,8 @@
 //! ```
 //!
 //! Use `--bus-events` instead for CPU accesses. For movie input, add
-//! `--replay-input route.rfm --from-frame 600`. Earlier steps still execute.
+//! `--replay-input route.rfr --from-frame 600`. Legacy `.rfm` inputs also work.
+//! Earlier steps still execute.
 
 use retroflux_trace::sm83::{Format, Model};
 use std::{

@@ -75,6 +75,22 @@ run = [
 description = "Compare generated DMG, CGB and battery probes against pinned Gambatte"
 run = "sh tools/compare.sh"
 
+[tasks."suite:list"]
+description = "List project suites and pin status without loading cores"
+run = "python3 -B tools/gameplay.py list"
+
+[tasks."suite:doctor"]
+description = "Build the export and check Lab project inputs without loading cores"
+run = "python3 -B tools/gameplay.py doctor"
+
+[tasks."suite:investigate"]
+description = "Investigate a frozen case and report the first divergence as JSON"
+run = "python3 -B tools/gameplay.py investigate"
+
+[tasks."suite:bench"]
+description = "Time the release export on a frozen GB_SUITE (default: v1 DMG)"
+run = "python3 -B tools/gameplay.py bench"
+
 [tasks."suite:generate"]
 description = "Record gameplay in a named GB_SUITE (cgb-* requires GB_PLAYER=model)"
 run = "python3 -B tools/gameplay.py generate"

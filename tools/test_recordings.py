@@ -1,10 +1,12 @@
 """Portable plans and dispatch contracts; no ROMs, locks or oracle required."""
 
 import hashlib
+import io
+import subprocess
 import json
 from pathlib import Path
-import subprocess
-import tempfile
+import os
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -14,11 +16,16 @@ import gameplay as gb
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def project():
+    return tomllib.loads((ROOT / 'retroflux.toml').read_text())
+
+
 class RecordingPlans(unittest.TestCase):
     def test_reviewed_plans(self):
-        plans = {gb.manifest(name): count for name, count in
-                 [('v1', 6), ('cgb-v1', 5), ('v2', 19), ('cgb-v2', 29)]}
-        plans[gb.PUBLIC / 'diagnostics/rtc.sha256'] = 2
+        suites = project()['suites']
+        counts = {'v1': 6, 'cgb-v1': 5, 'v2': 19, 'cgb-v2': 29, 'rtc': 2}
+        self.assertEqual(suites.keys(), counts.keys())
+        plans = {Path(suites[name]['pins']): count for name, count in counts.items()}
         titles = set()
         for manifest, count in plans.items():
             with self.subTest(suite=manifest):
@@ -45,57 +52,83 @@ class RecordingPlans(unittest.TestCase):
                     self.assertEqual(Path(case['content']).parent, Path(folder))
                     self.assertTrue(case['milestones'], title)
 
-    def test_groups_are_independent_of_shell_default(self):
-        self.assertEqual(gb.select('acceptance', 'v2', None), ['v1', 'cgb-v1'])
-        self.assertEqual(gb.select('compatibility', None, None), ['v2', 'cgb-v2'])
-        self.assertEqual(gb.select('all', 'trial', None), ['v1', 'cgb-v1', 'v2', 'cgb-v2', 'rtc'])
-        self.assertEqual(gb.select('fast', None, None), ['v1', 'cgb-v1'])
-        self.assertEqual(gb.select('fast', 'v2', None), ['v2'])
+    def test_project_separates_release_targets_from_diagnostics(self):
+        data = project()
+        self.assertEqual(data['transitions'], {'host_owned_saves': True, 'replay_length': 60,
+                                               'replay_memory': ['system', 'vram']})
+        self.assertEqual(data['modes']['cgb']['player'], 'model')
+        for name, suite in data['suites'].items():
+            with self.subTest(name=name):
+                minimum = {'v1': 1, 'cgb-v1': 5}.get(name)
+                live = name == 'rtc'
+                group = 'diagnostics' if live else 'acceptance' if minimum else 'compatibility'
+                mode = 'cgb' if live or name.startswith('cgb-') else 'dmg'
+                self.assertEqual(suite['mode'], mode)
+                self.assertEqual(suite['group'], group)
+                self.assertEqual(suite.get('kind', 'frozen'), 'live' if live else 'frozen')
+                self.assertEqual(suite.get('saves', {}).get('minimum_routes'), minimum)
+                self.assertEqual(suite['workspace'], 'gameplay/cgb-v2' if live else f'gameplay/{name}')
+                stem = f"suites/gameplay/{group}/{'rtc' if live else mode}"
+                self.assertEqual(suite['pins'], stem + '.sha256')
+                self.assertEqual(suite['plan'], stem + '.json')
 
-    def test_case_prefers_acceptance_but_honors_explicit_lock(self):
-        self.assertEqual(gb.select('case', None, 'mario-golf'), ['cgb-v1'])
-        self.assertEqual(gb.select('case', 'cgb-v2', 'mario-golf'), ['cgb-v2'])
-        self.assertEqual(gb.select('case', None, 'pokemon-yellow'), ['cgb-v2'])
-        with self.assertRaises(ValueError):
-            gb.select('case', None, 'pokemon-gold')
 
-    def test_inspection_can_retry_after_interruption(self):
-        with tempfile.TemporaryDirectory() as root, patch.object(gb, 'PRIVATE', Path(root)):
-            directory = Path(root) / 'trial'
-            (directory / 'roms').mkdir(parents=True)
-            (directory / 'plan.json').write_text('{}')
-            (directory / 'review.json.tmp').write_text('partial')
-            result = subprocess.CompletedProcess([], 0, b'{"reviewed":true}')
-            with patch('subprocess.run', return_value=result), patch('sys.stdout'), patch('sys.stderr'):
-                gb.prepare('trial', gb.parse(['inspect']))
-            self.assertEqual((directory / 'review.json').read_bytes(), result.stdout)
+class ProjectShortcuts(unittest.TestCase):
+    def command(self, *argv, suite=None):
+        args, extra = gb.parse(argv)
+        return gb.command(args, suite, project()['suites']) + extra
 
-    def test_no_pin_bypass_or_regeneration(self):
-        for name in ['V1', '../v1', 'cgb-v2/', 'rtc']:
+    @patch.dict(os.environ, {'GB_SUITE': 'v2'}, clear=True)
+    def test_single_lock_json_preserves_verdict_and_authorized_paths(self):
+        def invoke(cmd, **kwargs):
+            if cmd[0] == 'cargo':
+                return subprocess.CompletedProcess(cmd, 0)
+            paths = tomllib.loads(Path(cmd[2]).read_text())['paths']
+            self.assertEqual(paths['reference'], gb.REFERENCE)
+            self.assertEqual(paths['candidate'], gb.PORT)
+            self.assertEqual(cmd[3:], ['suite', 'run', '--suite', 'v2', '--json'])
+            return subprocess.CompletedProcess(cmd, 1, b'{"suites":[{"report":{"failed":1}}]}')
+
+        with patch('subprocess.run', side_effect=invoke), patch('sys.stdout', new_callable=io.StringIO) as out:
+            self.assertEqual(gb.main(['full', '--json']), 1)
+            self.assertEqual(json.loads(out.getvalue()), {'failed': 1})
+
+    def test_invalid_project_report_is_blocked_not_a_gameplay_difference(self):
+        for payload in (b'{}', b'{"suites":null}', b'{"suites":[]}', b'{"suites":[{}]}', b''):
+            result = subprocess.CompletedProcess([], 0, payload)
+            with self.subTest(payload=payload), patch('subprocess.run', return_value=result):
+                with self.assertRaisesRegex(ValueError, 'Lab project report'):
+                    gb.main(['full', '--json'])
+
+    def test_group_tasks_ignore_shell_default(self):
+        self.assertEqual(self.command('acceptance', suite='v2'), ['verify'])
+        self.assertEqual(self.command('all', suite='trial'), ['suite', 'run', '--all'])
+        self.assertEqual(self.command('rtc', suite='v1'), ['suite', 'run', '--group', 'diagnostics'])
+
+    def test_case_selection_is_delegated_to_lab(self):
+        self.assertEqual(self.command('case', 'mario-golf'), ['suite', 'run', '--case', 'mario-golf'])
+        self.assertEqual(self.command('case', 'mario-golf', suite='cgb-v2'),
+                         ['suite', 'run', '--suite', 'cgb-v2', '--case', 'mario-golf'])
+        self.assertEqual(self.command('investigate', 'tetris', '--history', '5'),
+                         ['investigate', '--case', 'tetris', '--history', '5'])
+
+    def test_lock_defaults_and_subsets(self):
+        self.assertEqual(self.command('fast'), ['suite', 'run', '--fast'])
+        self.assertEqual(self.command('fast', suite='v2'), ['suite', 'run', '--suite', 'v2', '--fast'])
+        self.assertEqual(self.command('saves'), ['suite', 'saves', '--suite', 'v1'])
+        self.assertEqual(self.command('transitions', '--fast', suite='cgb-v1'),
+                         ['suite', 'transitions', '--suite', 'cgb-v1', '--fast'])
+
+    @patch.dict(os.environ, {}, clear=True)
+    def test_trials_are_distinct_from_lock_restoration(self):
+        for name in project()['suites']:
             with self.assertRaises(ValueError):
-                gb.select('generate', name, None)
-        for name in gb.FROZEN:
-            with self.assertRaisesRegex(ValueError, 'cannot be regenerated'):
-                gb.prepare(name, gb.parse(['generate']))
-
-    def test_full_transition_minima_do_not_apply_to_subsets(self):
-        for name, count in [('v1', 6), ('cgb-v1', 5), ('v2', 19), ('cgb-v2', 29)]:
-            flags = gb.replay_args(name, gb.parse(['transitions']))
-            self.assertIn(f'reset={count}', flags)
-            self.assertIn(f'full-context={count}', flags)
-            for selector in ['--fast', 'tetris']:
-                flags = gb.replay_args(name, gb.parse(['transitions', selector, '--json']))
-                self.assertNotIn('--min-exercised', flags)
-                self.assertIn('--host-owned-saves', flags)
-                self.assertIn('system,vram', flags)
-
-    def test_save_coverage_only_for_reviewed_battery_targets(self):
-        args = gb.parse(['saves'])
-        for name, count in [('v1', 1), ('cgb-v1', 5)]:
-            flags = gb.replay_args(name, args)
-            self.assertIn('--discover-save-change', flags)
-            self.assertIn('system,vram,save', flags)
-            for probe in ['save-ownership', 'battery', 'full-context']:
-                self.assertIn(f'{probe}={count}', flags)
-        with self.assertRaises(ValueError):
-            gb.replay_args('cgb-v2', args)
+                self.command('generate', suite=name)
+        self.assertEqual(self.command('inspect', suite='v2'), ['suite', 'inspect', '--suite', 'v2'])
+        self.assertEqual(self.command('freeze', suite='pilot'), ['suite', 'freeze', '--trial', 'pilot'])
+        self.assertEqual(self.command('generate', 'tetris', suite='pilot'),
+                         ['suite', 'generate', '--trial', 'pilot', '--mode', 'dmg',
+                          '--player', 'novelty', '--case', 'tetris'])
+        os.environ['GB_PLAYER'] = 'model'
+        with self.assertRaisesRegex(ValueError, 'DECISION_URL'):
+            self.command('generate', suite='cgb-pilot')

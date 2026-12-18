@@ -24,7 +24,7 @@ check Cargo cargo --version
 check Rust rustc --version
 check Clippy cargo clippy --version
 check rustfmt cargo fmt --version
-check 'Python 3 (tool tests)' python3 -V
+check 'Python 3.11+ (project TOML)' python3 -c 'import tomllib'
 if [ "$(uname -s)" = Linux ]; then
     check 'ALSA and udev development packages' pkg-config --exists alsa libudev
 fi
@@ -32,13 +32,12 @@ fi
 if [ "${1:-}" != --release ]; then required=no; fi
 echo 'Release verification (see docs/quality.md)'
 check 'macOS ARM64' test "$(uname -s)-$(uname -m)" = Darwin-arm64
-check 'Python 3.11+ (audit)' python3 -c 'import tomllib'
 check cargo-deny cargo deny --version
 check cargo-llvm-cov cargo llvm-cov --version
 check llvm-tools test -x "$(rustc --print target-libdir 2>/dev/null)/../bin/llvm-cov"
 for cmd in git shasum unzip; do check "$cmd" command -v "$cmd"; done
 check 'Retroflux CLI' test -x "${RETROFLUX_CLI:-../retroflux/target/debug/retroflux}"
-check 'Retroflux Lab' test -x "${RETROFLUX_LAB:-../retroflux/target/debug/retroflux-lab}"
+check 'Retroflux Lab project support' "${RETROFLUX_LAB:-../retroflux/target/debug/retroflux-lab}" suite list --help
 check 'Gambatte reference' test -f ../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
 sample() {
     while read -r hash zip; do
@@ -52,7 +51,6 @@ for model in dmg cgb; do
 done
 required=no
 echo 'Other developer tools'
-check 'Recording Lab (compatibility and RTC)' test -x "${RETROFLUX_RECORDING_LAB:-../retroflux/target/debug/retroflux-lab}"
 for group in compatibility/dmg compatibility/cgb diagnostics/rtc; do
     check "$group hashes" shasum -a 256 -c "suites/gameplay/$group.sha256"
 done

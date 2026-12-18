@@ -6,7 +6,7 @@ Use the same core build, exact cartridge image and resolved model (DMG or CGB) f
 
 [`GameBoy::save_state` and `restore_state`](../src/machine.rs) and the [SDK serializer](../src/sdk.rs) use the same fixed-size image. Ask for `GameBoy::SAVE_STATE_BYTES` or the session's `state_bytes()` rather than hard-coding a size. Short and oversized buffers fail, including a valid image with trailing bytes.
 
-The [current format](../src/state.rs) uses little-endian integers. The 40-byte header contains:
+The [current format](../src/state.rs) uses `retroflux-state` for fixed-width little-endian values and checked buffer access. GB still owns the v8 layout and device validation. The 40-byte header contains:
 
 | Byte range (end exclusive) | Meaning |
 | --- | --- |

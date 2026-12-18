@@ -1,0 +1,64 @@
+version = 1
+
+[project]
+name = "retroflux-gb"
+system = "Game Boy / Game Boy Color"
+workspace = ".retroflux"
+
+[reference]
+name = "Gambatte"
+revision = "c29be25df4e65241cb91830f138e2ef93a4cbdbd"
+sha256 = "89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7"
+
+[modes.dmg]
+content = "Nintendo - Game Boy"
+presets = "suites/gameplay/presets/dmg.json"
+
+[modes.cgb]
+content = "Nintendo - Game Boy Color"
+presets = "suites/gameplay/presets/cgb.json"
+player = "model"
+
+[transitions]
+host_owned_saves = true
+replay_memory = ["system", "vram"]
+replay_length = 60
+
+[suites.v1]
+mode = "dmg"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/dmg.json"
+pins = "suites/gameplay/acceptance/dmg.sha256"
+workspace = "gameplay/v1"
+saves = { minimum_routes = 1 }
+
+[suites.cgb-v1]
+mode = "cgb"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/cgb.json"
+pins = "suites/gameplay/acceptance/cgb.sha256"
+workspace = "gameplay/cgb-v1"
+saves = { minimum_routes = 5 }
+
+[suites.v2]
+mode = "dmg"
+group = "compatibility"
+plan = "suites/gameplay/compatibility/dmg.json"
+pins = "suites/gameplay/compatibility/dmg.sha256"
+workspace = "gameplay/v2"
+
+[suites.cgb-v2]
+mode = "cgb"
+group = "compatibility"
+plan = "suites/gameplay/compatibility/cgb.json"
+pins = "suites/gameplay/compatibility/cgb.sha256"
+workspace = "gameplay/cgb-v2"
+
+[suites.rtc]
+mode = "cgb"
+group = "diagnostics"
+kind = "live"
+reason = "Uncontrolled real-time clock"
+plan = "suites/gameplay/diagnostics/rtc.json"
+pins = "suites/gameplay/diagnostics/rtc.sha256"
+workspace = "gameplay/cgb-v2"

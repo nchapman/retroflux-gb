@@ -99,7 +99,7 @@ After the [Pokémon Pinball STAT fixes](docs/investigations/cgb-parity.md#pokém
 | `suite:transitions` (DMG + CGB) | 11/11 cases pass | Reset and midpoint replay including WRAM and VRAM |
 | `suite:saves` (DMG + CGB) | 6/6 battery routes exercised | Ownership, cold transfer and complete replay including save RAM |
 
-Use Lab `7025ff9` for the [two lifecycle gates](suites/gameplay/README.md#lifecycle-coverage).
+Use Lab `4ae5e8e` for the [two lifecycle gates](suites/gameplay/README.md#lifecycle-coverage).
 Midpoints catch gameplay drift but miss four early save changes. Five other
 games have no battery RAM. With newer saves, the diagnostic state-only
 [Tetris DX replay](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include)
@@ -162,9 +162,8 @@ For [frame comparison](https://github.com/nchapman/retroflux/blob/main/docs/diff
 `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
 Set `RETROFLUX_CLI` to select an isolated playback executable for `compare` and
 `verify` (default `../retroflux/target/debug/retroflux`), and `RETROFLUX_LAB`
-for Lab `diff` and acceptance playback at `7025ff9`. Compatibility and RTC
-use `RETROFLUX_RECORDING_LAB` at local-only `2c936b8`. Both Lab paths default
-to `../retroflux/target/debug/retroflux-lab`; [keep separate builds](suites/gameplay/setup.md#choose-a-lab-build).
+for Lab `diff` and all [project suites](retroflux.toml) at `4ae5e8e`
+(default `../retroflux/target/debug/retroflux-lab`). See [setup](suites/gameplay/setup.md#choose-a-lab-build).
 Model Auto, no firmware,
 `gambatte_gb_colorization=internal`, `gambatte_gb_internal_palette=GB - DMG`,
 `gambatte_gbc_color_correction=disabled`, `gambatte_audio_resampler=sinc`,
@@ -204,7 +203,7 @@ recorded frames with exact video, stereo audio, WRAM and AV metadata. These
 comparisons run separately from `check` and `verify`. A fast or single-case
 run cannot substitute for either full v1 lock.
 
-For additional interactive coverage, record a [movie](https://github.com/nchapman/retroflux/blob/main/docs/movies.md)
+For additional interactive coverage, [record inputs](https://github.com/nchapman/retroflux/blob/main/docs/recordings.md)
 without `--headless` on a game you can use. Replay the same file on both sides
 with the same per-side options. Movies don't store those options. Include
 presses, holds and releases across gameplay transitions. Keep temporary saves
@@ -240,7 +239,8 @@ two-dot mixes before filtering. See the [Zelda DX investigation](docs/investigat
 
 ### Narrow a mismatch
 
-Use the directory printed by `compare` and fresh output paths. The example
+For frozen cases, start with [Lab investigation](suites/gameplay/README.md#investigate-and-benchmark).
+For generated probes, use the directory printed by `compare` and fresh output paths. The example
 writes binary [SM83 traces](https://github.com/nchapman/retroflux/blob/main/docs/traces.md); `examples/trace.rs`
 is a different, text-only diagnostic.
 
@@ -249,7 +249,7 @@ cargo build --locked --release --features trace --example rft
 lab=${RETROFLUX_LAB:-../retroflux/target/debug/retroflux-lab}
 dir=target/comparison.XXXXXXXX  # replace with this run's directory
 rom="$dir/dmg.gb"
-set -- --model dmg --instructions 50000 --replay-input "$rom.rfm" "$rom"
+set -- --model dmg --instructions 50000 --replay-input "$rom.rfr" "$rom"
 "$lab" trace --adapter ../retroflux/target/gambatte-trace --output "$dir/ref.rft" "$@"
 target/release/examples/rft --output "$dir/port.rft" "$@"
 "$lab" diff-trace --reference "$dir/ref.rft" --candidate "$dir/port.rft" --history 3
