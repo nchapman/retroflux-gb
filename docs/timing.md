@@ -236,8 +236,8 @@ When changing a deadline or adding a peripheral:
   it does not replace a frame-by-frame differential or measure host pacing.
 - For a [frozen suite](../suites/gameplay/setup.md), verify the release export
   with `mise run lab -- suite run --suite v1`, then time it with
-  `mise run lab -- suite bench --suite v1`. For SDK timings with explicit
-  recordings, use the [native harness](benchmarks.md). These are different
+  `mise run lab -- suite bench --suite v1`. For SDK timings with the same
+  frozen recordings, use the [native harness](benchmarks.md). These are different
   workloads: the latter queues player one's inputs before timing.
 
 ### First v1 performance comparison

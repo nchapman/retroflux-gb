@@ -7,17 +7,19 @@ ignored `.retroflux/` or `target/`. Use only lawfully available game content.
 ## Choose a Lab build
 
 Provision the [pinned Gambatte library](../../PLAN.md#pin-the-experiment) with
-`(cd ../retroflux && mise run gambatte:fetch)`. Build `cargo build --locked --bin retroflux-lab`
-in a Retroflux checkout at the [Cargo pin](../../Cargo.toml), `f874a8e`.
+`(cd ../retroflux && mise run gambatte:fetch)`. Build `cargo build --locked --release --bin retroflux-lab`
+in a Retroflux checkout at the [Cargo pin](../../Cargo.toml), `e80aacb`.
 One build handles both legacy `.rfm` and compressed `.rfr` inputs. Set
-`RETROFLUX_LAB` to override `../retroflux/target/debug/retroflux-lab`.
+`RETROFLUX_LAB` to override `../retroflux/target/release/retroflux-lab`.
 
 The [project manifest](../../retroflux.toml) names the oracle digest, modes,
 plans, pins and lifecycle requirements. Review [the macOS paths](macos-arm64.toml) before trusting the mise tasks.
 `mise run lab -- …` builds the export and passes that paths file explicitly
 with `--local`. It does not load private settings or adapters. For public
 inventory without a build or native library paths, run
-`"${RETROFLUX_LAB:-../retroflux/target/debug/retroflux-lab}" suite list`.
+`"${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}" suite list`.
+Use `doctor --public` instead of `suite list` to check public plans and pin
+structure without private files, as in CI.
 
 Lab feeds
 identical inputs to two libretro workers. Use Auto, no firmware, the internal
@@ -45,7 +47,7 @@ paths for its archives and inputs.
 3. Restore the approved `lock.json` in each frozen suite directory. **RTC has
    no lock**: Gold and Crystal share the Color directory but their checksums
    pin the inputs directly, not oracle observations. No `jq` is needed for RTC.
-4. Check paths and pins with `mise run lab -- doctor`, then [run the selected checks](README.md). The frozen pins cover the plan and
+4. Check paths and pins with `mise run lab -- doctor --group acceptance` (omit `--group acceptance` for all suites), then [run the selected checks](README.md). The frozen pins cover the plan and
    private lock, including content, inputs, effective options and observations
    such as WRAM. The controls, not the observations, are the replay data.
 
@@ -77,7 +79,7 @@ to the parent of `Nintendo - Game Boy` and `Nintendo - Game Boy Color`.
 Use Lab directly with this reviewed file:
 
 ```sh
-lab=${RETROFLUX_LAB:-../retroflux/target/debug/retroflux-lab}
+lab=${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}
 "$lab" --local retroflux.local.toml suite generate --mode dmg --trial pilot --case tetris
 # Watch the recording and update the trial plan's milestones before inspection.
 "$lab" --local retroflux.local.toml suite inspect --trial pilot

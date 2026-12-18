@@ -3,8 +3,8 @@
 # Keep the movies for trace replay. Exit 1 for differences, 2 for setup errors.
 set -eu
 cd "$(dirname "$0")/.."
-rf=${RETROFLUX_CLI:-../retroflux/target/debug/retroflux}
-lab=${RETROFLUX_LAB:-../retroflux/target/debug/retroflux-lab}
+rf=${RETROFLUX_CLI:-../retroflux/target/release/retroflux}
+lab=${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}
 ref=../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
 port=target/release/libretroflux_gb_libretro.dylib
 pin=89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7

@@ -14,6 +14,7 @@ From the repository root, `mise run lab --` builds the release export, selects
 ```sh
 mise run lab -- suite list           # inventory and pin status
 mise run lab -- doctor               # check paths and inputs without loading cores
+mise run lab -- doctor --group acceptance # release inputs only
 mise run lab -- suite run --fast     # four acceptance routes, two per model
 mise run lab -- suite run --case mario-golf
 mise run lab -- verify               # both acceptance locks, not the whole release checklist
@@ -57,6 +58,8 @@ matched endpoint. For automatic bus captures, explicitly authorize both trusted
 adapters in an ignored `retroflux.local.toml` and invoke Lab directly. See
 [project paths](https://github.com/nchapman/retroflux/blob/main/docs/projects.md)
 and the [GB capture bridge](https://github.com/nchapman/retroflux/blob/main/tools/gb-investigate/README.md).
+For native SDK timings, pipe verified private inputs with
+`mise run lab:workload -- --suite v1 | mise run bench -- --workload`.
 Project `suite bench` times the candidate export only. It is not a parity test.
 
 ## Lifecycle coverage

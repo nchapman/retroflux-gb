@@ -76,9 +76,14 @@ def compare(args, tmp):
     commit = subprocess.check_output(['git', 'rev-parse', '--verify', '--end-of-options',
                                       args.ref + '^{commit}'], text=True).strip()
     flags = ['--trial-windows' if args.windows else '--trial']
-    if args.replay:
-        flags.extend(['--replay', *args.replay])
-    workload = 'explicit replay' if args.replay else 'synthetic'
+    # Reuse the exact private Lab export across both builds and every trial.
+    inputs = None
+    if args.workload:
+        inputs = sys.stdin.buffer.read()
+        if not inputs:
+            raise ValueError('expected Lab workload JSON on stdin')
+        flags.append('--workload')
+    workload = 'Lab replay' if args.workload else 'synthetic'
     print(f'Base {commit} vs worktree | {workload} | release | '
           f'{subprocess.check_output(["rustc", "-V"], text=True).strip()}', flush=True)
     source = tmp / 'base'
@@ -95,7 +100,7 @@ def compare(args, tmp):
         print(f'Pair {i + 1}/{args.pairs}: {"AB" if not i % 2 else "BA"}', file=sys.stderr)
         runs = {}
         for side in order:
-            rows = parse(subprocess.check_output([binaries[side], *flags], text=True))
+            rows = parse(subprocess.check_output([binaries[side], *flags], input=inputs).decode())
             if expected is None:
                 expected = rows
             validate(expected, rows)
@@ -109,8 +114,7 @@ if __name__ == '__main__':
     parser.add_argument('ref', help='trusted local Git revision')
     parser.add_argument('--pairs', type=int, default=4)
     parser.add_argument('--windows', action='store_true', help='also time blocks of 30 frames')
-    parser.add_argument('--replay', nargs=4, action='extend', metavar=('ID', 'ZIP', 'RECORDING', 'CHECKSUM'),
-                        help='pass a native replay to both builds (repeatable)')
+    parser.add_argument('--workload', action='store_true', help='read Lab suite workload JSON from stdin')
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error('--pairs must be positive')

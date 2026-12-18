@@ -8,6 +8,7 @@ changes=$(git status --porcelain)
 printf 'Checking %s\n' "$revision"
 if [ -n "$changes" ]; then echo 'Working tree has changes: rehearsal only.'; fi
 rustc -Vv
+mise run lab -- doctor --group acceptance
 mise run audit
 mise run verify
 mise run coverage

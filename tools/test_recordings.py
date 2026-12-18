@@ -1,6 +1,5 @@
 """GB-specific coverage promises in the public plans, independent of private assets."""
 
-import hashlib
 import json
 from pathlib import Path
 import unittest
@@ -16,10 +15,7 @@ class GameplayCoverage(unittest.TestCase):
                             ('diagnostics/rtc', 2)]:
             with self.subTest(plan=name):
                 plan = ROOT / 'suites/gameplay' / f'{name}.json'
-                data = plan.read_bytes()
-                pins = plan.with_suffix('.sha256').read_text().splitlines()
-                self.assertIn(f'{hashlib.sha256(data).hexdigest()}  {plan.relative_to(ROOT).as_posix()}', pins)
-                cases = json.loads(data)['cases']
+                cases = json.loads(plan.read_bytes())['cases']
                 self.assertEqual(len(cases), count)
                 self.assertEqual({case['compare'] for case in cases}, {'video,audio,av,system'})
                 if name == 'diagnostics/rtc':

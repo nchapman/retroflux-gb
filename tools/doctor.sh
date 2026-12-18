@@ -37,8 +37,8 @@ check cargo-deny cargo deny --version
 check cargo-llvm-cov cargo llvm-cov --version
 check llvm-tools test -x "$(rustc --print target-libdir 2>/dev/null)/../bin/llvm-cov"
 for cmd in git shasum unzip; do check "$cmd" command -v "$cmd"; done
-check 'Retroflux CLI' test -x "${RETROFLUX_CLI:-../retroflux/target/debug/retroflux}"
-check 'Retroflux Lab project support' "${RETROFLUX_LAB:-../retroflux/target/debug/retroflux-lab}" suite list --help
+check 'Retroflux CLI' test -x "${RETROFLUX_CLI:-../retroflux/target/release/retroflux}"
+check 'Public gameplay plans and pins' "${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}" doctor --public
 check 'Gambatte reference' test -f ../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
 sample() {
     while read -r hash zip; do

@@ -26,7 +26,7 @@ cargo test --locked --release -p retroflux-gb-libretro --test parity -- \
 core=target/release/libretroflux_gb_libretro.dylib
 cargo build --locked --release --lib -p retroflux-gb-libretro
 test -f "$core"
-cli=${RETROFLUX_CLI:-../retroflux/target/debug/retroflux}
+cli=${RETROFLUX_CLI:-../retroflux/target/release/retroflux}
 roms=${RETROFLUX_GB_ROMS:-"$HOME/Desktop"}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/retroflux-gb-verify.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
