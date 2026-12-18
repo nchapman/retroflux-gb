@@ -100,6 +100,8 @@ pub struct Bus {
     pub(crate) cartridge: Cartridge,
     dma: OamDma,
     hdma: Hdma,
+    // Transient: save states are only captured between instructions.
+    defer_hdma: bool,
     model: Model,
     /// CGB registers nothing is mapped to ($FF72-$FF77); plain RAM.
     cgb_unused: [u8; CGB_UNUSED_BYTES],
@@ -137,6 +139,7 @@ impl Bus {
             cartridge,
             dma: OamDma::post_boot(model),
             hdma: Hdma::default(),
+            defer_hdma: false,
             model,
             cgb_unused: [0; CGB_UNUSED_BYTES],
             wram: crate::boxed_fill(0),
@@ -511,7 +514,7 @@ impl Bus {
         // PPU/timer/serial/DMA deadline; avoid closing the window for them.
         match address {
             0xFF00 => {
-                self.joypad.write(value);
+                self.joypad.write(value, &mut self.interrupts);
                 return;
             }
             APU_START..=APU_END => {

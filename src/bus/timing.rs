@@ -213,11 +213,32 @@ impl Bus {
         if let Some((source, index)) = self.dma.step() {
             self.ppu.write_oam_byte(index, self.peek_raw(source));
         }
-        if self.ppu.take_hdma_request() {
-            let mut hdma = core::mem::take(&mut self.hdma);
-            hdma.hblank(self);
-            self.hdma = hdma;
+        // Discard unarmed requests immediately: an HDMA5 write later in
+        // this instruction must not retroactively claim an earlier edge.
+        if !self.defer_hdma || !self.hdma.active() {
+            self.service_hblank();
         }
         self.window.deadline = self.next_deadline();
+    }
+
+    pub(crate) fn begin_instruction(&mut self) {
+        self.defer_hdma = true;
+    }
+
+    pub(crate) fn finish_instruction(&mut self) {
+        self.defer_hdma = false;
+        if self.hdma.active() && self.service_hblank() {
+            self.window.deadline = self.next_deadline();
+        }
+    }
+
+    fn service_hblank(&mut self) -> bool {
+        if !self.ppu.take_hdma_request() {
+            return false;
+        }
+        let mut hdma = core::mem::take(&mut self.hdma);
+        hdma.hblank(self);
+        self.hdma = hdma;
+        true
     }
 }

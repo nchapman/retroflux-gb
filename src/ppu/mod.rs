@@ -867,6 +867,16 @@ impl Ppu {
             && columns.contains(&self.wx.saturating_sub(WX_OFFSET))
     }
 
+    fn start_window(&mut self, lead: u8) {
+        self.window_active = true;
+        self.discarded = WX_OFFSET.saturating_sub(self.wx);
+        self.hblank_dot += WINDOW_FETCH_DOTS + u16::from(self.discarded - lead);
+        self.bg_fifo.clear();
+        self.tiles_pushed = self.pixel_x / TILE_PIXELS as u8;
+        self.fetch_column = 0;
+        self.fetcher.restart(0);
+    }
+
     #[inline]
     fn tick_pixel_output(&mut self) {
         // Don't emit a column until all objects covering it have arrived.
@@ -875,6 +885,24 @@ impl Ppu {
             && self.sprites[fetched].x <= self.pixel_x + OAM_X_OFFSET as u8
         {
             return;
+        }
+        // Gambatte compares WX before the visible part of the line. On DMG
+        // a clipped window restarts during the first fetch or fine scroll;
+        // its hidden pixels consume that lead, not extra mode 3 dots.
+        if self.pixel_x == 0
+            && !self.window_active
+            && self.wx < WX_OFFSET
+            && !self.model.is_cgb()
+            && self.window_starts_in(0..=0)
+        {
+            let mut lead = (self.scx % TILE_PIXELS as u8).saturating_sub(self.discarded);
+            if self.tiles_pushed == 0 {
+                lead += self.fetcher.dots_to_push();
+            }
+            if lead == WX_OFFSET - self.wx {
+                self.start_window(lead);
+                return;
+            }
         }
         let Some(bg) = self.bg_fifo.pop() else {
             return;
@@ -889,13 +917,7 @@ impl Ppu {
             self.discarded += 1;
             return;
         } else if self.window_starts_in(self.pixel_x..=self.pixel_x) {
-            self.window_active = true;
-            self.discarded = WX_OFFSET.saturating_sub(self.wx);
-            self.hblank_dot += WINDOW_FETCH_DOTS + u16::from(self.discarded);
-            self.bg_fifo.clear();
-            self.tiles_pushed = self.pixel_x / TILE_PIXELS as u8;
-            self.fetch_column = 0;
-            self.fetcher.restart(0);
+            self.start_window(0);
             return;
         }
         let sprite = self

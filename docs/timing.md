@@ -52,6 +52,14 @@ at dot 252 a STAT poll sees mode 0 for SCX 0–3 and mode 3 for 4–7.
 The next OAM request is at dot 452, before mode 2 at the line boundary.
 Keep the request and the readable mode distinct when comparing bus traces.
 
+On DMG the window restart costs six dots. WX below seven starts the window
+before visible pixel zero, during the first fetch or fine-scroll discard.
+Clipping the hidden pixels does not add another delay. With WX 0–8 and
+SCX 0–7, the first four-dot poll returning mode 0 falls at 256, 256, 260,
+260, 260, 260, 264 and 264 respectively (one value per SCX). A vertical
+scroll write on a tile push cannot redirect the already sampled map entry,
+but it can still change the row used for subsequent tile data reads.
+
 Normal-speed CGB polls also first see mode 0 at dot 252 for SCX 0–3,
 even though the interrupt schedule is different. Gambatte samples STAT
 using the VRAM access boundary. Include unrounded sprite stalls when
@@ -111,7 +119,10 @@ timing question. It doesn't grant access to locked memory.
    a global catch-up. STAT and LY polls can do so only if the read stays
    constant over **all** dots since the last synchronization.
    At the deadline the LCD, timer, serial and cartridge clocks catch up before
-   OAM DMA copies a byte and HBlank DMA consumes the LCD request. Pending OAM
+   OAM DMA copies a byte. During an instruction an armed HBlank DMA request
+   waits until the last access completes, before interrupt arbitration. An
+   overlapping HDMA5 read still sees the active transfer. Outside instruction
+   execution the bus services the request immediately. Pending OAM
    DMA limits the window to one M-cycle. Active HDMA instead switches the LCD
    prediction from `dots_to_interrupt` to `dots_to_event`: even a masked
    HBlank can start a transfer. Don't merge those deadlines.

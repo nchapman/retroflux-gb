@@ -114,8 +114,30 @@ fn rejects_wrong_model_and_invalid_render_state() {
 }
 
 #[test]
+fn clipped_dmg_windows_do_not_extend_stat_drawing() {
+    // Pinned Gambatte, polling FF41 in four-dot steps on line 1. WX 0..=7
+    // all enter mode 0 at the same sample as the unclipped window.
+    for wx in 0..=8 {
+        for (scx, first_hblank) in [256, 256, 260, 260, 260, 260, 264, 264]
+            .into_iter()
+            .enumerate()
+        {
+            let mut ppu = Ppu::new(Model::Dmg);
+            ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+            ppu.wx = wx;
+            ppu.scx = scx as u8;
+            let mut irq = Interrupts::default();
+            ppu.advance(Dots(u32::from(DOTS_PER_LINE) + first_hblank - 4), &mut irq);
+            assert_eq!(ppu.read(0xff41) & 3, 3, "wx={wx} scx={scx}");
+            ppu.advance(Dots(4), &mut irq);
+            assert_eq!(ppu.read(0xff41) & 3, 0, "wx={wx} scx={scx}");
+        }
+    }
+}
+
+#[test]
 fn a_window_line_is_complete_before_hblank_palette_writes() {
-    for wx in [1, 6, 7, 10, 87, 166] {
+    for wx in [0, 1, 6, 7, 10, 87, 166] {
         let mut ppu = Ppu::new(Model::Dmg);
         ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
         ppu.wx = wx;
@@ -129,11 +151,7 @@ fn a_window_line_is_complete_before_hblank_palette_writes() {
                 break;
             }
         }
-        assert_eq!(
-            ppu.dot,
-            253 + 6 + u16::from(7u8.saturating_sub(wx)),
-            "wx={wx}"
-        );
+        assert_eq!(ppu.dot, 253 + 6, "wx={wx}");
         while ppu.line == 0 {
             ppu.tick(&mut interrupts);
         }

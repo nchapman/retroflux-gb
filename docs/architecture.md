@@ -64,8 +64,9 @@ For another system, reuse the [verification approach](porting.md), not these con
   4-dot units normally, 2 at double speed) while the CPU, timer, serial and
   OAM DMA run at the CPU rate.
 - **HDMA.** 32 dots per block plus one CPU M-cycle per request.
-  HBlank DMA runs one block per visible line
-  through a PPU request flag. Audit the remainder on LCD-off and wrap.
+  HBlank DMA runs one block per visible line through a PPU request flag.
+  A request during an instruction waits until it retires, before interrupt
+  arbitration. Audit the remainder on LCD-off and wrap.
 
 ## Cartridges
 

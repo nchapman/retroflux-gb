@@ -88,7 +88,7 @@ impl Ppu {
                 self.stat = value & 0x78;
                 self.evaluate_stat(interrupts);
             }
-            0xFF42 => self.scy = value,
+            0xFF42 => self.write_scy(value),
             0xFF43 => self.write_scx(value),
             0xFF45 => {
                 self.lyc = value;
@@ -202,6 +202,24 @@ impl Ppu {
         if !self.oam_blocked() || self.last_scan_cycle() {
             self.write_oam_byte((address & 0xFF) as usize, value);
         }
+    }
+
+    fn write_scy(&mut self, value: u8) {
+        // Gambatte Tile::f0 has sampled the DMG map at the tile boundary.
+        // Materialize that read only when a write could redirect it. The
+        // following data-plane reads still use the new scroll position.
+        if !self.model.is_cgb()
+            && self.mode == Mode::Drawing
+            && !self.window_active
+            && self.fetch_delay == 0
+            && self.fetcher.at_tile_start()
+            && self.scy != value
+        {
+            let row = self.line.wrapping_add(self.scy) >> 3;
+            let layout = self.bg_layout();
+            self.fetcher.latch_dmg_map(&self.vram[..], layout, row);
+        }
+        self.scy = value;
     }
 
     fn write_scx(&mut self, value: u8) {

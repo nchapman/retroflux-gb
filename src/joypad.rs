@@ -76,15 +76,23 @@ impl Joypad {
         value
     }
 
-    pub fn write(&mut self, value: u8) {
+    pub fn write(&mut self, value: u8, interrupts: &mut Interrupts) {
+        let old = self.read();
         self.select = value & 0x30;
+        self.check_press(old, interrupts);
     }
 
     /// Present a new button state, requesting the interrupt on a press.
     pub fn set_buttons(&mut self, buttons: Buttons, interrupts: &mut Interrupts) {
         let old = self.read();
         self.buttons = buttons;
-        if old & !self.read() & 0x0F != 0 {
+        self.check_press(old, interrupts);
+    }
+
+    // Gambatte Memory::updateInput samples the shared lines on both row
+    // selection and input updates. A second low line isn't a new press.
+    fn check_press(&self, old: u8, interrupts: &mut Interrupts) {
+        if old & 0x0F == 0x0F && self.read() & 0x0F != 0x0F {
             interrupts.request(JOYPAD);
         }
     }
@@ -120,19 +128,46 @@ mod tests {
             },
             ..Joypad::default()
         };
-        joypad.write(0x10); // action row
+        joypad.write(0x10, &mut Interrupts::default()); // action row
         assert_eq!(joypad.read() & 0x0F, 0x0F & !(A | START));
-        joypad.write(0x20); // direction row
+        joypad.write(0x20, &mut Interrupts::default()); // direction row
         assert_eq!(joypad.read() & 0x0F, 0x0F & !(LEFT | UP));
-        joypad.write(0x30); // neither
+        joypad.write(0x30, &mut Interrupts::default()); // neither
         assert_eq!(joypad.read() & 0x0F, 0x0F);
+    }
+
+    #[test]
+    fn selecting_a_held_button_requests_an_interrupt_only_from_an_idle_row() {
+        let mut pad = Joypad::default();
+        let mut irq = Interrupts::default();
+        pad.write(0x30, &mut irq);
+        pad.set_buttons(
+            Buttons {
+                actions: A,
+                directions: LEFT,
+            },
+            &mut irq,
+        );
+        assert_eq!(irq.flagged & JOYPAD, 0);
+        pad.write(0x10, &mut irq);
+        assert_eq!(irq.flagged & JOYPAD, JOYPAD);
+        irq.flagged = 0;
+        pad.write(0x20, &mut irq);
+        pad.set_buttons(
+            Buttons {
+                actions: A,
+                directions: UP,
+            },
+            &mut irq,
+        );
+        assert_eq!(irq.flagged & JOYPAD, 0);
     }
 
     #[test]
     fn pressing_a_button_requests_the_interrupt_once() {
         let mut joypad = Joypad::default();
         assert_eq!(joypad.read(), 0xCF, "both rows selected at power-up");
-        joypad.write(0x30);
+        joypad.write(0x30, &mut Interrupts::default());
         // Neither row selected: a press drives no line and raises no interrupt.
         let mut unselected = Interrupts::default();
         joypad.set_buttons(
@@ -143,7 +178,7 @@ mod tests {
             &mut unselected,
         );
         assert_eq!(unselected.flagged & JOYPAD, 0);
-        joypad.write(0x10); // P15 low selects the action row
+        joypad.write(0x10, &mut Interrupts::default()); // P15 low selects the action row
         let mut released = Interrupts::default();
         joypad.set_buttons(Buttons::default(), &mut released);
         let mut interrupts = Interrupts::default();

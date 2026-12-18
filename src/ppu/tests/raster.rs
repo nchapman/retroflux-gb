@@ -62,6 +62,31 @@ fn mid_line_scx_does_not_discard_more_background_pixels() {
 }
 
 #[test]
+fn dmg_scy_write_on_a_tile_push_preserves_the_map_entry_across_restore() {
+    // Pinned Gambatte, line 10: column 14 is latched at dot 196. Moving
+    // down one map row turns the next two tiles solid starting at 112 or 120.
+    for (dot, first_solid) in [(192, 112), (196, 120), (200, 120)] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.bgp = 0xe4;
+        ppu.vram[0x184e..=0x184f].fill(1);
+        ppu.vram[0x14] = 0xff;
+        ppu.advance(Dots(456 * 10 + dot), &mut irq);
+        ppu.write(0xff42, 8, &mut irq);
+        let mut restored = Ppu::new(Model::Dmg);
+        restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+        for machine in [&mut ppu, &mut restored] {
+            machine.advance(Dots(100), &mut irq);
+            assert_eq!(
+                machine.frame[10].iter().position(|&p| p == DMG_SHADES[1]),
+                Some(first_solid),
+                "dot {dot}"
+            );
+        }
+    }
+}
+
+#[test]
 fn cgb_scroll_y_cannot_redirect_a_map_read_already_in_progress() {
     // Double-speed SCY writes on line one, measured with a solid tile in
     // the second map row. Gambatte latches columns zero and one at 86/94.

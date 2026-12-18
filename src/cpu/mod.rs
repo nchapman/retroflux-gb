@@ -235,6 +235,9 @@ impl Cpu {
     /// Execute one instruction. The caller handles HALT and interrupts.
     #[inline(always)]
     pub fn step(&mut self, bus: &mut Bus) {
+        // Gambatte dispatches HBlank DMA between instructions. Finish all
+        // bus accesses before borrowing the bus, then arbitrate interrupts.
+        bus.begin_instruction();
         self.instructions += 1;
         let opcode = self.fetch_opcode(bus);
         if self.halt_bug {
@@ -243,6 +246,7 @@ impl Cpu {
             self.halt_bug = false;
         }
         self.execute(opcode, bus);
+        bus.finish_instruction();
     }
 
     /// Run instructions until HALT, `limit`, or the next blit deadline.
@@ -252,14 +256,7 @@ impl Cpu {
     /// at presentation must already be visible in that step's RAM.
     pub fn run_until(&mut self, bus: &mut Bus, limit: u64) {
         loop {
-            self.instructions += 1;
-            let opcode = self.fetch_opcode(bus);
-            if self.halt_bug {
-                // The byte after HALT was read without incrementing pc; read it again.
-                self.pc = self.pc.wrapping_sub(1);
-                self.halt_bug = false;
-            }
-            self.execute(opcode, bus);
+            self.step(bus);
             // EI takes effect after the *following* instruction, so suppress
             // interrupt dispatch for this iteration when `ei_defer` is set.
             if self.ei_defer {

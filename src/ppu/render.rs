@@ -228,6 +228,16 @@ impl Fetcher {
         self.column
     }
 
+    pub(super) fn latch_dmg_map(&mut self, vram: &[u8], layout: TileLayout, row: u8) {
+        self.read_map(
+            &|_, addr| vram[usize::from(addr & 0x1fff)],
+            layout,
+            row,
+            false,
+        );
+        self.step = Some(Step::MapLatched);
+    }
+
     fn read_map(
         &mut self,
         vram: &impl Fn(u8, u16) -> u8,
@@ -691,7 +701,7 @@ impl Fetcher {
             2 => Some(Step::Low),
             3 => Some(Step::High),
             4 => Some(Step::Push),
-            5 if cgb => Some(Step::MapLatched),
+            5 => Some(Step::MapLatched),
             _ => return Err(StateError::Corrupt),
         };
         self.step_dots = reader.get()?;
@@ -702,7 +712,8 @@ impl Fetcher {
         self.column = reader.get()?;
         // A completed push can leave the idle fetcher one past column 31.
         if self.step_dots >= FETCH_STEP_DOTS
-            || (self.step == Some(Step::MapLatched) && self.step_dots != 1)
+            // DMG can latch at the boundary; CGB latches one dot later.
+            || (cgb && self.step == Some(Step::MapLatched) && self.step_dots != 1)
             || self.column > 31 + u8::from(self.step.is_none())
         {
             return Err(StateError::Corrupt);

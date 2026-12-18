@@ -15,6 +15,11 @@ The [current format](../src/state.rs) uses little-endian integers. The 40-byte h
 | `6..38` | BLAKE3 digest of the entire uncompressed ROM, not just its header |
 | `38..40` | Remaining CGB speed-switch wait in M-cycles (`u16`); zero outside a timed wait. Earlier v8 writers reserved this word. |
 
+In v8, a DMG scroll write can now leave the tile fetcher with a latched map
+entry (tag 5). Older readers accepted that tag only on CGB and can reject
+such a mid-fetch image. The size and layout are unchanged. As with earlier
+timing corrections, an accepted older state may resume differently.
+
 The body includes the CPU, bus and device state (including the model), pending work and frame timing. The reader requires the exact size, magic, current version, ROM identity and model. It stages decoding and device validation on a copy; a returned `StateError` leaves the machine unchanged. A different-sized older image can fail the size check before the version is read. The digest identifies the cartridge, **not** the state payload. Some byte changes still describe valid states. Validation is not authentication or detection of every corruption.
 
 ## Checkpoint versus persistent save

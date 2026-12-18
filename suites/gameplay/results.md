@@ -1,7 +1,9 @@
-# Recording baseline
+# Recording results
 
-At `4f41a88`, **11 of 48 frozen compatibility recordings matched** pinned
-Gambatte: 4/19 DMG and 7/29 Color. The other 37 differed; none were blocked.
+**13 of 48 frozen compatibility recordings matched** pinned Gambatte after
+the first timing fixes: 6/19 DMG and 7/29 Color. The other 35 differed;
+none were blocked. At `4f41a88`, 11 matched. All 44 routes not listed in
+the changes below retained their previous result and first difference.
 These are additional inputs, **not** the 11 [acceptance routes](README.md).
 A shared title does not imply the same path through the game. No recording
 was promoted or substituted.
@@ -18,16 +20,28 @@ To reproduce, [install the private inputs](setup.md) and run
 Color lock `cgb-v2` and a Color route ID. Select the lock explicitly for
 titles that also have acceptance movies.
 
-## Where to start
+## Changes since the initial baseline
 
-- **System RAM:** Gradius (step 8) and Final Fantasy Adventure (12) are
-  short reproductions. Check the first differing write before tracing a
-  later visible symptom.
+- **Gradius** (system RAM at step 8) and **Final Fantasy Adventure** (12)
+  now match end to end. Both first diverged polling STAT with WX=0.
+  Clipping the window had charged seven extra dots. Final Fantasy Adventure
+  then exposed a missing joypad interrupt at step 24: writing P1 to select
+  an already held button can pull an idle line low.
+- **Wave Race** moved from video at 48 to video at 1,251. A scroll write
+  on the tile boundary must not change the map entry already sampled.
+  The new first difference is pixel (122, 67).
+- **Donkey Kong Country** moved from audio at 60 to system RAM at 770
+  (offset `0x0202`). HBlank DMA had preempted an HDMA5 read mid-instruction,
+  changing the timing of later sound writes. This is not evidence of a
+  rounding error in the audio filter.
+
+## Remaining leads
+
 - **Audio:** distinguish a different sample count from different values.
   Super Mario Land 2, Bomberman Quest and Alone in the Dark have different
   counts. Several other recordings differ by one sample unit; no tolerance
   was applied.
-- **Video:** Wave Race (48) and Zelda (89) provide early pixel differences.
+- **Video:** Zelda (89) provides an early pixel difference.
   F1 Race and Fish Files also differ in other channels on the same step.
 
 ## DMG (`v2`)
@@ -47,10 +61,10 @@ titles that also have acceptance movies.
 | dr-mario | 2048 | match | — |
 | castlevania-2 | 3072 | 1298 | video |
 | contra | 2560 | 1319 | audio |
-| gradius | 2560 | 8 | system |
+| gradius | 2560 | match | — |
 | f1-race | 3584 | 1018 | video, system |
-| wave-race | 3584 | 48 | video |
-| final-fantasy-adventure | 5376 | 12 | system |
+| wave-race | 3584 | 1251 | video |
+| final-fantasy-adventure | 5376 | match | — |
 | sword-of-hope | 5376 | 2774 | video |
 | prehistorik-man | 2576 | 1222 | system |
 
@@ -78,7 +92,7 @@ titles that also have acceptance movies.
 | mario-golf | 11640 | match | — |
 | pokemon-puzzle-challenge | 3924 | 245 | system |
 | pokemon-card-gb-2 | 18170 | 502 | system |
-| donkey-kong-country | 3584 | 60 | audio |
+| donkey-kong-country | 3584 | 770 | system |
 | wendy | 3072 | 300 | system |
 | river-king-2 | 5376 | match | — |
 | warlocked | 2560 | 1086 | audio |
@@ -90,7 +104,7 @@ titles that also have acceptance movies.
 
 ## Live RTC diagnostics
 
-On this run Gold differed in audio and system RAM at step 14; Crystal
+At `4f41a88` Gold differed in audio and system RAM at step 14; Crystal
 differed in system RAM at step 14. Neither is a frozen result. Clock control
 is missing; do not infer that the clock caused every difference.
 
@@ -99,4 +113,5 @@ is missing; do not infer that the clock caused every difference.
 BLAKE3 reported by Lab for both frozen comparisons:
 
 - Gambatte: `c8d8064c4ffd70f4b17527c4e672a39ffa5de45ec99bb569a1156de60692dd9e`
-- Rust export: `979262bf1a591bc871ee5b0a32edb8073c446551b83a93cf57911d2b4c40adc9`
+- Rust export after timing fixes: `2ecbef08bb2804f933b7885d0c9c91d3840fdd1f72333cf957885bd3bda6636b`
+- Original Rust export: `979262bf1a591bc871ee5b0a32edb8073c446551b83a93cf57911d2b4c40adc9`

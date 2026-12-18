@@ -68,6 +68,24 @@ fn tracing_and_sdk_playback_start_with_the_same_unwritten_ram() {
 }
 
 #[test]
+fn hblank_dma_waits_for_the_in_flight_status_read() {
+    // Double speed, one HBlank block. The last LDH overlapping the request
+    // still sees HDMA5 active. Gambatte stalls before the following RLCA.
+    let program = [
+        0xf3, 0xaf, 0xe0, 0x40, // DI; LCD off
+        0x3e, 1, 0xe0, 0x4d, 0x10, 0, // double speed
+        0xaf, 0xe0, 0x51, 0xe0, 0x52, 0xe0, 0x53, 0xe0, 0x54, // ROM to VRAM
+        0x3e, 0x91, 0xe0, 0x40, 0x3e, 0x80, 0xe0, 0x55, // LCD on; arm HDMA
+        0xf0, 0x55, 0x07, 0x30, 0xfb, // poll until bit 7 is set
+        0x3e, 0x44, 0xe0, 0x25, 0x18, 0xfe, // route audio; loop
+    ];
+    let events = accesses(&program, Model::Cgb, 220);
+    assert!(events.contains(&(131696, Read, 0xff55, 0)));
+    assert!(events.contains(&(131792, Read, 0xff55, 0xff)));
+    assert!(events.contains(&(131824, Write, 0xff25, 0x44)));
+}
+
+#[test]
 fn cgb_line_zero_oam_wake_includes_one_idle_m_cycle() {
     // Set SP=$d000, enable the STAT OAM source, clear IF, enable STAT and HALT.
     let events = accesses(
