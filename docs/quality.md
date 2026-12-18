@@ -4,7 +4,7 @@ Start with the cheapest check that can disprove your change. A green build, matc
 
 ## Without game files
 
-From the repository root, review [mise.toml](../mise.toml), then run `mise trust`, `mise install` and `mise run doctor`. The ordinary check needs the pinned Rust toolchain with Clippy and rustfmt, Python 3.11+ for the tool tests and access to the locked Cargo dependencies on first build. On Ubuntu install `pkg-config libasound2-dev libudev-dev` for host dependencies.
+From the repository root, review [mise.toml](../mise.toml), then run `mise trust`, `mise install` and `mise run doctor`. The ordinary check needs the pinned Rust toolchain with Clippy and rustfmt, Python 3 for the tool tests and access to the locked Cargo dependencies on first build. On Ubuntu install `pkg-config libasound2-dev libudev-dev` for host dependencies.
 
 | Command | Evidence |
 | --- | --- |
@@ -17,11 +17,11 @@ From the repository root, review [mise.toml](../mise.toml), then run `mise trust
 
 ## Local release rehearsal
 
-1. On Apple silicon, provision the [pinned oracle and Retroflux tools](../PLAN.md#pin-the-experiment), the [15-game sample](../PLAN.md#regression-gates) and [both private acceptance locks](../suites/gameplay/setup.md). Build the CLI and Lab at the Cargo pin (`4ae5e8e`), not an unrelated sibling HEAD. Set `RETROFLUX_CLI` and `RETROFLUX_LAB` to the executable paths if needed.
-2. Run `mise run doctor -- --release`. The preflight checks tool availability, sample paths and plan/lock hashes. It does not establish binary provenance, verify every movie or run the emulator. Ordinary `doctor` treats release prerequisites as optional.
+1. On Apple silicon, provision the [pinned oracle and Retroflux tools](../PLAN.md#pin-the-experiment), the [15-game sample](../PLAN.md#regression-gates) and [both private acceptance locks](../suites/gameplay/setup.md). Build the CLI and Lab at the Cargo pin (`f874a8e`), not an unrelated sibling HEAD. Set `RETROFLUX_CLI` and `RETROFLUX_LAB` to the executable paths if needed.
+2. Run `mise run doctor -- --release`. The preflight checks tool availability and sample paths. Lab checks the selected plan and lock hashes at replay. It does not establish binary provenance, verify every movie or run the emulator. Ordinary `doctor` treats release prerequisites as optional.
 3. Run `mise run release:check`. This runs the audit, `verify` (including `check`, generated probes, smoke and export/CLI checks), coverage, then full playback, transitions and save ownership for each acceptance lock. It stops on failure. It never tags or publishes. Keep the console log private: it can include local paths and game names.
 4. For release evidence use a fresh, clean checkout. Record the revision, toolchain, binary and lock hashes, results, first differences and skips. A dirty run is a rehearsal. Independently review [remaining release criteria](../ROADMAP.md#release-checklist-in-priority-order), including device measurements, scope, license notices and [state compatibility](save-states.md). Passing the script does not qualify a release on its own.
 
-The [compatibility and RTC runs](../suites/gameplay/README.md) are separate diagnostics, not release prerequisites. They use the same Lab executable. `mise run suite:doctor` checks all project paths and pins without loading cores.
+The [compatibility and RTC runs](../suites/gameplay/README.md) are separate diagnostics, not release prerequisites. They use the same Lab executable. `mise run lab -- doctor` checks all project paths and pins without loading cores.
 
 For another port, keep the public checks runnable from a clone, replace the guest programs and device invariants, and pin the reference configuration and private inputs separately. Never regenerate a failing lock to make a comparison pass.

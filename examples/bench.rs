@@ -1,6 +1,6 @@
 //! `mise run bench` runs synthetic cartridges. To measure local games instead:
 //! `mise run bench -- game.gb game.gbc` (uncompressed, auto model, no input).
-//! `mise run bench:gameplay` measures complete frozen routes from power-on.
+//! `--replay ID ZIP RECORDING CHECKSUM` measures one explicit input from power-on.
 //! Only SDK frame execution including host A/V recording is timed. Compare
 //! digests before comparing timings on the same machine and build profile.
 

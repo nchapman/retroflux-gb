@@ -30,10 +30,6 @@ run = "cargo run --locked --release --example bench --"
 description = "Compare worktree throughput and digests against a trusted Git revision"
 run = "python3 -B tools/bench_compare.py"
 
-[tasks."bench:gameplay"]
-description = "Time one frozen gameplay suite on the release SDK (requires private corpus)"
-run = "python3 -B tools/bench_gameplay.py"
-
 [tasks.stats]
 description = "Count emulation work over the pinned local game sample (requires ROMs)"
 run = "cargo test --locked --release --features stats --test smoke -- --ignored --exact execution_work --nocapture"
@@ -75,69 +71,14 @@ run = [
 description = "Compare generated DMG, CGB and battery probes against pinned Gambatte"
 run = "sh tools/compare.sh"
 
-[tasks."suite:list"]
-description = "List project suites and pin status without loading cores"
-run = "python3 -B tools/gameplay.py list"
+[tasks."build:export"]
+description = "Build the release export used by the macOS ARM64 oracle"
+run = "cargo build --locked --release --target-dir target --target aarch64-apple-darwin -p retroflux-gb-libretro"
 
-[tasks."suite:doctor"]
-description = "Build the export and check Lab project inputs without loading cores"
-run = "python3 -B tools/gameplay.py doctor"
-
-[tasks."suite:investigate"]
-description = "Investigate a frozen case and report the first divergence as JSON"
-run = "python3 -B tools/gameplay.py investigate"
-
-[tasks."suite:bench"]
-description = "Time the release export on a frozen GB_SUITE (default: v1 DMG)"
-run = "python3 -B tools/gameplay.py bench"
-
-[tasks."suite:generate"]
-description = "Record gameplay in a named GB_SUITE (cgb-* requires GB_PLAYER=model)"
-run = "python3 -B tools/gameplay.py generate"
-
-[tasks."suite:inspect"]
-description = "Replay gameplay twice and write a local inspection report"
-run = "python3 -B tools/gameplay.py inspect"
-
-[tasks."suite:freeze"]
-description = "Freeze reviewed gameplay against the pinned Gambatte build"
-run = "python3 -B tools/gameplay.py freeze"
-
-[tasks."suite:fast"]
-description = "Compare the fast gameplay subset against the release export"
-run = "python3 -B tools/gameplay.py fast"
-
-[tasks."suite:case"]
-description = "Reproduce one gameplay comparison by case ID"
-run = "python3 -B tools/gameplay.py case"
-
-[tasks."suite:transitions"]
-description = "Probe reset, state replay and battery RAM on frozen gameplay"
-run = "python3 -B tools/gameplay.py transitions"
-
-[tasks."suite:saves"]
-description = "Verify ownership and cold transfer at discovered save changes on reviewed suites"
-run = "python3 -B tools/gameplay.py saves"
-
-[tasks."suite:acceptance"]
-description = "Compare all 11 release routes across both models"
-run = "python3 -B tools/gameplay.py acceptance"
-
-[tasks."suite:compatibility"]
-description = "Compare the 48 frozen recording diagnostics"
-run = "python3 -B tools/gameplay.py compatibility"
-
-[tasks."suite:rtc"]
-description = "Run live Gold and Crystal diagnostics (uncontrolled clock)"
-run = "python3 -B tools/gameplay.py rtc"
-
-[tasks."suite:all"]
-description = "Report acceptance, compatibility and live clock results separately"
-run = "python3 -B tools/gameplay.py all"
-
-[tasks."suite:full"]
-description = "Compare one full GB_SUITE lock (default: v1)"
-run = "python3 -B tools/gameplay.py full"
+[tasks.lab]
+description = "Build the export and pass arguments directly to Retroflux Lab"
+depends = ["build:export"]
+run = '"${RETROFLUX_LAB:-../retroflux/target/debug/retroflux-lab}" --local suites/gameplay/macos-arm64.toml'
 
 [tasks.verify]
 description = "Check code, Gambatte probes, playability, persistence and native/export parity"

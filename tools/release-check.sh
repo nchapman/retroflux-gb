@@ -11,11 +11,9 @@ rustc -Vv
 mise run audit
 mise run verify
 mise run coverage
-for suite in v1 cgb-v1; do
-    for gate in full transitions saves; do
-        GB_SUITE=$suite mise run "suite:$gate"
-    done
-done
+mise run lab -- verify
+mise run lab -- suite transitions
+mise run lab -- suite saves
 shasum -a 256 Cargo.lock target/release/libretroflux_gb_libretro.dylib \
     target/aarch64-apple-darwin/release/libretroflux_gb_libretro.dylib
 if [ -n "$changes" ] || [ "$(git rev-parse HEAD)" != "$revision" ] || [ -n "$(git status --porcelain)" ]; then

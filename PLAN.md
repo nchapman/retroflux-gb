@@ -68,22 +68,19 @@ mise install
 mise run doctor    # check tool availability; release inputs optional
 mise run check     # Rust and Python checks; no ROMs
 mise run bench     # release SDK timing and digests; synthetic workloads, no ROMs
-mise run bench:gameplay # release SDK with the six pinned v1 movies
+mise run lab -- suite bench --suite v1 # release export on six pinned DMG routes
 mise run stats     # untimed hardware work counts; needs local 15-game sample
 mise run verify    # check, oracle probes, local sample and native/export parity
 mise run compare   # generated DMG, CGB and battery probes; no private games
-mise run suite:fast       # four acceptance routes with GB_SUITE unset
-mise run suite:acceptance # both full v1 locks (six DMG and five Color)
-# Run both lifecycle gates with each acceptance lock, separately from gameplay.
-for suite in v1 cgb-v1; do
-    GB_SUITE=$suite mise run suite:transitions || exit 1
-    GB_SUITE=$suite mise run suite:saves || exit 1
-done
+mise run lab -- suite run --fast  # four acceptance routes
+mise run lab -- verify            # both full acceptance locks
+mise run lab -- suite transitions
+mise run lab -- suite saves
 ```
 
-For broader coverage, `mise run suite:compatibility` runs 48 frozen recordings
-and `mise run suite:rtc` compares Gold and Crystal live with uncontrolled clocks.
-`mise run suite:all` combines those groups with acceptance playback. These
+For broader coverage, `mise run lab -- suite run --group compatibility` runs
+48 frozen recordings and `--group diagnostics` compares Gold and Crystal live
+with uncontrolled clocks. Use `--all` for all three groups. These
 [additional results](suites/gameplay/results.md) don't change the release gates.
 
 The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
@@ -94,12 +91,12 @@ After the [Pokémon Pinball STAT fixes](docs/investigations/cgb-parity.md#pokém
 
 | Diagnostic | Result | Scope |
 | --- | --- | --- |
-| `suite:full` (DMG) | 6/6 match | 18,848 steps, all four channels |
-| `suite:full` (CGB) | 5/5 match | 18,944 steps, all four channels |
-| `suite:transitions` (DMG + CGB) | 11/11 cases pass | Reset and midpoint replay including WRAM and VRAM |
-| `suite:saves` (DMG + CGB) | 6/6 battery routes exercised | Ownership, cold transfer and complete replay including save RAM |
+| `suite run --suite v1` | 6/6 match | 18,848 steps, all four channels |
+| `suite run --suite cgb-v1` | 5/5 match | 18,944 steps, all four channels |
+| `suite transitions` (DMG + CGB) | 11/11 cases pass | Reset and midpoint replay including WRAM and VRAM |
+| `suite saves` (DMG + CGB) | 6/6 battery routes exercised | Ownership, cold transfer and complete replay including save RAM |
 
-Use Lab `4ae5e8e` for the [two lifecycle gates](suites/gameplay/README.md#lifecycle-coverage).
+Use Lab `f874a8e` for the [two lifecycle gates](suites/gameplay/README.md#lifecycle-coverage).
 Midpoints catch gameplay drift but miss four early save changes. Five other
 games have no battery RAM. With newer saves, the diagnostic state-only
 [Tetris DX replay](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include)
@@ -162,7 +159,7 @@ For [frame comparison](https://github.com/nchapman/retroflux/blob/main/docs/diff
 `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
 Set `RETROFLUX_CLI` to select an isolated playback executable for `compare` and
 `verify` (default `../retroflux/target/debug/retroflux`), and `RETROFLUX_LAB`
-for Lab `diff` and all [project suites](retroflux.toml) at `4ae5e8e`
+for Lab `diff` and all [project suites](retroflux.toml) at `f874a8e`
 (default `../retroflux/target/debug/retroflux-lab`). See [setup](suites/gameplay/setup.md#choose-a-lab-build).
 Model Auto, no firmware,
 `gambatte_gb_colorization=internal`, `gambatte_gb_internal_palette=GB - DMG`,
@@ -195,8 +192,8 @@ AV metadata and system RAM, plus save RAM on the battery workload. Memory is
 checked at load (frame 0) and after each step.
 
 For the [reviewed gameplay suite](suites/gameplay/README.md), use
-`mise run suite:fast` during development, `mise run suite:acceptance` for
-both release locks or `mise run suite:case -- super-mario-land` for one route.
+`mise run lab -- suite run --fast` during development, `mise run lab -- verify` for
+both release locks or `mise run lab -- suite run --case super-mario-land` for one route.
 The first run caught five mismatches despite the shorter probes matching.
 The [DMG v1 results](suites/gameplay/history.md#matching-baseline) cover 18,848
 recorded frames with exact video, stereo audio, WRAM and AV metadata. These

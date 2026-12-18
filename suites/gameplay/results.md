@@ -15,8 +15,8 @@ No recording was promoted or substituted. A match covers the recorded path,
 not the entire game.
 
 To reproduce, [install the private inputs](setup.md) and run
-`mise run suite:compatibility`. For details use
-`GB_SUITE=v2 mise run suite:case -- gradius --json` or substitute the
+`mise run lab -- suite run --group compatibility`. For details use
+`mise run lab -- suite run --suite v2 --case gradius --json` or substitute the
 Color lock `cgb-v2` and a Color route ID. Select the lock explicitly for
 titles that also have acceptance movies.
 

@@ -10,8 +10,6 @@ import sys
 import tempfile
 from typing import NamedTuple
 
-from bench_gameplay import replay_args
-
 
 class Sample(NamedTuple):
     frames: int
@@ -77,11 +75,11 @@ def build(source, target):
 def compare(args, tmp):
     commit = subprocess.check_output(['git', 'rev-parse', '--verify', '--end-of-options',
                                       args.ref + '^{commit}'], text=True).strip()
-    suite = os.getenv('GB_SUITE')
     flags = ['--trial-windows' if args.windows else '--trial']
-    if suite:
-        flags.extend(replay_args(suite))
-    print(f'Base {commit} vs worktree | {suite or "synthetic"} | release | '
+    if args.replay:
+        flags.extend(['--replay', *args.replay])
+    workload = 'explicit replay' if args.replay else 'synthetic'
+    print(f'Base {commit} vs worktree | {workload} | release | '
           f'{subprocess.check_output(["rustc", "-V"], text=True).strip()}', flush=True)
     source = tmp / 'base'
     source.mkdir()
@@ -111,6 +109,8 @@ if __name__ == '__main__':
     parser.add_argument('ref', help='trusted local Git revision')
     parser.add_argument('--pairs', type=int, default=4)
     parser.add_argument('--windows', action='store_true', help='also time blocks of 30 frames')
+    parser.add_argument('--replay', nargs=4, action='extend', metavar=('ID', 'ZIP', 'RECORDING', 'CHECKSUM'),
+                        help='pass a native replay to both builds (repeatable)')
     args = parser.parse_args()
     if args.pairs < 1:
         parser.error('--pairs must be positive')

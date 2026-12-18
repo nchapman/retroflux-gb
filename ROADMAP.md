@@ -32,7 +32,7 @@ The [acceptance results](PLAN.md#where-it-stands) are from macOS ARM64. They est
 
 Five routes have no persistent storage. Four of the six battery-backed routes left saves unchanged around the midpoint. [Save-change discovery](suites/gameplay/README.md#lifecycle-coverage) exercises them separately. [Tetris DX](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include) still produces different video at step 1,794 if the host supplies newer battery data. Reproducing the old output requires the old data; loading machine state must not silently rewind saves.
 
-The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory comparisons and save discovery first used Lab `7025ff9`; the [project suites](retroflux.toml) now use `4ae5e8e`. After the [Git dependency switch](Cargo.toml) at `f364178`, the standalone build and all four `mise run verify` gates passed: project checks, generated Gambatte comparisons, the 15-game smoke sample and native/export integration. The private gameplay and transition suites run separately.
+The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory comparisons and save discovery first used Lab `7025ff9`; the [project suites](retroflux.toml) now use `f874a8e`. After the [Git dependency switch](Cargo.toml) at `f364178`, the standalone build and all four `mise run verify` gates passed: project checks, generated Gambatte comparisons, the 15-game smoke sample and native/export integration. The private gameplay and transition suites run separately.
 
 ## Release checklist, in priority order
 
@@ -41,7 +41,7 @@ The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory c
 - [x] Match [CGB speed-switch timing](docs/investigations/cgb-parity.md#resumable-switch-results), including waits that cross presentation and save/load boundaries.
 - [x] Resolve all five [original Color differences](suites/gameplay/history.md#cgb-baseline) and replay both acceptance suites to their endpoints without relaxing comparisons.
 - [x] Separate save ownership from deterministic checkpoint replay. Cover the difference with a [synthetic guest](tests/headless.rs) and frozen gameplay.
-- [ ] Reproduce the baseline from a clean checkout with Git-pinned dependencies. Run `mise run verify` and `mise run suite:acceptance`, then `suite:transitions` and `suite:saves` for each acceptance lock. Record revisions, hashes, results and skips.
+- [ ] Reproduce the baseline from a clean checkout with Git-pinned dependencies. Run `mise run release:check` for project verification and Lab acceptance, transition and save gates. Record revisions, hashes, results and skips.
 - [x] Automate the ROM-free `mise run check` in [Linux CI](.github/workflows/ci.yml). Keep private inputs out of CI and the repository.
 
 ### P1 · Broaden compatibility and exercise real sessions

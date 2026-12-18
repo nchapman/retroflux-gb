@@ -5,18 +5,21 @@ Compare a **trusted local commit** (A) with the current worktree, including unco
 ```sh
 mise run bench:compare -- HEAD
 mise run bench:compare -- HEAD~1 --pairs 6 --windows
-GB_SUITE=v1 mise run bench:compare -- HEAD
-GB_SUITE=cgb-v2 mise run bench:compare -- HEAD --windows
+mise run bench:compare -- HEAD --replay tetris "$zip" "$recording" "$checksum"
 ```
 
-The task runs `python3 tools/bench_compare.py <git-ref>` (Python 3.11+, Git, tar and the project Rust toolchain). The default uses four generated cartridges, no game files. For [reviewed private gameplay](../suites/gameplay/README.md), set `GB_SUITE` to `v1` or `cgb-v1` (acceptance), or `v2` or `cgb-v2` (compatibility). Both benchmark commands use `.retroflux/gameplay/$GB_SUITE` and check the public plan and private lock with `shasum` before replay. No reference emulator is needed.
+The task runs `python3 tools/bench_compare.py <git-ref>` (Python 3, Git, tar and the project Rust toolchain). By default it uses four generated cartridges and no game files.
 
-The Rust harness reads both legacy `.rfm` and compressed `.rfr` directly.
-For v2 the [same Lab build](../suites/gameplay/setup.md#choose-a-lab-build)
-also verifies content identity, checksum and step count against the frozen lock.
-The harness checks the logical checksum and cartridge before timing. No input
-files are converted. Paired comparisons need a base with the same
-`retroflux_trace::recording` API (Retroflux `4ae5e8e` or compatible).
+For [frozen suite timings](../suites/gameplay/README.md), use
+`mise run lab -- suite bench --suite v1`. Lab owns selection, pins and
+verification. It measures the libretro export, **not** the native SDK.
+
+For an explicit native workload, supply an ID, cartridge ZIP, recording
+(`.rfm` or `.rfr`) and the expected logical BLAKE3 checksum from the trusted
+input. Repeat `--replay` for additional routes. The Rust harness checks
+cartridge identity and checksum, but does **not** check a suite lock.
+Lab doesn't yet [export verified native workloads](https://github.com/nchapman/retroflux/issues/14).
+Both builds need the `retroflux_trace::recording` API.
 
 The runner exports the commit with `git archive`, uses **today's `examples/bench.rs` on both sides**, and builds both with `cargo build --locked --release` in separate temporary target directories. It doesn't switch branches, add worktrees, stage files or patch the checkout. Use revisions compatible with the current harness; each uses its own manifest and lockfile. Cargo may fetch missing dependencies and execute build scripts. Keep the machine idle and sources unchanged during a run. Record the printed base hash, worktree changes, toolchain, hardware, suite and options when sharing results.
 
@@ -27,4 +30,4 @@ The runner exports the commit with `git archive`, uses **today's `examples/bench
 - Base and current are median microseconds per frame. Delta is the median of each pair's `(current / base - 1)` as a percentage, so **negative is faster**. It need not equal the change between the two displayed medians. The weighted total sums elapsed times within each run and divides by total timed frames, not the number of games. Repeat noisy findings before drawing conclusions.
 - `--windows` also shows the median across trials of each run's slowest complete, non-overlapping 30-frame block, in microseconds per frame. A partial final block counts only toward throughput. Window timing adds clock reads and splits SDK calls; compare like modes. This measures sustained slowdowns, not worst single-frame latency.
 
-For a standalone median of five runs, use `mise run bench` (synthetic), `mise run bench -- game.gb game.gbc` (uncompressed, no input) or `GB_SUITE=v2 mise run bench:gameplay` (defaults to `v1` when unset). Run benchmark tests with `python3 -B tools/test_bench_compare.py`.
+For a standalone median of five runs, use `mise run bench` (synthetic), `mise run bench -- game.gb game.gbc` (uncompressed, no input) or `mise run bench -- --replay tetris "$zip" "$recording" "$checksum"`. Run benchmark tests with `python3 -B tools/test_bench_compare.py`.

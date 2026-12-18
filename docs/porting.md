@@ -15,7 +15,7 @@ results belong to one system.
 | [libretro/](../libretro/) | Thin shared-library export with a local dependency on the root crate | Export the same machine. Test parity in [libretro/tests/](../libretro/tests/), not in a second implementation. |
 | [tests/](../tests/) | Integration tests against the public native API | Start with a generated fixture. Keep device-level tests beside the device they exercise. |
 | [examples/](../examples/) | Runnable Rust diagnostics and benchmarks | Replace cartridge generators, CPU tracing and workloads. Keep optional instrumentation out of normal playback. |
-| [mise.toml](../mise.toml) and [tools/](../tools/) | Task names and orchestration | Keep `check` free of private assets. Adapt `compare`, `verify` and `suite:*` to the new reference, platform, inputs and channels. |
+| [mise.toml](../mise.toml) and [tools/](../tools/) | Task names and orchestration | Keep `check` free of private assets. Adapt `compare` and `verify` to the new platform. Declare gameplay suites in [retroflux.toml](../retroflux.toml) and pass selectors directly to Lab. |
 | [suites/gameplay/](../suites/gameplay/) | Reviewed plans, expected hashes and setup instructions | Create new presets and locks. Never reuse GB reference hashes or treat a player goal as a reached event. |
 | [Lint policy](linting.md) | Required and advisory checks | Carry over the workspace lints, both Clippy configurations and mise tasks. Review exceptions for this machine instead of copying them. |
 | [Design notes](architecture.md) | Design, timing and investigations | Describe the new machine's ownership and deadlines. Put dated or revision-specific experiments under `investigations/`. |

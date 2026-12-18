@@ -234,15 +234,11 @@ When changing a deadline or adding a peripheral:
   benchmark times SDK frame execution and A/V recording, not loading or
   hashing. Its digest covers final state, last picture and recorded audio;
   it does not replace a frame-by-frame differential or measure host pacing.
-- With the [private inputs](../suites/gameplay/setup.md), run `mise run bench:gameplay`
-  (defaults to `v1`) or select `cgb-v1`, `v2` or `cgb-v2` with `GB_SUITE`.
-  For example, `GB_SUITE=cgb-v2 mise run bench:gameplay` uses the recording Lab
-  to [convert recordings to temporary movies](benchmarks.md) before timing.
-  The benchmark checks the pinned plan and lock,
-  movie checksums and cartridge identities. It queues player one's inputs
-  before timing each replay from power-on. The overall time is the sum of
-  five-run medians per route, divided by the total frame count for µs/frame.
-  Run `mise run suite:full` with the same `GB_SUITE` separately for exact export parity.
+- For a [frozen suite](../suites/gameplay/setup.md), verify the release export
+  with `mise run lab -- suite run --suite v1`, then time it with
+  `mise run lab -- suite bench --suite v1`. For SDK timings with explicit
+  recordings, use the [native harness](benchmarks.md). These are different
+  workloads: the latter queues player one's inputs before timing.
 
 ### First v1 performance comparison
 
@@ -252,12 +248,12 @@ silent noise batching, and 60 µs/frame for pinned Gambatte. This was a
 separate local headless host timing `retro_run`, not the SDK benchmark
 above. It rotated core order for five trials per route, weighted route
 medians by frame count and checked A/V outside the timed trials. The
-export also matched `suite:full` on all 18,848 frames. These are local
+export also matched the full DMG lock on all 18,848 frames. These are local
 throughput measurements, not thresholds or handheld pacing results.
 
 ### Measuring the v1 exports with Retroflux
 
-Use a release Retroflux Lab CLI with `suite bench`. After `mise run suite:full`
+Use a release Retroflux Lab CLI with `suite bench`. After `mise run lab -- suite run --suite v1`
 builds and verifies the export, time those same libraries separately:
 
 ```sh
@@ -317,7 +313,7 @@ pre-roll is untimed.
 
 ### Color results
 
-For Color, run `GB_SUITE=cgb-v1 mise run suite:full` and use
+For Color, run `mise run lab -- suite run --suite cgb-v1` and use
 `.retroflux/gameplay/cgb-v1/lock.json` in the Lab command above. Check the
 candidate hash in both reports. A comparison failure is still a failure;
 `suite bench` times the complete inputs even when the cores diverge.

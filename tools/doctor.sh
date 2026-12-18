@@ -24,7 +24,7 @@ check Cargo cargo --version
 check Rust rustc --version
 check Clippy cargo clippy --version
 check rustfmt cargo fmt --version
-check 'Python 3.11+ (project TOML)' python3 -c 'import tomllib'
+check 'Python 3 (tool tests)' python3 -V
 if [ "$(uname -s)" = Linux ]; then
     check 'ALSA and udev development packages' pkg-config --exists alsa libudev
 fi
@@ -32,6 +32,7 @@ fi
 if [ "${1:-}" != --release ]; then required=no; fi
 echo 'Release verification (see docs/quality.md)'
 check 'macOS ARM64' test "$(uname -s)-$(uname -m)" = Darwin-arm64
+check 'Python 3.11+ (audit)' python3 -c 'import tomllib'
 check cargo-deny cargo deny --version
 check cargo-llvm-cov cargo llvm-cov --version
 check llvm-tools test -x "$(rustc --print target-libdir 2>/dev/null)/../bin/llvm-cov"
@@ -46,14 +47,8 @@ sample() {
     done < tests/smoke-games.txt
 }
 check 'Smoke sample archives' sample
-for model in dmg cgb; do
-    check "$model acceptance hashes" shasum -a 256 -c "suites/gameplay/acceptance/$model.sha256"
-done
 required=no
 echo 'Other developer tools'
-for group in compatibility/dmg compatibility/cgb diagnostics/rtc; do
-    check "$group hashes" shasum -a 256 -c "suites/gameplay/$group.sha256"
-done
 check 'tar (bench:compare)' command -v tar
 check 'actionlint (CI workflow)' command -v actionlint
 exit "$failed"

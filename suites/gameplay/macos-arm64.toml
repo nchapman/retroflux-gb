@@ -1,0 +1,5 @@
+# Explicitly selected by the trusted mise task. Paths are relative to the project root.
+# Keep private collections and optional capture adapters in retroflux.local.toml instead.
+[paths]
+reference = "../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib"
+candidate = "target/aarch64-apple-darwin/release/libretroflux_gb_libretro.dylib"
