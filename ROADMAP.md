@@ -46,10 +46,11 @@ The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory c
 
 ### P1 · Broaden compatibility and exercise real sessions
 
-- [ ] Smoke-test the available lawful collection for load failures, hangs, crashes and blank output. Publish aggregate counts by model and mapper, including unsupported and blocked cases. Keep ROMs, saves, movies and individual reports private.
+- [x] [Smoke-test the collection](docs/investigations/library-sweep.md): 1,974 native passes, five unsupported images and no blocked inputs. Keep ROMs, saves, movies and individual reports private.
+- [ ] Reduce the [221 reproducible no-input boot differences](docs/investigations/library-sweep.md#where-to-investigate-first) against Gambatte. Start with CGB routes where WRAM is the only first difference. Keep strict channel comparisons.
 - [x] Acquire and review [50 recordings](suites/gameplay/history.md#selection-of-the-50-recordings). Freeze 19 DMG and 29 Color routes for compatibility checks. Keep Gold and Crystal as live RTC diagnostics because the reference observations changed.
 - [ ] Triage the [compatibility results](suites/gameplay/results.md) and review coverage across engines, mappers, model selection, speed changes, raster effects, sound and saves before considering promotion. The four fast routes and both acceptance locks remain unchanged.
-- [ ] Investigate [HuC3 behavior](docs/architecture.md#cartridges) and [HDMA edge cases](docs/architecture.md#step-boundaries-and-interrupts) against pinned Gambatte. For each confirmed mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and both acceptance locks after the fix.
+- [ ] Resolve the [reduced source-audit differences](docs/investigations/library-sweep.md#source-audit-reduced-probes) in DMA, serial, HuC3 and CGB mode handling. Continue [HDMA edge-case checks](docs/architecture.md#step-boundaries-and-interrupts) against pinned Gambatte. For each confirmed mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and both acceptance locks after the fix.
 - [ ] Run longer sessions on 5–10 representative games across both models. Exercise repeated reset and capture/restore at multiple checkpoints, native/export cross-restore, rejection without mutation and preservation of newer saves.
 - [x] Verify emulated MBC3 minute rollover, RTC ownership and checkpoint continuation in the native core and export with a [generated guest](libretro/tests/parity.rs).
 - [ ] Test fresh-process disk saves, interrupted writes and in-game resume with GB content. Verify clock-sensitive routes only with documented clock control on both sides.

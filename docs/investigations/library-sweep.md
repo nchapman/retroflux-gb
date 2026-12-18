@@ -1,0 +1,59 @@
+# Library boot sweep and Gambatte source audit
+
+At GB `3f533d3` on macOS ARM64, **1,974 of 1,979** distinct cartridge images passed the native smoke test. **1,753 of those 1,974** also matched Gambatte for 600 frontend steps on all four channels. The other **221** had reproducible differences. These are no-input boot runs, not a gameplay compatibility percentage. They do not replace the [frozen routes](../../suites/gameplay/results.md).
+
+## Method and limits
+
+- Local GB and GBC ZIP collections: one `.gb` or `.gbc` member per archive, distinct by SHA-256 of the member. Auto model, no firmware, no buttons or user saves. Count images, not titles. Keep names, paths, hashes and individual reports private.
+- Native: locked release library, fresh process per image, 12-second process timeout. Apply the [sample gate](../../tests/smoke.rs) to every image: 600 calls of 70,224 dots; require a nonuniform frame in the last 300 and instructions retired in the last 100. No blocked inputs, crashes, timeouts or failed liveness checks among supported images. A busy loop can still pass. Of 336 images with no picture changes in the second half, 313 matched all four channels; don't flag static screens alone.
+- Differential: release Lab `e80aacb`, [pinned Gambatte binary and options](../../PLAN.md#pin-the-experiment) at `c29be25`, release export SHA-256 `ce254586f68a8809e4bdc5a5265d17eb9a7c27c76538fa1b9a309c424a39a170`. Use the reference and candidate arguments in [compare.sh](../../tools/compare.sh) with `diff --frames 600 --compare video,audio,av,system --first-per-channel` and each supported ZIP instead of a movie. Lab compares power-on and presentation boundaries, not fixed dot intervals. All reached 600. Two complete runs gave identical statuses and comparison reports per image. Gambatte vs itself with the same overrides matched on all 221 flagged images.
+- No frozen clock, save comparisons, input coverage or long-session claims. Self-comparison is a repeatability check, not proof that clock effects are impossible.
+
+## Results by Auto model and mapper
+
+| Model | Mapper | Native pass | Four-channel match | Different |
+| --- | --- | ---: | ---: | ---: |
+| DMG | ROM only | 54 | 51 | 3 |
+| DMG | MBC1 | 910 | 851 | 59 |
+| DMG | MBC2 | 62 | 56 | 6 |
+| DMG | MBC3 | 8 | 7 | 1 |
+| DMG | MBC5 | 7 | 7 | 0 |
+| DMG | HuC1 | 6 | 6 | 0 |
+| DMG | HuC3 | 1 | 1 | 0 |
+| CGB | MBC1 | 2 | 2 | 0 |
+| CGB | MBC2 | 1 | 1 | 0 |
+| CGB | MBC3 | 14 | 12 | 2 |
+| CGB | MBC5 | 903 | 753 | 150 |
+| CGB | HuC1 | 1 | 1 | 0 |
+| CGB | HuC3 | 5 | 5 | 0 |
+| **Total** | | **1,974** | **1,753** | **221** |
+
+Five unsupported headers: DMG Pocket Camera (`$FC`) and TAMA5 (`$FD`), one each; CGB MBC6 (`$20`) once and MBC7 (`$22`) twice. The port rejected them at load. Gambatte's `libgambatte/src/mem/cartridge.cpp:909–913` explicitly rejects these types too. They are not passes.
+
+## Where to investigate first
+
+| Channels that differed at any point | Images |
+| --- | ---: |
+| WRAM + audio | 56 |
+| WRAM only | 55 |
+| Audio only | 43 |
+| WRAM + audio + video | 31 |
+| Video only | 20 |
+| WRAM + video | 14 |
+| Audio + video | 2 |
+
+AV metadata always matched. The first differing boundary implicated WRAM alone in 132 cases (105 CGB), audio alone in 55, video alone in 22 and multiple channels in 12. Start by tracing the first different WRAM write in the CGB group against the preceding matching boundary. MBC5 dominates the CGB sample; this is not evidence of a mapper bug.
+
+Of 132 audio differences, the first audio mismatch was a count difference in 65 (56 by one stereo pair) and a value difference in 67 (63 by one sample unit). Check presentation boundaries before blaming mixing. Preserve exact comparisons. Later differences need not be independent causes.
+
+## Source audit: reduced probes
+
+These are separate **observed** differences, not yet explanations for the collection results. Source references below use Gambatte's `libgambatte/src/` at `c29be25`. Local generated 32 KiB cartridges jumped to `$0150`, disabled interrupts, stored the observation at `$C000` and looped. Compare `system` for four steps with the same options. Except for model selection, differences appeared at step 1. Preserve these cases as failing regressions before changing behavior.
+
+- **General DMA wrap.** With LCD off, clear `$8000`, put `$57` at `$C110` and request two blocks from `$C100` to `$9FF0` (`FF55=01`). Read `$8000`: Gambatte `$57`, port `$00`. `gambatte-memory.cpp:377–423,1148` retains the full destination counter and masks each VRAM write. [hdma.rs](../../src/hdma.rs) masks early and stops a multiblock copy at the VRAM boundary. Controls `$9EF0` and `$FFF0` matched. Separate three-block HBlank requests with LCD already off or switched off immediately after starting matched on the first two block heads and `FF55`; other disable phases remain open.
+- **OAM DMA source.** LCD off, run the `$FF46` write and wait loop in HRAM. CGB page `$E0` with `$51` at `$C000`: OAM byte 0 was `$FF` vs `$51`. DMG page `$FF` with `$51` at `$FF80`: OAM byte `$80` was `$00` vs `$51`. Page `$C0` matched on both. Compare `gambatte-memory.cpp:580–609` with the raw source read in [bus/timing.rs](../../src/bus/timing.rs).
+- **Serial without a peer.** On both models write `SB=3C`, `SC=81`, then `LD B,$90; DEC B; JR NZ,-3`. Read SB: `$CF` vs `$3C`. Instead overwrite SB with zero after the loop and wait another `$FF` iterations: `$0F` vs `$FF`. `gambatte-memory.cpp:253–300` shifts in ones progressively; [serial.rs](../../src/serial.rs) sets `$FF` at completion. This doesn't require link play.
+- **HuC3 status.** Type `$FE`, RAM size code 2, write `$0D` to `$0000` and read `$A000`: `$01` vs `$FF`. Compare `mem/huc3.cpp:119–178` with [huc3.rs](../../src/cartridge/huc3.rs). The port's mailbox handshake is deliberate. Check real boot and clock sequences before changing it; all six HuC3 images matched this short boot window.
+- **CGB mode.** Write `$04` to `$FF4C` and read it back: `$04` vs `$FF`. Compare `gambatte-memory.cpp:1103–1118` with [bus.rs](../../src/bus.rs). Separately, header `$143=$81` differed at power-on, while `$00`, `$80` and `$C0` matched. `mem/cartridge.cpp:954` tests bit 7; [model.rs](../../src/model.rs) accepts only the two standard CGB flags.
+
+No emulator behavior, frozen inputs or release criteria changed in this audit.
