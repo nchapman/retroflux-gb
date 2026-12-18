@@ -104,11 +104,14 @@ impl Ppu {
             self.fetch_column,
             self.tiles_pushed,
             self.pixel_x,
-            self.discarded,
+            // Zero high nibble retains the original live-SCX encoding.
+            self.discarded | self.latched_fine.map_or(0, |fine| (fine + 1) << 4),
         ] {
             writer.put(byte);
         }
-        writer.put(self.fetch_delay);
+        // The fetch delay needs only its low byte. A zero high byte
+        // preserves the original live-WX encoding.
+        writer.put(self.fetch_delay | (u16::from(self.latched_wx.unwrap_or(0)) << 8));
         self.bg_fifo.save(writer);
         self.obj_fifo.save(writer);
     }
@@ -177,8 +180,24 @@ impl Ppu {
         self.fetch_column = reader.get()?;
         self.tiles_pushed = reader.get()?;
         self.pixel_x = reader.get()?;
-        self.discarded = reader.get()?;
-        self.fetch_delay = reader.get()?;
+        let discard = reader.get::<u8>()?;
+        self.discarded = discard & 0xf;
+        self.latched_fine = match discard >> 4 {
+            0 => None,
+            tag @ 1..=8 => Some(tag - 1),
+            _ => return Err(StateError::Corrupt),
+        };
+        let delay = reader.get::<u16>()?;
+        self.fetch_delay = delay & 0xff;
+        self.latched_wx = match (delay >> 8) as u8 {
+            0 => None,
+            wx if self.model.is_cgb()
+                && (WX_OFFSET + 1..=WIDTH as u8 + WX_OFFSET).contains(&wx) =>
+            {
+                Some(wx)
+            }
+            _ => return Err(StateError::Corrupt),
+        };
         self.bg_fifo.load(reader)?;
         self.obj_fifo.load(reader)?;
         if self.vram_bank > u8::from(self.model.is_cgb())

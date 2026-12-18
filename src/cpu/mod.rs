@@ -263,7 +263,7 @@ impl Cpu {
                 self.ei_defer = false;
             } else if !self.halted
                 && self.ime
-                && let Some(vector) = bus.interrupts_mut().acknowledge()
+                && let Some(vector) = bus.acknowledge_interrupt()
             {
                 self.service_interrupt(bus, vector);
             }
@@ -285,16 +285,33 @@ impl Cpu {
         bus.idle();
     }
 
+    // Select the interrupt before the CGB wake cycle. A request in
+    // that cycle must not displace the one which woke the CPU.
+    pub fn wake(&mut self, bus: &mut Bus) {
+        self.halted = false;
+        self.switch_wait = 0;
+        let vector = if self.ime {
+            bus.acknowledge_interrupt()
+        } else {
+            None
+        };
+        if bus.is_cgb() {
+            bus.idle();
+        }
+        if let Some(vector) = vector {
+            self.service_interrupt(bus, vector);
+        }
+    }
+
     fn halt(&mut self, bus: &mut Bus) {
         let pending = bus.interrupts().pending() != 0;
         if !pending {
             self.halted = true;
+        } else if bus.is_cgb() {
+            self.wake(bus);
         } else if !self.ime {
-            // HALT with IME clear and an interrupt pending: the byte after
-            // HALT is read twice instead of halting.
             self.halt_bug = true;
         }
-        // With IME set and an interrupt pending, HALT is just a 4-cycle NOP.
     }
 }
 

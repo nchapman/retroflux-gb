@@ -686,18 +686,20 @@ impl Apu {
     }
 
     /// A trigger: the volume restarts from NRx2 and the counter with it.
-    /// An envelope clock within the following step does not count (a
-    /// trigger in step 6). Returns whether the DAC is on.
+    /// Gambatte's EnvelopeUnit::nr4Init samples the skip window at cc + 2,
+    /// but counts the period from cc. Returns whether the DAC is on.
     fn envelope_init(
         volume: &mut u8,
         active: &mut bool,
         timer: &mut u8,
         nr2: u8,
         step: u8,
+        ticks_to_step: u16,
     ) -> bool {
+        let skip = step + u8::from(ticks_to_step <= 2) == 6;
         *volume = nr2 >> 4;
         *active = true;
-        *timer = (if nr2 & 0x07 == 0 { 8 } else { nr2 & 0x07 }) + u8::from(step == 6);
+        *timer = (if nr2 & 0x07 == 0 { 8 } else { nr2 & 0x07 }) + u8::from(skip);
         nr2 & 0xF8 != 0
     }
 
@@ -753,6 +755,7 @@ impl Apu {
                 &mut pulse.envelope_timer,
                 nr2,
                 self.step,
+                self.ticks_to_step,
             );
             // Gambatte's DutyUnit starts the delay at the preceding even
             // APU tick. Double-speed writes can arrive halfway through it.
@@ -822,6 +825,7 @@ impl Apu {
                 &mut noise.envelope_timer,
                 nr2,
                 self.step,
+                self.ticks_to_step,
             );
             if noise.enabled {
                 // A trigger resets the register but keeps the divider

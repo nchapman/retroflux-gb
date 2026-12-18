@@ -257,16 +257,39 @@ fn check_normal_stat_polling(model: Model) {
 }
 
 #[test]
+fn dmg_hblank_interrupt_at_instruction_boundaries() {
+    // Gambatte trace: run NOPs with IME set, measure the first STAT vector
+    // fetch after LCD enable, excluding the 20 dots of interrupt entry.
+    for (scroll, request) in [248, 248, 248, 252, 252, 252, 252, 256]
+        .into_iter()
+        .enumerate()
+    {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.write(0xff40, 0, &mut irq);
+        ppu.write(0xff41, STAT_HBLANK_INT, &mut irq);
+        ppu.write(0xff43, scroll as u8, &mut irq);
+        ppu.write(0xff40, 0x91, &mut irq);
+        irq.flagged = 0;
+        ppu.advance(Dots(request - 4), &mut irq);
+        assert_eq!(irq.flagged & STAT, 0, "SCX={scroll}");
+        ppu.advance(Dots(4), &mut irq);
+        assert_eq!(irq.flagged & STAT, STAT, "SCX={scroll}");
+    }
+}
+
+#[test]
 fn dmg_hblank_request_and_status_follow_fine_scroll_in_dots() {
     for fine_scroll in 0..8 {
         let mut ppu = Ppu::new(Model::Dmg);
         ppu.stat = STAT_HBLANK_INT;
         ppu.scx = fine_scroll;
         let mut irq = Interrupts::default();
-        ppu.advance(Dots(247 + u32::from(fine_scroll)), &mut irq);
+        ppu.advance(Dots(245 + u32::from(fine_scroll)), &mut irq);
         assert_eq!(irq.flagged & STAT, 0);
         ppu.advance(Dots(1), &mut irq);
         assert_eq!(irq.flagged & STAT, STAT);
+        ppu.advance(Dots(2), &mut irq);
         assert_eq!(ppu.read(0xff41) & 3, 3);
         ppu.advance(Dots(1), &mut irq);
         assert_eq!(ppu.read(0xff41) & 3, 0);
@@ -275,7 +298,7 @@ fn dmg_hblank_request_and_status_follow_fine_scroll_in_dots() {
 
 #[test]
 fn lyc_write_between_request_and_mode_change_cannot_repeat_stat() {
-    for (source, request_dot) in [(STAT_HBLANK_INT, 248), (STAT_OAM_INT, 452)] {
+    for (source, request_dot) in [(STAT_HBLANK_INT, 246), (STAT_OAM_INT, 452)] {
         let mut ppu = Ppu::new(Model::Dmg);
         ppu.stat = source;
         let mut irq = Interrupts::default();
@@ -312,12 +335,11 @@ fn deadlines_distinguish_draw_start_hblank_stat_and_hdma() {
         ppu.irq_lead = lead;
         ppu.stat = STAT_HBLANK_INT;
         let mut irq = Interrupts::default();
-        // Unscrolled line. DMG requests HBlank a cycle earlier than
-        // CGB. The renderer still drains the final queued pixels.
-        let irq_dot = if model.is_cgb() { 252 } else { 248 };
-        let mut deadlines = vec![81];
-        if model == Model::Dmg {
-            deadlines.push(irq_dot);
+        // The renderer can drain the final queued pixels after STAT.
+        let irq_dot = if lead == 4 { 246 } else { 250 };
+        let mut deadlines = vec![81, irq_dot];
+        if lead == 2 {
+            deadlines.push(251);
         }
         deadlines.extend([252, 253, 456 - lead, 456]);
         for deadline in deadlines {
@@ -326,7 +348,10 @@ fn deadlines_distinguish_draw_start_hblank_stat_and_hdma() {
             irq.flagged = 0;
             ppu.advance(Dots(span), &mut irq);
             assert_eq!(irq.flagged & STAT != 0, deadline == irq_dot);
-            assert_eq!(ppu.take_hdma_request(), deadline == 253);
+            assert_eq!(
+                ppu.take_hdma_request(),
+                deadline == if lead == 2 { 251 } else { 253 }
+            );
         }
         assert_eq!((ppu.line, ppu.dot), (1, 0));
     }
@@ -620,7 +645,7 @@ fn stat_and_ly_unchanged_guards_match_dot_reads() {
                 let stat_ok = ppu.stat_unchanged_for(elapsed);
                 let ly_ok = ppu.ly_unchanged_for(elapsed, double_speed);
                 if stat_ok || ly_ok {
-                    let stat_before = ppu.read(0xFF41);
+                    let stat_before = ppu.read_stat(double_speed);
                     let ly_before = ppu.read_ly(double_speed);
                     let mut probe = ppu.clone();
                     let mut probe_irq = irq.clone();
@@ -629,7 +654,7 @@ fn stat_and_ly_unchanged_guards_match_dot_reads() {
                     }
                     if stat_ok {
                         assert_eq!(
-                            probe.read(0xFF41),
+                            probe.read_stat(double_speed),
                             stat_before,
                             "{model:?} ds={double_speed} line={} dot={} elapsed={elapsed}",
                             ppu.line,
@@ -986,5 +1011,105 @@ fn full_cgb_lines_match_dot_pipeline_for_scroll_window_and_sprites() {
         assert_eq!(batched.window_triggered, reference.window_triggered);
         assert_eq!(batched.lyc_match, reference.lyc_match);
         assert_eq!(batched.stat_line, reference.stat_line);
+    }
+}
+
+#[test]
+fn dmg_stat_combines_sprite_wait_and_scroll_before_sampling() {
+    // Second-line STAT reads in Gambatte. At X=12, SCX=2 the sprite
+    // costs six dots. With two discarded pixels that spans two M-cycles.
+    for (x, scroll, first_blank) in [(12, 0, 256), (12, 2, 260), (8, 6, 264), (9, 7, 268)] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.write(0xff40, 0, &mut irq);
+        ppu.write_oam(0xfe00, 17);
+        ppu.write_oam(0xfe01, x);
+        ppu.write(0xff43, scroll, &mut irq);
+        ppu.write(0xff40, 0x93, &mut irq);
+        ppu.advance(Dots(456 + first_blank - 4), &mut irq);
+        assert_eq!(ppu.read(0xff41) & 3, 3, "X={x} SCX={scroll}");
+        ppu.advance(Dots(4), &mut irq);
+        assert_eq!(ppu.read(0xff41) & 3, 0, "X={x} SCX={scroll}");
+    }
+}
+
+#[test]
+fn window_restart_realigns_dmg_sprite_fetch_waits() {
+    let mut ppu = Ppu::new(Model::Dmg);
+    ppu.lcdc |= LCDC_OBJ_ENABLE | LCDC_WIN_ENABLE;
+    ppu.scx = 1;
+    ppu.wx = 80;
+    ppu.wy = 1;
+    for (entry, x) in ppu
+        .oam
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip([88, 96, 104, 112, 128, 136, 144, 152, 160])
+    {
+        entry[..2].copy_from_slice(&[17, x]);
+    }
+    let mut irq = Interrupts::default();
+    // All nine objects start seven dots into a window tile, so none
+    // waits for a background fetch despite SCX=1.
+    ppu.advance(Dots(456 + 316), &mut irq);
+    assert_eq!(ppu.read_stat(false) & 3, 0);
+}
+
+#[test]
+fn double_speed_stat_reads_current_coincidence_during_the_irq_lead() {
+    for lyc in [0, 1] {
+        let mut ppu = Ppu::new(Model::Cgb);
+        let mut irq = Interrupts::default();
+        ppu.write_lcdc(0, &mut irq, 2);
+        ppu.write(0xff45, lyc, &mut irq);
+        ppu.write_lcdc(0x91, &mut irq, 2);
+        ppu.advance(Dots(454), &mut irq);
+        assert_eq!(ppu.read_stat(true) & 4 != 0, lyc == 0);
+        ppu.advance(Dots(2), &mut irq);
+        assert_eq!(ppu.read_stat(true) & 4 != 0, lyc == 1);
+    }
+}
+
+#[test]
+fn double_speed_stat_keeps_the_last_sprite_wait_dots_after_the_irq() {
+    let mut ppu = Ppu::new(Model::Cgb);
+    let mut irq = Interrupts::default();
+    ppu.write_lcdc(0, &mut irq, 2);
+    ppu.scx = 28;
+    for (entry, x) in ppu.oam.as_chunks_mut::<4>().0.iter_mut().zip([78, 86, 94]) {
+        entry[..2].copy_from_slice(&[17, x]);
+    }
+    ppu.write_lcdc(0x87, &mut irq, 2);
+    ppu.advance(Dots(456 + 282), &mut irq);
+    assert!(!ppu.stat_unchanged_for(2));
+    assert_eq!(ppu.read_stat(true) & 3, 3);
+    ppu.advance(Dots(2), &mut irq);
+    assert_eq!(ppu.read_stat(true) & 3, 0);
+}
+
+#[test]
+fn cgb_mode_zero_request_precedes_the_readable_mode() {
+    // First interruptible NOP boundary on line one, relative to the
+    // completed LCDC write. Gambatte traces, SCX 0..7 at each speed.
+    for (lead, edges) in [
+        (4, [248, 248, 248, 252, 252, 252, 252, 256]),
+        (2, [250, 252, 252, 254, 254, 256, 256, 258]),
+    ] {
+        for (scx, edge) in edges.into_iter().enumerate() {
+            let mut ppu = Ppu::new(Model::Cgb);
+            let mut irq = Interrupts::default();
+            ppu.write_lcdc(0, &mut irq, lead);
+            ppu.write(0xff43, scx as u8, &mut irq);
+            ppu.write(0xff41, STAT_HBLANK_INT, &mut irq);
+            ppu.write_lcdc(0x91, &mut irq, lead);
+            ppu.advance(Dots(456), &mut irq);
+            irq.flagged = 0;
+            assert!(ppu.dots_to_interrupt() <= edge);
+            ppu.advance(Dots(edge - u32::from(lead)), &mut irq);
+            assert_eq!(irq.flagged & STAT, 0);
+            ppu.advance(Dots(lead.into()), &mut irq);
+            assert_eq!(irq.flagged & STAT, STAT);
+        }
     }
 }

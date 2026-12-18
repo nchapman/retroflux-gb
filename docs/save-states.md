@@ -17,7 +17,19 @@ The [current format](../src/state.rs) uses little-endian integers. The 40-byte h
 
 In v8, a DMG scroll write can now leave the tile fetcher with a latched map
 entry (tag 5). Older readers accepted that tag only on CGB and can reject
-such a mid-fetch image. The size and layout are unchanged. As with earlier
+such a mid-fetch image. A DMG object fetch can now have up to eleven
+dots remaining, including the wait for background tile reads. Older
+readers cap this at six. On either model a late SCX write can preserve the
+initial fine scroll in the high nibble of the discard count (1–8 for
+scroll 0–7, zero for live SCX). Older readers reject that nonzero nibble.
+A CGB window match sampled ahead of pixel output stores the effective WX
+in the high byte of the fetch delay (zero for live WX). Older readers can
+reject that latch. Completed VRAM DMA now retains its advanced source and
+destination instead of clearing them.
+
+CGB serial transfers count half-bit edges (8 or 256 CPU ticks, up to
+16 edges). The reader still accepts older full-bit counts. Older readers
+can reject the new periods. The size and layout are unchanged. As with earlier
 timing corrections, an accepted older state may resume differently.
 
 The body includes the CPU, bus and device state (including the model), pending work and frame timing. The reader requires the exact size, magic, current version, ROM identity and model. It stages decoding and device validation on a copy; a returned `StateError` leaves the machine unchanged. A different-sized older image can fail the size check before the version is read. The digest identifies the cartridge, **not** the state payload. Some byte changes still describe valid states. Validation is not authentication or detection of every corruption.

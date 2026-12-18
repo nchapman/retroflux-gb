@@ -3,6 +3,26 @@
 use super::*;
 
 #[test]
+fn disabled_dmg_background_maps_color_zero_through_bgp() {
+    for span in [1, 8, 456] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.lcdc &= !LCDC_BG_ENABLE;
+        ppu.bgp = 3;
+        ppu.vram[..16].fill(0xff);
+        for _ in 0..912 / span {
+            ppu.advance(Dots(span), &mut irq);
+        }
+        for row in &ppu.frame[..2] {
+            assert!(
+                row.iter().all(|&pixel| pixel == DMG_SHADES[3]),
+                "span {span}"
+            );
+        }
+    }
+}
+
+#[test]
 fn dmg_palette_write_follows_the_pixel_on_the_write_dot() {
     for (window, last_old_pixel) in [(false, 24), (true, 18)] {
         let mut ppu = Ppu::new(Model::Dmg);
@@ -17,6 +37,29 @@ fn dmg_palette_write_follows_the_pixel_on_the_write_dot() {
         ppu.advance(Dots(200), &mut irq);
         assert_eq!(ppu.frame[0][last_old_pixel], DMG_SHADES[0]);
         assert_eq!(ppu.frame[0][last_old_pixel + 1], DMG_SHADES[3]);
+    }
+}
+
+#[test]
+fn disabling_the_dmg_window_returns_to_background_after_the_latched_tile() {
+    // Gambatte: solid window over a blank background, WX=7 on line two.
+    for (dot, end) in [(132, 48), (136, 48), (140, 56), (144, 56), (148, 64)] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+        ppu.wx = 7;
+        ppu.bgp = 0xe4;
+        ppu.vram[0x1c00..0x1c20].fill(1);
+        ppu.vram[0x14] = 0xff;
+        ppu.advance(Dots(2 * 456 + dot), &mut irq);
+        ppu.write(0xff40, 0xd1, &mut irq);
+        ppu.advance(Dots(200), &mut irq);
+        assert_eq!(
+            ppu.frame[2].iter().position(|&p| p == DMG_SHADES[0]),
+            Some(end),
+            "dot {dot}"
+        );
+        assert_eq!(ppu.window_line, 3);
     }
 }
 
@@ -46,6 +89,41 @@ fn moving_wx_behind_output_misses_the_window_for_this_line() {
 }
 
 #[test]
+fn dmg_initial_scx_change_respects_the_fine_scroll_comparison() {
+    // M3Start compares at dot 83 + old fine scroll. Later writes
+    // can still redirect the next tile but cannot move pixel zero.
+    for (old, new, dot, first, second) in [
+        (0, 2, 80, 5, 6),
+        (0, 2, 84, 0, 7),
+        (0, 2, 88, 0, 7),
+        (1, 0, 84, 6, 7),
+        (2, 0, 84, 0, 7),
+        (3, 0, 88, 4, 5),
+        (6, 0, 88, 0, 7),
+    ] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.scx = old;
+        ppu.bgp = 0xe4;
+        ppu.vram[4] = 0x81;
+        ppu.advance(Dots(2 * 456 + dot), &mut irq);
+        ppu.write(0xff43, new, &mut irq);
+        let mut restored = Ppu::new(Model::Dmg);
+        restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+        restored.advance(Dots(200), &mut irq);
+        let mut solid = restored.frame[2]
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &p)| (p == DMG_SHADES[1]).then_some(i));
+        assert_eq!(
+            (solid.next(), solid.next()),
+            (Some(first), Some(second)),
+            "{old}->{new} dot {dot}"
+        );
+    }
+}
+
+#[test]
 fn mid_line_scx_does_not_discard_more_background_pixels() {
     let mut ppu = Ppu::new(Model::Dmg);
     let mut irq = Interrupts::default();
@@ -59,6 +137,73 @@ fn mid_line_scx_does_not_discard_more_background_pixels() {
     assert_eq!(ppu.frame[0][28], DMG_SHADES[0]);
     ppu.advance(Dots(456), &mut irq);
     assert_eq!(ppu.frame[1][0], DMG_SHADES[0]);
+}
+
+fn dmg_sprite_line(xs: &[u8]) -> Ppu {
+    let mut ppu = Ppu::new(Model::Dmg);
+    ppu.lcdc |= LCDC_OBJ_ENABLE;
+    ppu.bgp = 0xe4;
+    ppu.vram[4..6].fill(0xff);
+    for (entry, &x) in ppu.oam.as_chunks_mut::<4>().0.iter_mut().zip(xs) {
+        entry.copy_from_slice(&[18, x, 1, 0]);
+    }
+    ppu
+}
+
+#[test]
+fn dmg_sprite_wait_delays_palette_changes_once_per_tile() {
+    // Gambatte: transparent sprites, BGP cleared at dot 224 on line 2.
+    for (xs, end) in [
+        (&[][..], 133),
+        (&[72], 122),
+        (&[72, 80], 111),
+        (&[73, 80], 112),
+        (&[72, 73], 116),
+        (&[1, 5, 13], 111),
+        (&[72, 72], 116),
+    ] {
+        let mut ppu = dmg_sprite_line(xs);
+        let mut irq = Interrupts::default();
+        ppu.advance(Dots(2 * 456 + 156), &mut irq);
+        let mut restored = Ppu::new(Model::Dmg);
+        restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+        restored.advance(Dots(68), &mut irq);
+        restored.write(0xff47, 0, &mut irq);
+        restored.advance(Dots(100), &mut irq);
+        assert_eq!(
+            restored.frame[2].iter().position(|&p| p == DMG_SHADES[0]),
+            Some(end),
+            "{xs:?}"
+        );
+    }
+}
+
+#[test]
+fn dmg_background_planes_finish_while_a_sprite_waits_for_the_bus() {
+    for (dot, end) in [(228, 144), (232, 152), (236, 152), (240, 152), (244, 152)] {
+        let mut ppu = dmg_sprite_line(&[144]);
+        let mut irq = Interrupts::default();
+        ppu.advance(Dots(2 * 456 + dot), &mut irq);
+        ppu.write(0xff42, 1, &mut irq);
+        ppu.advance(Dots(80), &mut irq);
+        assert_eq!(
+            ppu.frame[2].iter().position(|&p| p != DMG_SHADES[3]),
+            Some(end),
+            "dot {dot}"
+        );
+    }
+}
+
+#[test]
+fn dmg_scroll_y_can_split_the_planes_after_sprite_stalls() {
+    let mut ppu = dmg_sprite_line(&[72, 80]);
+    let mut irq = Interrupts::default();
+    ppu.advance(Dots(2 * 456 + 228), &mut irq);
+    ppu.write(0xff42, 1, &mut irq);
+    ppu.advance(Dots(100), &mut irq);
+    assert_eq!(ppu.frame[2][119], DMG_SHADES[3]);
+    assert_eq!(ppu.frame[2][120..128], [DMG_SHADES[1]; 8]);
+    assert_eq!(ppu.frame[2][128], DMG_SHADES[0]);
 }
 
 #[test]
@@ -88,11 +233,19 @@ fn dmg_scy_write_on_a_tile_push_preserves_the_map_entry_across_restore() {
 
 #[test]
 fn cgb_scroll_y_cannot_redirect_a_map_read_already_in_progress() {
-    // Double-speed SCY writes on line one, measured with a solid tile in
-    // the second map row. Gambatte latches columns zero and one at 86/94.
-    for (dot, first_solid) in [(84, 0), (86, 8), (92, 8), (94, 16)] {
+    // A solid tile in the second map row first appears at x=8 for
+    // writes at dot 84 (normal) or 86 (double speed) in Gambatte.
+    for (lead, dot, first_solid) in [
+        (4, 80, 0),
+        (4, 84, 8),
+        (2, 84, 0),
+        (2, 86, 8),
+        (2, 92, 8),
+        (2, 94, 16),
+    ] {
         let mut ppu = Ppu::new(Model::Cgb);
         let mut irq = Interrupts::default();
+        ppu.irq_lead = lead;
         ppu.bg_palette.set_color(1, 0);
         ppu.vram[0x1820..0x1823].fill(1);
         ppu.vram[16..32].fill(0);
@@ -167,4 +320,215 @@ fn mid_line_scx_changes_future_map_reads_not_the_latched_tile() {
     ppu.write(0xff43, 8, &mut irq);
     ppu.advance(Dots(200), &mut irq);
     assert_eq!(ppu.frame[0][24..40], [DMG_SHADES[1]; 16]);
+}
+
+#[test]
+fn cgb_initial_scx_write_redirects_only_an_unread_map_address() {
+    for (lead, dot, first_solid) in [(4, 80, 0), (4, 84, 8), (2, 82, 0), (2, 84, 0), (2, 86, 8)] {
+        let mut ppu = Ppu::new(Model::Cgb);
+        let mut irq = Interrupts::default();
+        ppu.irq_lead = lead;
+        ppu.bg_palette.set_color(1, 0);
+        ppu.vram[0x1801..0x1803].fill(1);
+        ppu.vram[18] = 0xff;
+        ppu.advance(Dots(456 + dot), &mut irq);
+        ppu.write(0xff43, 8, &mut irq);
+        ppu.advance(Dots(200), &mut irq);
+        assert_eq!(
+            ppu.frame[1].iter().position(|&p| p == cgb_to_rgb565(0)),
+            Some(first_solid),
+            "lead {lead} dot {dot}"
+        );
+    }
+}
+
+#[test]
+fn cgb_initial_scy_write_can_split_the_tile_planes() {
+    // The old row is solid shade three and the new row is blank. A write
+    // between plane reads keeps only the low plane across a restore.
+    for (lead, dot, shade) in [
+        (4, 80, 0),
+        (4, 84, 1),
+        (4, 88, 3),
+        (2, 86, 0),
+        (2, 88, 1),
+        (2, 90, 3),
+    ] {
+        let mut ppu = Ppu::new(Model::Cgb);
+        let mut irq = Interrupts::default();
+        ppu.irq_lead = lead;
+        for i in 0..4 {
+            ppu.bg_palette.set_color(i, i as u16);
+        }
+        ppu.vram[2..4].fill(0xff);
+        ppu.advance(Dots(456 + dot), &mut irq);
+        ppu.write(0xff42, 1, &mut irq);
+        let mut restored = Ppu::new(Model::Cgb);
+        restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+        restored.advance(Dots(200), &mut irq);
+        assert_eq!(
+            restored.frame[1][0],
+            cgb_to_rgb565(shade),
+            "lead {lead} dot {dot}"
+        );
+    }
+}
+
+#[test]
+fn cgb_initial_scx_locks_fine_scroll_before_the_next_column() {
+    // At double speed M3Start finishes the three-dot discard at dot 88.
+    // The next map lookup uses (SCX + 8 - 3) / 8, not SCX / 8 + 1.
+    for (dot, first_blank) in [(84, 8), (88, 13)] {
+        let mut ppu = Ppu::new(Model::Cgb);
+        let mut irq = Interrupts::default();
+        ppu.irq_lead = DOUBLE_IRQ_LEAD_DOTS;
+        ppu.scx = 3;
+        ppu.bg_palette.set_color(1, 0);
+        ppu.vram[0x1800] = 1;
+        ppu.vram[0x1802] = 1;
+        ppu.vram[18] = 0xff;
+        ppu.advance(Dots(456 + dot), &mut irq);
+        ppu.write(0xff43, 16, &mut irq);
+        let mut restored = Ppu::new(Model::Cgb);
+        restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+        restored.advance(Dots(200), &mut irq);
+        // Compare a fresh restore against the dot pipeline from the write.
+        for _ in 0..200 {
+            ppu.tick(&mut irq);
+        }
+        assert!(snapshot(&ppu) == snapshot(&restored));
+        assert_eq!(
+            restored.frame[1]
+                .iter()
+                .position(|&p| p != cgb_to_rgb565(0)),
+            Some(first_blank)
+        );
+    }
+}
+
+#[test]
+fn cgb_initial_scy_map_read_precedes_left_edge_sprite_fetch() {
+    let mut ppu = Ppu::new(Model::Cgb);
+    let mut irq = Interrupts::default();
+    ppu.lcdc |= LCDC_OBJ_ENABLE;
+    ppu.oam[..4].copy_from_slice(&[16, 8, 0, 0]);
+    ppu.bg_palette.set_color(1, 0);
+    ppu.vram[0x1820..0x1823].fill(1);
+    ppu.vram[18] = 0xff;
+    ppu.advance(Dots(456 + 84), &mut irq);
+    ppu.write(0xff42, 8, &mut irq);
+    ppu.advance(Dots(200), &mut irq);
+    assert_eq!(
+        ppu.frame[1].iter().position(|&p| p == cgb_to_rgb565(0)),
+        Some(8)
+    );
+}
+
+#[test]
+fn cgb_scy_can_split_later_tile_planes() {
+    // Column 13: map, low and high latch at 186/188/190 dots at normal
+    // speed and 189/191/193 at double speed, before FIFO output.
+    for (lead, dot, shade) in [
+        (4, 184, 0),
+        (4, 188, 1),
+        (4, 192, 3),
+        (2, 190, 0),
+        (2, 192, 1),
+        (2, 194, 3),
+    ] {
+        let mut ppu = Ppu::new(Model::Cgb);
+        let mut irq = Interrupts::default();
+        ppu.irq_lead = lead;
+        for i in 0..4 {
+            ppu.bg_palette.set_color(i, i as u16);
+        }
+        ppu.vram[2..4].fill(0xff);
+        ppu.advance(Dots(456 + dot), &mut irq);
+        ppu.write(0xff42, 1, &mut irq);
+        let mut restored = Ppu::new(Model::Cgb);
+        restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+        restored.advance(Dots(200), &mut irq);
+        for _ in 0..200 {
+            ppu.tick(&mut irq);
+        }
+        assert!(snapshot(&ppu) == snapshot(&restored));
+        let row = &ppu.frame[1];
+        assert_eq!(row[96..104], [cgb_to_rgb565(3); 8]);
+        assert_eq!(
+            row[104..112],
+            [cgb_to_rgb565(shade); 8],
+            "lead {lead} dot {dot}"
+        );
+        assert_eq!(row[112..120], [cgb_to_rgb565(0); 8]);
+    }
+}
+
+#[test]
+fn cgb_palette_access_has_its_own_gate_but_the_index_keeps_counting() {
+    for (lead, scx, last_open, first_open) in [
+        (4, 0, 76, 256),
+        (4, 4, 76, 260),
+        (2, 0, 80, 254),
+        (2, 1, 80, 256),
+    ] {
+        for index in [0xff68, 0xff6a] {
+            let data = index + 1;
+            let mut ppu = Ppu::new(Model::Cgb);
+            let mut irq = Interrupts::default();
+            ppu.irq_lead = lead;
+            ppu.scx = scx;
+            ppu.advance(Dots(456 + last_open), &mut irq);
+            ppu.write(index, 0x3f, &mut irq);
+            ppu.write(data, 0x12, &mut irq);
+            assert_eq!(ppu.read(data), 0x12);
+            ppu.advance(Dots(u32::from(lead)), &mut irq);
+            assert_eq!(ppu.read(data), 0xff);
+            ppu.write(index, 0xbf, &mut irq);
+            ppu.write(data, 0x34, &mut irq);
+            assert_eq!(ppu.read(index), 0xc0);
+            ppu.advance(Dots(first_open - last_open - 2 * u32::from(lead)), &mut irq);
+            ppu.write(index, 0x3f, &mut irq);
+            ppu.write(data, 0x56, &mut irq);
+            ppu.advance(Dots(u32::from(lead)), &mut irq);
+            assert_eq!(ppu.read(data), 0x12);
+            ppu.write(data, 0x78, &mut irq);
+            assert_eq!(ppu.read(data), 0x78);
+        }
+    }
+}
+
+#[test]
+fn cgb_wx_comparison_leads_output_and_survives_a_snapshot() {
+    // A stripe at the start of each window tile. Sweep WX across the last
+    // match seen before a write on dot 164 (Gambatte LCD::wxChange).
+    for (lead, last) in [(4, 82), (2, 79)] {
+        for (old, new, start) in [
+            (last, 71, Some(last - 7)),
+            (last, 0, Some(last - 7)),
+            (last + 1, 71, None),
+            (167, last, None),
+            (167, last + 1, Some(last - 6)),
+        ] {
+            let mut ppu = Ppu::new(Model::Cgb);
+            let mut irq = Interrupts::default();
+            ppu.irq_lead = lead;
+            ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+            ppu.wy = 1;
+            ppu.wx = old;
+            ppu.bg_palette.set_color(1, 0);
+            ppu.vram[0x1c00..0x1c20].fill(1);
+            ppu.vram[16] = 0x80;
+            ppu.advance(Dots(456 + 164), &mut irq);
+            ppu.write(0xff4b, new, &mut irq);
+            let mut restored = Ppu::new(Model::Cgb);
+            restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+            assert_eq!(restored.read(0xff4b), new);
+            restored.advance(Dots(292), &mut irq);
+            assert_eq!(
+                restored.frame[1].iter().position(|&p| p == 0),
+                start.map(usize::from)
+            );
+            assert_eq!(restored.window_line, u8::from(start.is_some()));
+        }
+    }
 }

@@ -31,9 +31,13 @@ impl Interrupts {
     }
 
     /// Acknowledge the highest-priority pending request and return its
-    /// vector. Called by the CPU only when IME is set.
-    pub fn acknowledge(&mut self) -> Option<u16> {
-        let pending = self.pending();
+    /// vector. When dispatch was already scheduled, later events cannot
+    /// displace requests in that first group. IME must be set.
+    pub fn acknowledge(&mut self, first_pending: u8) -> Option<u16> {
+        let mut pending = self.pending();
+        if pending & first_pending != 0 {
+            pending &= first_pending;
+        }
         if pending == 0 {
             return None;
         }
@@ -68,9 +72,9 @@ mod tests {
             enabled: VBLANK | TIMER | SERIAL,
             flagged: TIMER | VBLANK | JOYPAD,
         };
-        assert_eq!(interrupts.acknowledge(), Some(0x40));
-        assert_eq!(interrupts.acknowledge(), Some(0x50), "timer is bit 2");
-        assert_eq!(interrupts.acknowledge(), None);
+        assert_eq!(interrupts.acknowledge(0), Some(0x40));
+        assert_eq!(interrupts.acknowledge(0), Some(0x50), "timer is bit 2");
+        assert_eq!(interrupts.acknowledge(0), None);
         assert_eq!(interrupts.flagged & JOYPAD, JOYPAD, "unenabled stays set");
     }
 

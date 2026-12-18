@@ -165,7 +165,7 @@ impl Ppu {
                 let due = (i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET)
                     <= self.pixel_x as i16 + SPRITE_LOOKAHEAD;
                 if due {
-                    let sprite = self.sprites[self.next_sprite];
+                    let sprite = self.next_sprite_data();
                     self.next_sprite += 1;
                     self.sprite_fetcher.start(sprite, true);
                 }

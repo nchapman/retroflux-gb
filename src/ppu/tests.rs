@@ -8,6 +8,7 @@ fn snapshot(ppu: &Ppu) -> Vec<u8> {
     bytes
 }
 
+mod cgb;
 mod raster;
 mod timing;
 
@@ -312,8 +313,8 @@ fn cgb_mode_interrupts_are_requested_at_their_transitions() {
     }
     assert_eq!(
         ppu.read(0xFF41) & 0x03,
-        2,
-        "mode 2 is readable through dot 80"
+        3,
+        "STAT reads mode 3 at dot 80, before the renderer begins drawing"
     );
     assert!(ppu.oam_blocked());
     ppu.tick(&mut interrupts);
@@ -327,7 +328,7 @@ fn cgb_mode_interrupts_are_requested_at_their_transitions() {
     assert_eq!(
         interrupts.flagged & STAT,
         STAT,
-        "HBlank interrupt requested at dot 252"
+        "HBlank interrupt requested by dot 252"
     );
     assert_eq!(ppu.read(0xFF41) & 0x03, 0, "STAT already reports HBlank");
     assert!(ppu.vram_blocked());
@@ -338,42 +339,33 @@ fn cgb_mode_interrupts_are_requested_at_their_transitions() {
 }
 
 #[test]
-fn cgb_fine_scroll_rounds_the_hblank_delay_up_to_four_dots() {
+fn cgb_fine_scroll_delays_the_request_without_rounding() {
     let mut ppu = Ppu::new(Model::Cgb);
     ppu.scx = 5;
     ppu.stat = STAT_HBLANK_INT;
-    let mut interrupts = Interrupts::default();
-    for _ in 0..DOTS_PER_LINE {
-        ppu.tick(&mut interrupts);
-    }
-    interrupts.flagged = 0;
-    for _ in 0..OAM_SCAN_DOTS + DRAW_DOTS {
-        ppu.tick(&mut interrupts);
-    }
-    assert_eq!(ppu.read(0xFF41) & 0x03, 3, "still drawing at dot 252");
-    assert_eq!(interrupts.flagged & STAT, 0, "not requested at dot 252");
-    for _ in 0..8 {
-        ppu.tick(&mut interrupts);
-    }
-    assert_eq!(
-        interrupts.flagged & STAT,
-        STAT,
-        "requested at dot 260 instead"
-    );
-    assert_eq!(ppu.read(0xFF41) & 0x03, 0, "STAT precedes the interrupt");
+    let mut irq = Interrupts::default();
+    ppu.advance(Dots(250), &mut irq);
+    assert_eq!(irq.flagged & STAT, 0);
+    ppu.tick(&mut irq);
+    assert_eq!(irq.flagged & STAT, STAT);
+    assert_eq!(ppu.read(0xff41) & 3, 3);
+    ppu.advance(Dots(5), &mut irq);
+    assert_eq!(ppu.read(0xff41) & 3, 0);
 }
 
 #[test]
-fn sprite_fetches_delay_hblank_by_whole_m_cycles() {
+fn sprite_stalls_delay_the_hblank_request_and_the_vram_gate() {
     // Mooneye intr_2_mode0_timing_sprites: X is the raw OAM coordinate.
     for model in [Model::Dmg, Model::Cgb] {
-        for (xs, delay) in [
-            (&[0][..], 8),
-            (&[167], 4),
-            (&[168], 0),
-            (&[12, 8], 16), // The leftmost sprite in a tile need not come first.
-            (&[0; 10], 64),
-            (&[72, 64, 56, 48, 40, 32, 24, 16, 8, 0], 108),
+        // Both request STAT in dots. The CGB renderer still rounds its gate.
+        for (xs, stall, rounded) in [
+            (&[0][..], 11, 8),
+            (&[166], 6, 4),
+            (&[167], 6, 4),
+            (&[168], 0, 0),
+            (&[12, 8], 17, 16), // The leftmost sprite in a tile need not come first.
+            (&[0; 10], 65, 64),
+            (&[72, 64, 56, 48, 40, 32, 24, 16, 8, 0], 110, 108),
         ] {
             let mut ppu = Ppu::new(model);
             ppu.lcdc |= LCDC_OBJ_ENABLE;
@@ -383,15 +375,23 @@ fn sprite_fetches_delay_hblank_by_whole_m_cycles() {
                 entry[1] = x;
             }
             let mut interrupts = Interrupts::default();
-            let irq_dot = if model.is_cgb() { 252 } else { 248 };
-            for _ in 0..irq_dot + delay - 1 {
+            // X=167 stalls the last pixel but not the request at X=166.
+            let irq_dot = 246 + if xs == [167] { 0 } else { stall };
+            let open_dot = if model.is_cgb() {
+                253 + rounded
+            } else {
+                249 + stall
+            };
+            for _ in 0..irq_dot - 1 {
                 ppu.tick(&mut interrupts);
             }
             assert_eq!(interrupts.flagged & STAT, 0, "{model:?} {xs:?}");
             ppu.tick(&mut interrupts);
             assert_eq!(interrupts.flagged & STAT, STAT, "{model:?} {xs:?}");
-            assert!(ppu.vram_blocked());
-            ppu.tick(&mut interrupts);
+            for _ in irq_dot..open_dot {
+                assert!(ppu.vram_blocked());
+                ppu.tick(&mut interrupts);
+            }
             assert!(!ppu.vram_blocked());
         }
     }
@@ -532,6 +532,48 @@ fn a_stat_line_that_stays_high_blocks_further_interrupts() {
     }
     assert_eq!(ppu.line, 0);
     assert_eq!(interrupts.flagged & STAT, 0, "no new edge at line 0");
+}
+
+#[test]
+fn dmg_stat_write_during_oam_scan_only_pulses_for_coincidence() {
+    for source in [STAT_HBLANK_INT, STAT_OAM_INT] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.stat = STAT_HBLANK_INT;
+        ppu.advance(Dots(456 + 52), &mut irq);
+        irq.flagged = 0;
+        ppu.write(0xff41, source, &mut irq);
+        assert_eq!(irq.flagged & STAT, 0);
+
+        // The write must still arm the next ordinary mode interrupt.
+        let request_dot = if source == STAT_HBLANK_INT { 246 } else { 452 };
+        ppu.advance(Dots(request_dot - 53), &mut irq);
+        assert_eq!(irq.flagged & STAT, 0);
+        ppu.tick(&mut irq);
+        assert_eq!(irq.flagged & STAT, STAT);
+    }
+
+    let mut ppu = Ppu::new(Model::Dmg);
+    let mut irq = Interrupts::default();
+    ppu.write(0xff45, 1, &mut irq);
+    ppu.advance(Dots(456 + 52), &mut irq);
+    ppu.write(0xff41, STAT_LYC_INT, &mut irq);
+    assert_eq!(irq.flagged & STAT, STAT);
+    irq.flagged = 0;
+    ppu.write(0xff41, STAT_LYC_INT, &mut irq);
+    assert_eq!(irq.flagged & STAT, 0);
+}
+
+#[test]
+fn dmg_rewriting_hblank_enable_in_the_oam_lead_does_not_repeat_stat() {
+    let mut ppu = Ppu::new(Model::Dmg);
+    ppu.stat = STAT_HBLANK_INT;
+    let mut irq = Interrupts::default();
+    ppu.advance(Dots(452), &mut irq);
+    assert_eq!(irq.flagged & STAT, STAT);
+    irq.flagged = 0;
+    ppu.write(0xff41, STAT_HBLANK_INT, &mut irq);
+    assert_eq!(irq.flagged & STAT, 0);
 }
 
 #[test]

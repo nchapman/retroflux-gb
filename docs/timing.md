@@ -46,9 +46,12 @@ old images have zero there, preserving their shared counter phase.
 Keep the renderer, the interrupt source and CPU readback separate. On a
 regular unscrolled line without sprites or a window, the last OAM entry is
 scanned at dot 80 and pixel zero reaches the mixer at dot 92. The HBlank
-request is at dot 248. Mode 0 follows one dot later, so a CPU sampling every
-four dots first sees it at 252. Fine scroll delays both edges in **dots**:
-at dot 252 a STAT poll sees mode 0 for SCX 0–3 and mode 3 for 4–7.
+request is at dot 246. Mode 0 follows three dots later, so a CPU sampling
+every four dots first sees the request at 248 and mode 0 at 252. Add fine
+scroll and sprite stalls in **dots** before sampling. For example, SCX 0–2
+still allow dispatch at 248, but a STAT poll at 252 sees mode 0 for SCX 0–3
+and mode 3 for 4–7. An object at OAM X=167 delays the last pixel but not
+the request, which Gambatte predicts at X=166.
 The next OAM request is at dot 452, before mode 2 at the line boundary.
 Keep the request and the readable mode distinct when comparing bus traces.
 
@@ -66,6 +69,14 @@ using the VRAM access boundary. Include unrounded sprite stalls when
 combining that boundary with window and fine-scroll delays. CGB still
 fetches sprites when LCDC hides them. On line 153 only normal speed
 reports one last M-cycle of mode 0 before the next scan.
+
+At double speed an unscrolled CGB line requests mode 0 at dot 250 and
+HDMA at 251. A sprite starting at the last pixel delays the transfer but
+not the mode-0 request. The next visible line's OAM request normally
+arrives at dot 452, two dots before the coincidence interrupt. The
+[CGB edge tests](../src/ppu/tests/cgb.rs) cover these distinctions.
+Palette RAM has a separate access gate: a blocked write still advances
+an auto-incrementing index.
 
 [Bus-edge tests](../src/ppu/tests/timing.rs) also pin the distinct VRAM and OAM
 read/write permissions around LCD enable. [Raster tests](../src/ppu/tests/raster.rs)
@@ -108,6 +119,11 @@ timing question. It doesn't grant access to locked memory.
    until HALT, the blit deadline or the step limit. HALT
    advances to the earlier of the next interaction and the caller's limit,
    sampling requests after at least one M-cycle. DMA stalls run to completion.
+   When a timer reload and an LCD edge become visible in one M-cycle,
+   distinguish their order. At double speed, a mode-0 request on the
+   penultimate dot precedes TIMA; one on the last dot follows it.
+   A second request during DMA can remain
+   pending after dispatch, even though both requests used the same IF bit.
    An armed CGB STOP instead waits up to 32,768 new-speed M-cycles (32,770
    switching back to normal). An enabled interrupt wakes it with one extra
    M-cycle, even if already pending at entry. The reserved v8 header word

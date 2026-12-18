@@ -1,18 +1,18 @@
 # Recording results
 
-**13 of 48 frozen compatibility recordings matched** pinned Gambatte after
-the first timing fixes: 6/19 DMG and 7/29 Color. The other 35 differed;
-none were blocked. At `4f41a88`, 11 matched. All 44 routes not listed in
-the changes below retained their previous result and first difference.
-These are additional inputs, **not** the 11 [acceptance routes](README.md).
-A shared title does not imply the same path through the game. No recording
-was promoted or substituted.
+**All 48 frozen compatibility recordings matched pinned Gambatte end to end.**
+Lab compared video, stereo audio, AV metadata and system RAM at every step.
+No comparison tolerances, inputs or reference options changed.
 
-Lab `2c936b8` compared video, audio, AV metadata and system RAM at every
-step up to the first difference. The two plans contain 251,871 steps, not
-all reached. Frame numbers are one-based. A match means the entire recording
-matched, not that a game is fully compatible. Differences list all channels
-reported at the first differing step, not a diagnosis.
+| Lock | Matched | Steps compared | Failed | Blocked |
+| --- | ---: | ---: | ---: | ---: |
+| DMG (`v2`) | 19/19 | 64,226 | 0 | 0 |
+| Color (`cgb-v2`) | 29/29 | 187,645 | 0 | 0 |
+| **Total** | **48/48** | **251,871** | **0** | **0** |
+
+These recordings are separate from the 11 [acceptance routes](README.md).
+No recording was promoted or substituted. A match covers the recorded path,
+not the entire game.
 
 To reproduce, [install the private inputs](setup.md) and run
 `mise run suite:compatibility`. For details use
@@ -20,33 +20,35 @@ To reproduce, [install the private inputs](setup.md) and run
 Color lock `cgb-v2` and a Color route ID. Select the lock explicitly for
 titles that also have acceptance movies.
 
-## Changes since the initial baseline
+## What changed
 
-- **Gradius** (system RAM at step 8) and **Final Fantasy Adventure** (12)
-  now match end to end. Both first diverged polling STAT with WX=0.
-  Clipping the window had charged seven extra dots. Final Fantasy Adventure
-  then exposed a missing joypad interrupt at step 24: writing P1 to select
-  an already held button can pull an idle line low.
-- **Wave Race** moved from video at 48 to video at 1,251. A scroll write
-  on the tile boundary must not change the map entry already sampled.
-  The new first difference is pixel (122, 67).
-- **Donkey Kong Country** moved from audio at 60 to system RAM at 770
-  (offset `0x0202`). HBlank DMA had preempted an HDMA5 read mid-instruction,
-  changing the timing of later sound writes. This is not evidence of a
-  rounding error in the audio filter.
+The initial build (`4f41a88`) matched 11 recordings. Clipped window timing
+and joypad selection brought that to 13 at `a668834`. The remaining 35
+differences disappeared after correcting device timing. Examples:
 
-## Remaining leads
+- **Wave Race:** the LCD samples the tile map, tile planes and fine scroll
+  at different times. A later register write must not replace an earlier
+  sample. Sprite fetches can stall pixel output while tile reads continue.
+- **Donkey Kong Country:** the first symptom was audio. An HBlank DMA
+  block had interrupted an HDMA5 read. Deferring the block to instruction
+  retirement moved the first difference to system RAM. Subsequent blocks
+  also need a fresh CPU deadline after an immediate transfer.
+- **Top Gear Pocket 2:** at double speed, STAT and TIMA can both become
+  visible in one CPU machine cycle. Which one fired first determines
+  which interrupt the CPU handles.
 
-- **Audio:** distinguish a different sample count from different values.
-  Super Mario Land 2, Bomberman Quest and Alone in the Dark have different
-  counts. Several other recordings differ by one sample unit; no tolerance
-  was applied.
-- **Video:** Zelda (89) provides an early pixel difference.
-  F1 Race and Fish Files also differ in other channels on the same step.
+See [timing](../../docs/timing.md) for the tested boundaries and
+[save states](../../docs/save-states.md) for changes to mid-frame snapshots.
+
+## Reading the route tables
+
+Every route below now matches for all listed steps. The last two columns
+preserve the **historical** first differing step (one-based) and channels
+at `a668834`: 6/19 DMG and 7/29 Color already matched that build.
 
 ## DMG (`v2`)
 
-| Route | Planned steps | First difference | Channels |
+| Route | Matched steps | First difference at `a668834` | Channels then |
 | --- | ---: | ---: | --- |
 | tetris | 2560 | 1018 | audio |
 | super-mario-land | 1920 | match | — |
@@ -70,7 +72,7 @@ titles that also have acceptance movies.
 
 ## Color (`cgb-v2`)
 
-| Route | Planned steps | First difference | Channels |
+| Route | Matched steps | First difference at `a668834` | Channels then |
 | --- | ---: | ---: | --- |
 | pokemon-yellow | 7424 | 531 | system |
 | tetris-dx | 2560 | match | — |
@@ -113,5 +115,6 @@ is missing; do not infer that the clock caused every difference.
 BLAKE3 reported by Lab for both frozen comparisons:
 
 - Gambatte: `c8d8064c4ffd70f4b17527c4e672a39ffa5de45ec99bb569a1156de60692dd9e`
-- Rust export after timing fixes: `2ecbef08bb2804f933b7885d0c9c91d3840fdd1f72333cf957885bd3bda6636b`
+- Matching Rust export: `99556e3bef2b14c9909579a7b91e679e8072f474729fa2c14736d2abab4341fe`
+- Rust export at `a668834`: `2ecbef08bb2804f933b7885d0c9c91d3840fdd1f72333cf957885bd3bda6636b`
 - Original Rust export: `979262bf1a591bc871ee5b0a32edb8073c446551b83a93cf57911d2b4c40adc9`

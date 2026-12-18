@@ -9,10 +9,11 @@
 //!
 //! The CPU is not halted: it keeps fetching and executing, and OAM reads
 //! return `$FF` while the copy runs. A VRAM source contends only VRAM;
-//! a ROM, cartridge RAM or WRAM source contends addresses below `$FE00`
-//! except VRAM. A conflicting read sees the current OAM byte. A conflicting
+//! DMG shares a bus between the cartridge and WRAM, while CGB separates
+//! them. A conflicting read sees the current OAM byte. A conflicting
 //! write replaces that byte instead of reaching its addressed destination.
 
+use crate::Model;
 use crate::state::{Reader, StateError, StateValue, Writer};
 
 pub const LENGTH: u8 = 0xA0;
@@ -46,7 +47,7 @@ impl Default for OamDma {
 }
 
 impl OamDma {
-    pub(crate) fn post_boot(model: crate::Model) -> Self {
+    pub(crate) fn post_boot(model: Model) -> Self {
         Self {
             register: if model.is_cgb() { 0 } else { 0xff },
             ..Self::default()
@@ -73,11 +74,15 @@ impl OamDma {
     }
 
     /// Whether a CPU access to `address` contends with the running transfer.
-    pub fn conflicts_with(&self, address: u16) -> bool {
+    pub fn conflicts_with(&self, address: u16, model: Model) -> bool {
         let in_vram = (0x8000..=0x9FFF).contains(&address);
         match self.source_page {
             0x80..=0x9F => in_vram,
-            0x00..=0x7F | 0xA0..=0xDF => address < 0xFE00 && !in_vram,
+            0xC0..=0xDF if model.is_cgb() => (0xC000..0xFE00).contains(&address),
+            0x00..=0x7F | 0xA0..=0xDF => {
+                let end = if model.is_cgb() { 0xC000 } else { 0xFE00 };
+                address < end && !in_vram
+            }
             _ => false,
         }
     }
@@ -217,9 +222,9 @@ mod tests {
         dma.start(0x80);
         dma.step();
         dma.step();
-        assert!(dma.conflicts_with(0x8000), "VRAM-sourced copy");
-        assert!(!dma.conflicts_with(0xFDFF), "WRAM is free");
-        assert!(!dma.conflicts_with(0x0000));
+        assert!(dma.conflicts_with(0x8000, Model::Dmg), "VRAM-sourced copy");
+        assert!(!dma.conflicts_with(0xFDFF, Model::Dmg), "WRAM is free");
+        assert!(!dma.conflicts_with(0x0000, Model::Dmg));
         assert_eq!(dma.current_index(), Some(0));
 
         dma.cancel();
@@ -228,12 +233,12 @@ mod tests {
         dma.step();
         assert!(dma.is_blocking());
         assert!(
-            dma.conflicts_with(0xFDFF),
+            dma.conflicts_with(0xFDFF, Model::Dmg),
             "WRAM-sourced copy contends WRAM"
         );
-        assert!(dma.conflicts_with(0x0150), "and ROM");
-        assert!(!dma.conflicts_with(0x8000), "but not VRAM");
-        assert!(!dma.conflicts_with(0xFF80), "nor HRAM");
+        assert!(dma.conflicts_with(0x0150, Model::Dmg), "and ROM");
+        assert!(!dma.conflicts_with(0x8000, Model::Dmg), "but not VRAM");
+        assert!(!dma.conflicts_with(0xFF80, Model::Dmg), "nor HRAM");
     }
 
     #[test]

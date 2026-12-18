@@ -205,8 +205,10 @@ impl Cpu {
             }
             0xD9 => {
                 self.pc = self.pop(bus);
-                bus.idle();
+                // Gambatte enables IME before RETI's final internal cycle.
+                bus.begin_dispatch_window();
                 self.ime = true;
+                bus.idle();
             }
             0xC1 | 0xD1 | 0xE1 | 0xF1 => {
                 let value = self.pop(bus);

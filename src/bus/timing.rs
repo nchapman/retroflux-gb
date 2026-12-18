@@ -114,6 +114,7 @@ impl Bus {
     /// when a request was already pending on entry. Never skip a blit or
     /// the caller's execution horizon to reach a more distant interrupt.
     pub fn halt_until(&mut self, limit: u64) {
+        self.begin_dispatch_window();
         let m_cycle_dots = self.m_cycle_dots().0;
         let until = limit.min(self.window.deadline);
         let dots = if self.interrupts.pending() != 0 || until <= self.dots {
@@ -143,13 +144,24 @@ impl Bus {
     /// interrupts may accumulate but cannot end the stall. Only DMA can
     /// observe another device before the caller regains control.
     pub fn pass_dots(&mut self, dots: u32) {
-        self.synchronize();
         let m_cycle_dots = self.m_cycle_dots().0;
-        debug_assert!(dots.is_multiple_of(m_cycle_dots));
+        assert!(
+            dots.is_multiple_of(m_cycle_dots),
+            "stall must span whole CPU M-cycles"
+        );
+        self.synchronize();
         let mut remaining = dots;
         while remaining != 0 {
             let span = if self.dma.pending() || self.hdma.active() {
                 m_cycle_dots
+            } else if self.interrupts.enabled & crate::interrupt::TIMER != 0 {
+                // Don't merge two timer reloads into one pending bit.
+                let next = self
+                    .timer
+                    .ticks_to_interrupt()
+                    .dots_ceil(self.double_speed)
+                    .0;
+                remaining.min(next).next_multiple_of(m_cycle_dots)
             } else {
                 remaining
             };
@@ -201,9 +213,29 @@ impl Bus {
         self.window.through = self.dots;
         let ticks = elapsed.cpu_ticks(self.double_speed);
         debug_assert!(ticks.0.is_multiple_of(CpuTicks::M_CYCLE.0));
-        self.ppu.advance(elapsed, &mut self.interrupts);
-        self.timer.advance(ticks, &mut self.interrupts);
-        self.serial.advance(ticks, &mut self.interrupts);
+        // Gambatte schedules TIMA at overflow + 3, just before its
+        // reload is visible to the CPU at +4. Memory::event can dispatch
+        // that request before processing the LCD event due at +4.
+        let pending = self.interrupts.pending();
+        let mut requests = super::Interrupts::default();
+        self.timer.advance(ticks, &mut requests);
+        let mut lcd_span = elapsed;
+        if pending == 0 && requests.flagged & self.interrupts.enabled != 0 {
+            // DMG and double-speed CGB can enter HBlank mid-M-cycle.
+            // In double speed the penultimate dot precedes TIMA by one
+            // CPU tick; only the final dot falls after its request.
+            if !self.model.is_cgb() || self.double_speed {
+                self.advance_lcd(Dots(elapsed.0 - 1), &mut requests);
+                lcd_span = Dots(1);
+            }
+            self.first_pending = requests.flagged & self.interrupts.enabled;
+        }
+        self.advance_lcd(lcd_span, &mut requests);
+        self.serial.advance(ticks, &mut requests);
+        // The oracle can acknowledge an older request before processing
+        // a second overdue event. IF remains readable until CPU dispatch.
+        self.repeated_irqs |= pending & requests.flagged;
+        self.interrupts.request(requests.flagged);
         if let Some(rtc) = self.cartridge.rtc_mut() {
             rtc.advance(elapsed);
         }
@@ -221,7 +253,21 @@ impl Bus {
         self.window.deadline = self.next_deadline();
     }
 
+    fn advance_lcd(&mut self, elapsed: Dots, requests: &mut super::Interrupts) {
+        if self.dma.is_blocking() {
+            self.ppu.advance_during_oam_dma(elapsed, requests);
+        } else {
+            self.ppu.advance(elapsed, requests);
+        }
+    }
+
+    pub(crate) fn begin_dispatch_window(&mut self) {
+        self.first_pending = self.interrupts.pending();
+        self.repeated_irqs = 0;
+    }
+
     pub(crate) fn begin_instruction(&mut self) {
+        self.begin_dispatch_window();
         self.defer_hdma = true;
     }
 

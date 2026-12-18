@@ -102,6 +102,8 @@ pub struct Bus {
     hdma: Hdma,
     // Transient: save states are only captured between instructions.
     defer_hdma: bool,
+    first_pending: u8,
+    repeated_irqs: u8,
     model: Model,
     /// CGB registers nothing is mapped to ($FF72-$FF77); plain RAM.
     cgb_unused: [u8; CGB_UNUSED_BYTES],
@@ -140,6 +142,8 @@ impl Bus {
             dma: OamDma::post_boot(model),
             hdma: Hdma::default(),
             defer_hdma: false,
+            first_pending: 0,
+            repeated_irqs: 0,
             model,
             cgb_unused: [0; CGB_UNUSED_BYTES],
             wram: crate::boxed_fill(0),
@@ -218,12 +222,23 @@ impl Bus {
         }
     }
 
+    pub fn is_cgb(&self) -> bool {
+        self.model.is_cgb()
+    }
+
     pub fn interrupts(&self) -> &Interrupts {
         &self.interrupts
     }
 
+    #[cfg(test)]
     pub fn interrupts_mut(&mut self) -> &mut Interrupts {
         &mut self.interrupts
+    }
+
+    pub fn acknowledge_interrupt(&mut self) -> Option<u16> {
+        let vector = self.interrupts.acknowledge(self.first_pending)?;
+        self.interrupts.request(self.repeated_irqs);
+        Some(vector)
     }
 
     /// Complete STOP at the old rate, returning the interruptible wait in
@@ -332,9 +347,12 @@ impl Bus {
     }
 
     fn read_device(&mut self, address: u16) -> u8 {
-        // DIV and TIMA are sampled before this M-cycle's ticks. In
+        // DIV, TIMA, IF and CGB SC are sampled before this M-cycle's ticks. In
         // particular, reading zero on overflow can end with IF set.
-        if TIMER_REGISTERS.contains(&address) {
+        if TIMER_REGISTERS.contains(&address)
+            || address == 0xff0f
+            || (self.model.is_cgb() && address == 0xff02)
+        {
             self.synchronize();
             let value = self.peek(address);
             self.cpu_cycle(Access::Read(address));
@@ -373,9 +391,9 @@ impl Bus {
 
     fn write_device(&mut self, address: u16, value: u8) {
         let write_dot = self.dots;
-        // A falling edge caused by this write can finish reloading
+        // SC schedules from the write start. A timer edge can finish reloading
         // before the CPU decides whether to fetch another opcode.
-        if TIMER_REGISTERS.contains(&address) {
+        if TIMER_REGISTERS.contains(&address) || (self.model.is_cgb() && address == 0xff02) {
             self.synchronize();
             self.poke_at(address, value, write_dot);
             self.idle();
@@ -391,7 +409,7 @@ impl Bus {
             if (0xFE00..=0xFEFF).contains(&address) {
                 return 0xFF;
             }
-            if self.dma.conflicts_with(address)
+            if self.dma.conflicts_with(address, self.model)
                 && let Some(index) = self.dma.current_index()
             {
                 return self.ppu.oam[index];
@@ -402,7 +420,7 @@ impl Bus {
 
     fn poke_at(&mut self, address: u16, value: u8, write_dot: u64) {
         if self.dma.is_blocking() {
-            if self.dma.conflicts_with(address)
+            if self.dma.conflicts_with(address, self.model)
                 && let Some(index) = self.dma.current_index()
             {
                 self.ppu.write_oam_byte(index, value);
@@ -546,7 +564,10 @@ impl Bus {
             0xFF05 => self.timer.write_tima(value),
             0xFF06 => self.timer.write_tma(value),
             0xFF07 => self.timer.write_tac(value, &mut self.interrupts),
-            0xFF0F => self.interrupts.flagged = value & 0x1F,
+            0xFF0F => {
+                self.interrupts.flagged = value & 0x1F;
+                self.begin_dispatch_window();
+            }
             0xFF46 => self.dma.start(value),
             0xFF40 => {
                 let was_enabled = self.ppu.lcd_enabled();
@@ -576,6 +597,11 @@ impl Bus {
                 let mut hdma = core::mem::take(&mut self.hdma);
                 hdma.write_control(self, value);
                 self.hdma = hdma;
+                // An immediate HBlank block advances devices while HDMA is
+                // borrowed out, so its deadline omits the next block.
+                if self.hdma.active() {
+                    self.window = Window::closed(self.dots);
+                }
             }
             0xFF68..=0xFF6B if self.model.is_cgb() => {
                 self.ppu.write(address, value, &mut self.interrupts);

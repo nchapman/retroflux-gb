@@ -335,6 +335,28 @@ fn lcdc_deadline_uses_write_start_even_when_hdma_stalls_the_cycle() {
 }
 
 #[test]
+fn hblank_dma_armed_during_hblank_uses_this_line_until_the_last_cycle() {
+    for double_speed in [false, true] {
+        for immediate in [true, false] {
+            let mut bus = bus(Model::Cgb);
+            bus.double_speed = double_speed;
+            setup_vram_copy(&mut bus);
+            let cycle = bus.m_cycle_dots().0;
+            // HDMA5 lands either two M-cycles or one before line 1.
+            let left = if immediate { 2 * cycle } else { cycle };
+            bus.pass_dots(11 * 456 - 160 - left - cycle);
+            let start = bus.dots();
+            bus.write(0xFF55, 0x81);
+            let stall = if immediate { 32 + cycle } else { 0 };
+            assert_eq!(bus.dots() - start, u64::from(cycle + stall));
+            assert_eq!(bus.peek_raw(0xFF55), u8::from(!immediate));
+            bus.pass_dots(400);
+            assert_eq!(bus.peek_raw(0xFF55), if immediate { 0xFF } else { 0 });
+        }
+    }
+}
+
+#[test]
 fn hblank_dma_copies_one_block_per_visible_line_and_can_be_cancelled() {
     for cancel in [false, true] {
         let mut bus = bus(Model::Cgb);
@@ -370,6 +392,30 @@ fn vram_dma_does_not_wait_for_hblank_with_the_lcd_off() {
         assert_eq!(bus.peek_raw(0x8340), 1);
         assert_eq!(bus.peek_raw(0xFF55), 0xFF);
     }
+}
+
+#[test]
+fn oam_dma_hides_partial_objects_from_the_lcd_scan() {
+    let mut bus = bus(Model::Dmg);
+    bus.poke_raw(0xff40, 0);
+    bus.poke_raw(0xff47, 0);
+    bus.poke_raw(0xff48, 0xff);
+    for i in 0..160 {
+        bus.poke_raw(0xc000 + i, 0);
+        bus.poke_raw(0xfe00 + i, 0);
+    }
+    bus.poke_raw(0xc000, 16);
+    bus.poke_raw(0xc001, 8);
+    bus.poke_raw(0xc002, 1);
+    for i in 0..16 {
+        bus.poke_raw(0x8010 + i, 0xff);
+    }
+    bus.poke_raw(0xff40, 0x93);
+    bus.poke_raw(0xff46, 0xc0);
+    bus.pass_dots(3 * 456);
+    let frame = bus.ppu.frame();
+    assert_eq!(frame[1][0], frame[1][8], "scan during DMA");
+    assert_ne!(frame[2][0], frame[2][8], "scan after DMA");
 }
 
 #[test]
@@ -517,4 +563,98 @@ fn interrupt_registers_mask_their_upper_bits() {
     bus.poke_raw(0xFFFF, 0x00);
     assert_eq!(bus.peek_raw(0xFFFF), 0x00);
     assert_eq!(bus.peek_raw(0xFF0F), 0xE0);
+}
+
+#[test]
+fn cgb_serial_completion_aligns_the_write_start_to_a_half_bit() {
+    // Gambatte schedules from cycleCounter at SC write, not its end.
+    for (control, period) in [(0x81, 512), (0x83, 16)] {
+        for start in [0, 4, 8, 92, 96, 100, 256] {
+            let mut bus = bus(Model::Cgb);
+            bus.pass_dots(start);
+            bus.write(0xff02, control);
+            let end = start + 8 * period - (0x102a0 + start) % (period / 2);
+            bus.pass_dots(end - start - 8);
+            assert_eq!(bus.peek_raw(0xff0f) & 8, 0);
+            bus.idle();
+            assert_eq!(bus.peek_raw(0xff0f) & 8, 8);
+        }
+    }
+}
+
+#[test]
+fn cgb_oam_dma_hides_objects_from_the_lcd_scan_until_the_copy_ends() {
+    let mut bus = bus(Model::Cgb);
+    bus.double_speed = true;
+    bus.poke_raw(0xff40, 0);
+    // A solid black object at x=0 spanning both scans.
+    for i in 0..16 {
+        bus.poke_raw(0x8010 + i, 0xff);
+    }
+    bus.poke_raw(0xff6a, 0x86);
+    bus.poke_raw(0xff6b, 0);
+    bus.poke_raw(0xff6b, 0);
+    for (i, byte) in [17, 8, 1, 0].into_iter().enumerate() {
+        bus.poke_raw(0xc000 + i as u16, byte);
+    }
+    bus.poke_raw(0xff40, 0x93);
+    bus.pass_dots(300);
+    bus.poke_raw(0xff46, 0xc0);
+    bus.pass_dots(1000);
+    assert_eq!(bus.ppu.frame()[1][0], crate::ppu::cgb_to_rgb565(0x7fff));
+    assert_eq!(bus.ppu.frame()[2][0], 0);
+}
+
+#[test]
+fn arming_hdma_in_hblank_keeps_the_next_block_on_the_cpu_deadline() {
+    let mut bus = bus(Model::Cgb);
+    bus.double_speed = true;
+    setup_vram_copy(&mut bus);
+    bus.poke_raw(0xff40, 0);
+    bus.poke_raw(0xff40, 0x91);
+    bus.pass_dots(266);
+    bus.begin_instruction();
+    bus.write(0xff55, 0x81);
+    bus.finish_instruction();
+    assert_eq!(bus.peek_raw(0xff55), 0);
+    // No device access forces synchronization between the two blocks.
+    // From dot 302 the next HDMA edge is 405 dots away.
+    let start = bus.dots();
+    for _ in 0..203 {
+        bus.begin_instruction();
+        bus.idle();
+        bus.finish_instruction();
+    }
+    assert_eq!(bus.dots() - start, 406 + 34);
+    assert_eq!(bus.peek_raw(0xff55), 0xff);
+}
+
+#[test]
+fn completed_vram_dma_keeps_the_advanced_addresses_for_the_next_request() {
+    let mut bus = bus(Model::Cgb);
+    bus.poke_raw(0xff40, 0);
+    bus.poke_raw(0xc0f0, 0x12);
+    bus.poke_raw(0xc120, 0x34);
+    bus.poke_raw(0xff51, 0xc0);
+    bus.poke_raw(0xff52, 0xf0);
+    bus.poke_raw(0xff53, 0x98);
+    bus.poke_raw(0xff54, 0x00);
+    bus.poke_raw(0xff55, 0);
+    bus.poke_raw(0xff52, 0x20);
+    bus.poke_raw(0xff54, 0x40);
+    bus.poke_raw(0xff55, 0);
+    assert_eq!(bus.peek_raw(0x9800), 0x12);
+    assert_eq!(bus.peek_raw(0x9840), 0x34);
+}
+
+#[test]
+fn reading_if_before_a_cgb_mode_zero_request_samples_the_start_of_the_cycle() {
+    let mut bus = bus(Model::Cgb);
+    bus.poke_raw(0xff40, 0);
+    bus.poke_raw(0xff41, 8);
+    bus.poke_raw(0xff40, 0x91);
+    bus.pass_dots(456 + 244);
+    bus.poke_raw(0xff0f, 0);
+    assert_eq!(bus.read(0xff0f) & 2, 0);
+    assert_eq!(bus.read(0xff0f) & 2, 2);
 }

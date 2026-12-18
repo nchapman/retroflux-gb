@@ -238,6 +238,17 @@ fn version_eight_restores_overlapping_dma_during_timer_reload() {
     assert_eq!(resumed.peek_raw(0x8000), 0x5a);
     // Replay now includes Gambatte’s final M-cycle after the HBlank block.
     resumed.save_state(&mut bytes).unwrap();
+    // Check the advanced source and destination, then reconstruct the old
+    // replay image, which cleared both registers on completion.
+    let hdma = timer
+        + crate::timer::Timer::STATE_BYTES
+        + crate::serial::Serial::STATE_BYTES
+        + crate::joypad::Joypad::STATE_BYTES
+        + crate::ppu::Ppu::STATE_BYTES
+        + crate::cartridge::Cartridge::STATE_BYTES
+        + crate::dma::OamDma::STATE_BYTES;
+    assert_eq!(&bytes[hdma..hdma + 4], &[0x10, 0xc0, 0x10, 0]);
+    bytes[hdma..hdma + 4].fill(0);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
         "57090ae8328ae62fe353c1790a8352913c5514e611a0a0acff16fe3df89181da"
@@ -454,4 +465,164 @@ fn frame_presentation_is_not_delayed_by_active_oam_dma() {
     let limit = stepped.dots() + MAX_STEP_DOTS;
     while !stepped.run_one(limit) && stepped.dots() < limit {}
     assert_eq!(batched.dots(), stepped.dots());
+}
+
+#[test]
+fn a_second_timer_request_during_general_dma_survives_interrupt_entry() {
+    for blocks in [2, 4] {
+        let mut gb = guest(Model::Cgb, &[0xe0, 0x55]); // LDH (HDMA5), A
+        gb.cpu.a = blocks - 1;
+        gb.cpu.ime = true;
+        gb.bus.interrupts_mut().enabled = crate::interrupt::TIMER;
+        // With a 16-tick period and TMA=$FC, reload at ticks 68 and 132.
+        gb.bus.write(0xff05, 0xfc);
+        gb.bus.write(0xff06, 0xfc);
+        gb.bus.write(0xff07, 5);
+        gb.run_one(u64::MAX);
+        assert_eq!(gb.cpu.pc, 0x50);
+        assert_eq!(gb.dots(), 12 + 12 + u64::from(blocks) * 32 + 4 + 20);
+        assert_eq!(gb.peek(0xff0f) & crate::interrupt::TIMER != 0, blocks == 4);
+    }
+}
+
+#[test]
+fn a_timer_request_in_the_cgb_wake_cycle_cannot_displace_serial() {
+    let mut gb = guest(Model::Cgb, &[0x76]);
+    gb.cpu.ime = true;
+    gb.bus.write(0xff05, 0xff);
+    gb.bus.write(0xff07, 5);
+    gb.run_one(u64::MAX);
+    assert!(gb.cpu.halted);
+    gb.bus.interrupts_mut().enabled = 0x0c;
+    gb.bus.interrupts_mut().flagged = 0x08;
+    // HALT samples serial at tick 16. TIMA reloads in the wake cycle.
+    gb.run_one(u64::MAX);
+    assert_eq!(gb.dots(), 40);
+    assert_eq!(gb.cpu.pc, 0x58);
+    assert_eq!(gb.peek(0xff0f) & 0x0c, 0x04);
+}
+
+#[test]
+fn enabling_interrupts_keeps_a_timer_reload_in_the_dispatch_cycle() {
+    for code in [&[0xd9][..], &[0xfb, 0xcd, 0, 1]] {
+        let mut gb = guest(Model::Cgb, code);
+        // Set up an already pending timer request and another one on
+        // the last M-cycle of RETI or the CALL following EI.
+        gb.bus.write(0xff05, 0xfe);
+        gb.bus.write(0xff07, 5);
+        gb.bus.interrupts_mut().enabled = crate::interrupt::TIMER;
+        gb.bus.interrupts_mut().flagged = crate::interrupt::TIMER;
+        if code[0] == 0xd9 {
+            gb.bus.pass_dots(12);
+        } else {
+            gb.run_one(u64::MAX);
+        }
+        gb.run_one(u64::MAX);
+        assert_eq!(gb.dots(), 56);
+        assert_eq!(gb.cpu.pc, 0x50);
+        assert_ne!(gb.peek(0xff0f) & crate::interrupt::TIMER, 0);
+    }
+}
+
+#[test]
+fn a_reload_during_the_reti_pop_still_merges_with_an_older_request() {
+    let mut gb = guest(Model::Cgb, &[0xd9]);
+    gb.bus.write(0xff05, 0xfe);
+    gb.bus.write(0xff07, 5);
+    gb.bus.interrupts_mut().enabled = crate::interrupt::TIMER;
+    gb.bus.interrupts_mut().flagged = crate::interrupt::TIMER;
+    gb.bus.pass_dots(16);
+    gb.run_one(u64::MAX);
+    assert_eq!(gb.cpu.pc, 0x50);
+    assert_eq!(gb.peek(0xff0f) & crate::interrupt::TIMER, 0);
+}
+
+#[test]
+fn reti_dispatches_pending_requests_before_the_last_idle_cycle() {
+    // LYC=1 requests STAT at dot 452. Gambatte vectors to the pending
+    // timer if that edge lands in RETI's idle cycle, but to STAT if it
+    // has already arrived when the return address has been popped.
+    for (delay, vector, pending) in [(436, 0x50, 2), (440, 0x48, 4)] {
+        let mut gb = guest(Model::Dmg, &[0xd9]);
+        gb.cpu.sp = 0xd000;
+        gb.bus.write(0xff40, 0);
+        gb.bus.write(0xff45, 1);
+        gb.bus.write(0xff41, 0x40);
+        gb.bus.write(0xffff, 6);
+        gb.bus.write(0xff0f, 4);
+        gb.bus.write(0xff40, 0x91);
+        for _ in 0..delay / 4 {
+            gb.bus.idle();
+        }
+        gb.run_cycles(1);
+        assert_eq!(gb.cpu.pc, vector);
+        assert_eq!(gb.bus.interrupts().pending(), pending);
+    }
+}
+
+#[test]
+fn dmg_hblank_before_the_reload_dot_beats_the_timer() {
+    // LCD starts at tick 128. The pending timer is visible at tick 376.
+    // Gambatte fetches the STAT vector for HBlank at 374 or 375, and
+    // the timer vector at 376 or later, all at the same instruction end.
+    for (scroll, vector) in [(0, 0x48), (1, 0x48), (2, 0x50), (3, 0x50)] {
+        let mut gb = guest(
+            Model::Dmg,
+            &[
+                0xf3, 0xaf, 0xe0, 0x40, // DI, LCD off
+                0x3e, scroll, 0xe0, 0x43, 0x3e, 8, 0xe0, 0x41, // SCX, HBlank interrupt
+                0x3e, 6, 0xea, 0xff, 0xff, 0xaf, 0xe0, 0x0f, // IE=STAT|timer, IF=0
+                0x3e, 0x91, 0, 0, 0xe0, 0x40, // two NOPs, enable LCD
+                0x3e, 0xf3, 0xe0, 5, 0x3e, 5, 0xe0, 7, // TIMA=243, TAC=5
+                0xfb, 0, 0x18, 0xfd, // EI, loop
+            ],
+        );
+        gb.run_cycles(400);
+        assert_eq!(gb.cpu.pc, vector, "SCX={scroll}");
+    }
+}
+
+#[test]
+fn timer_reload_and_line_compare_in_one_instruction_follow_event_order() {
+    // The LCD enable write lands at tick 124 or 128. LYC=1 then
+    // requests STAT at 580 or 584; TIMA reload is visible at 584.
+    // Gambatte's bus trace fetches the vectors at 608 and 612.
+    for (padding, end, vector, pending) in [(2, 608, 0x48, 4), (3, 612, 0x50, 2)] {
+        let mut code = vec![
+            0xf3, 0xaf, 0xe0, 0x40, // DI, LCD off
+            0x3e, 1, 0xe0, 0x45, 0x3e, 0x40, 0xe0, 0x41, // LYC=1, coincidence interrupt
+            0x3e, 6, 0xea, 0xff, 0xff, 0xaf, 0xe0, 0x0f, // IE=STAT|timer, IF=0
+            0x3e, 0x91,
+        ];
+        code.extend(vec![0; padding]);
+        code.extend([
+            0xe0, 0x40, 0x3e, 0xe6, 0xe0, 5, // enable LCD, TIMA=230
+            0x3e, 5, 0xe0, 7, 0xfb, 0, 0x18, 0xfd, // TAC=5, EI, loop
+        ]);
+        let mut gb = guest(Model::Dmg, &code);
+        gb.run_cycles(end);
+        assert_eq!(gb.cpu.pc, vector);
+        assert_eq!(gb.bus.interrupts().pending(), pending);
+    }
+}
+
+#[test]
+fn cgb_halt_with_a_pending_request_charges_the_wake_cycle() {
+    for ime in [false, true] {
+        let mut gb = guest(Model::Cgb, &[0x76, 0x04]); // HALT; INC B
+        gb.bus.write(0xffff, 1);
+        gb.bus.write(0xff0f, 1);
+        gb.cpu.ime = ime;
+        let start = gb.dots();
+        gb.run_cycles(1);
+        assert_eq!(gb.dots() - start, if ime { 28 } else { 8 });
+        assert!(!gb.cpu.halted);
+        assert!(!gb.cpu.halt_bug);
+        if ime {
+            assert_eq!(gb.cpu().pc, 0x40);
+        } else {
+            gb.run_cycles(4);
+            assert_eq!(gb.cpu().pc, 0x102);
+        }
+    }
 }

@@ -764,3 +764,21 @@ fn corrupt_timers_are_rejected() {
         assert_eq!(result, Err(StateError::Corrupt), "bytes {offsets:?}");
     }
 }
+
+#[test]
+fn envelope_trigger_samples_the_skip_window_two_ticks_ahead() {
+    // The window spans the last two ticks of step 5 through step 6
+    // except its last two ticks. The clock itself stays on step 7.
+    for (before_clock, expected) in [(4099, 7), (4098, 8), (3, 8), (2, 7), (1, 7)] {
+        let mut apu = powered();
+        ticks(&mut apu, 8 * u32::from(STEP_TICKS) - before_clock);
+        for (envelope, trigger) in [(NR12, NR14), (NR22, NR24), (NR42, NR44)] {
+            apu.write(envelope, 0x81);
+            apu.write(trigger, 0x80);
+        }
+        ticks(&mut apu, before_clock);
+        assert_eq!(apu.square1.volume, expected, "{before_clock} ticks before");
+        assert_eq!(apu.square2.volume, expected, "{before_clock} ticks before");
+        assert_eq!(apu.noise.volume, expected, "{before_clock} ticks before");
+    }
+}

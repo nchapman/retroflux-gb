@@ -6,7 +6,7 @@ use crate::ppu::{Fifo, render};
 
 impl Ppu {
     /// Fast-render a sprite-free, window-free CGB Drawing phase from
-    /// `dot == OAM_SCAN_DOTS` through `hblank_irq_dot() - 1` using
+    /// `dot == OAM_SCAN_DOTS` through `hblank_dot` using
     /// `render_cgb_span`, while leaving every internal FIFO and fetcher field
     /// byte-for-byte identical to the dot pipeline.
     pub(super) fn try_render_cgb_drawing_no_sprites(
@@ -21,10 +21,7 @@ impl Ppu {
             return false;
         }
         let fine_scroll = self.scx & 7;
-        let scroll_delay =
-            u16::from(fine_scroll).next_multiple_of(crate::ppu::HBLANK_DELAY_QUANTUM);
-        let expected_hblank = OAM_SCAN_DOTS + DRAW_DOTS + scroll_delay;
-        let target_dot = expected_hblank;
+        let target_dot = self.cgb_hblank_dot(u16::from(fine_scroll), 0, false);
         if end < target_dot {
             return false;
         }
@@ -32,7 +29,7 @@ impl Ppu {
         self.dot = OAM_SCAN_DOTS + 1;
         self.mode = Mode::Drawing;
         self.evaluate_stat(interrupts);
-        self.hblank_dot = expected_hblank;
+        self.hblank_dot = target_dot;
 
         // Render all 160 pixels directly into the scanline buffer.
         let line = usize::from(self.line);
@@ -99,6 +96,9 @@ impl Ppu {
         self.fetch_delay = 0;
         self.dot = target_dot;
         self.evaluate_line_as(Mode::Hblank, interrupts);
+        if self.hdma_dot() <= target_dot {
+            self.hdma_request = true;
+        }
         #[cfg(feature = "stats")]
         {
             self.work.fast_tiles += (WIDTH / TILE_PIXELS) as u64;
@@ -115,7 +115,7 @@ impl Ppu {
         let bgp = if self.lcdc & LCDC_BG_ENABLE != 0 {
             self.bgp
         } else {
-            0
+            (self.bgp & 3) * 0x55
         };
         let (shades, colors) = dmg_palette_lut(bgp, self.dmg_palette[0]);
         let (map_base, map_row, tile_row) = self.active_map_coords();
@@ -257,8 +257,8 @@ impl Ppu {
             self.dmg_pixels
                 .as_mut()
                 .expect("DMG renderer requires a shade buffer")[line_idx]
-                .fill(0);
-            self.frame[line_idx].fill(self.dmg_palette[0][0]);
+                .fill(self.bgp & 3);
+            self.frame[line_idx].fill(self.dmg_palette[0][usize::from(self.bgp & 3)]);
             if win_active {
                 self.window_line = self.window_line.wrapping_add(1);
             }
@@ -739,11 +739,11 @@ impl Ppu {
         let line = usize::from(self.line);
         let columns = start..start + TILE_PIXELS;
         let colors = if let Some(indices) = &mut self.dmg_pixels {
-            // Disabled DMG background is mapped shade zero, regardless of BGP.
+            // With the background disabled, every tile color selects BGP entry zero.
             let bgp = if self.lcdc & LCDC_BG_ENABLE != 0 {
                 self.bgp
             } else {
-                0
+                (self.bgp & 3) * 0x55
             };
             let shades = pixels.map(|bg| (bgp >> (bg.shade * 2)) & 3);
             indices[line][columns.clone()].copy_from_slice(&shades);

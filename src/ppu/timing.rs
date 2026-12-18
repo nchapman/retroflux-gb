@@ -55,7 +55,8 @@ fn add_cgb_sprite_penalty(
     waits: &mut [u8; LINE_TILES as usize + 1],
     sprite_dots: &mut u16,
 ) {
-    if (x as usize) < WIDTH + OAM_X_OFFSET as usize {
+    // Mode 0 is predicted at X=166. Do not count a last-pixel sprite.
+    if (x as usize) < WIDTH + OAM_X_OFFSET as usize - 1 {
         let sx = x + fine_scroll;
         let wait = &mut waits[usize::from(sx) / TILE_PIXELS];
         *wait = (*wait).max(super::MAX_SPRITE_WAIT_DOTS.saturating_sub(sx % TILE_PIXELS as u8));
@@ -137,6 +138,8 @@ impl Ppu {
             self.last_pre_draw_dot() + 1
         } else if self.dot < self.hblank_irq_dot() {
             self.hblank_irq_dot().min(line_irq_dot)
+        } else if self.dot < self.hdma_dot() && self.hdma_dot() < self.hblank_dot {
+            self.hdma_dot().min(line_irq_dot)
         } else if self.dot < self.hblank_dot {
             self.hblank_dot.min(line_irq_dot)
         } else if self.dot == self.hblank_dot || self.pixel_x < WIDTH as u8 {
@@ -145,6 +148,12 @@ impl Ppu {
             self.dot + 1
         } else {
             line_irq_dot
+        };
+        let oam = self.oam_irq_dot();
+        let deadline_dot = if self.dot < oam {
+            deadline_dot.min(oam)
+        } else {
+            deadline_dot
         };
         u32::from(deadline_dot.saturating_sub(self.dot).max(1))
     }
@@ -161,11 +170,15 @@ impl Ppu {
         }
     }
 
-    /// Exact CGB HBlank dot for the current visible line during OAM scan,
+    /// Lower bound on the CGB HBlank dot for the current visible line during OAM scan,
     /// assuming no intervening OAM, LCDC, SCX or window writes.
     fn peek_cgb_hblank_dot(&self) -> u16 {
+        // A window can shorten sprite waits by restarting the tile grid.
+        // Recheck at the earliest HBlank once drawing has latched the stalls.
+        if self.lcdc & LCDC_WIN_ENABLE != 0 && (self.window_triggered || self.wy == self.line) {
+            return OAM_SCAN_DOTS + DRAW_DOTS;
+        }
         let fine_scroll = self.scx & 7;
-        let scroll_delay = u16::from(fine_scroll).next_multiple_of(super::HBLANK_DELAY_QUANTUM);
         let mut sprite_dots = 0u16;
         let mut waits = [0u8; LINE_TILES as usize + 1];
         let mut count = self.sprite_count;
@@ -210,9 +223,8 @@ impl Ppu {
         }
         if count > 0 {
             sprite_dots += waits.into_iter().map(u16::from).sum::<u16>();
-            sprite_dots -= sprite_dots % super::HBLANK_DELAY_QUANTUM;
         }
-        OAM_SCAN_DOTS + DRAW_DOTS + scroll_delay + sprite_dots
+        OAM_SCAN_DOTS + DRAW_DOTS + u16::from(fine_scroll) + sprite_dots
     }
 
     /// Positive lower bound on dots to the next VBlank or STAT interrupt,
@@ -239,7 +251,9 @@ impl Ppu {
         }
         if self.stat & STAT_OAM_INT != 0 {
             if self.line < VISIBLE_LINES {
-                let target = if self.dot < line_irq_dot {
+                let target = if self.dot < self.oam_irq_dot() {
+                    self.oam_irq_dot()
+                } else if self.dot < line_irq_dot {
                     line_irq_dot
                 } else {
                     DOTS_PER_LINE
@@ -250,20 +264,16 @@ impl Ppu {
             }
         }
         if self.stat & STAT_HBLANK_INT != 0 {
-            let min_next = if self.model.is_cgb() {
-                OAM_SCAN_DOTS + DRAW_DOTS
-            } else {
-                OAM_SCAN_DOTS + DRAW_DOTS - self.irq_lead
-            };
+            let min_next = OAM_SCAN_DOTS + DRAW_DOTS - self.hblank_lead();
             if self.line < VISIBLE_LINES {
                 let hblank_irq = if self.mode == Mode::OamScan && !self.brief_hblank {
                     if self.model.is_cgb() {
-                        self.peek_cgb_hblank_dot()
+                        self.peek_cgb_hblank_dot() - self.hblank_lead()
                     } else {
                         min_next
                     }
                 } else if self.brief_hblank {
-                    min_next - u16::from(self.model.is_cgb())
+                    min_next
                 } else {
                     self.hblank_irq_dot()
                 };
@@ -307,7 +317,13 @@ impl Ppu {
                 next_dot + 6 < u32::from(self.hblank_dot)
             }
             Mode::Drawing => next_dot <= u32::from(self.hblank_irq_dot()),
-            Mode::Hblank => !self.brief_hblank && self.dot > self.hblank_dot && next_dot < line_end,
+            Mode::Hblank => {
+                // In double speed an unrounded sprite wait may outlast
+                // the HBlank transition by up to three dots.
+                !self.brief_hblank
+                    && self.dot >= self.hblank_dot + super::HBLANK_DELAY_QUANTUM
+                    && next_dot < line_end
+            }
             Mode::Vblank => {
                 self.line >= VISIBLE_LINES
                     && self.line < LINE_COUNT - 1
@@ -385,7 +401,7 @@ impl Ppu {
         // Leave the LY/window latch, line 153 comparison, interrupt lead
         // and line rollover to the single-dot clock (except the common
         // drained-HBlank and dot-0..4 fast paths below).
-        let last_batch_dot = DOTS_PER_LINE - self.irq_lead - 1;
+        let last_batch_dot = DOTS_PER_LINE - super::NORMAL_IRQ_LEAD_DOTS - 1;
         while dots != 0 {
             if self.dot == 0 && dots >= u32::from(DOTS_PER_LINE) {
                 if self.line < VISIBLE_LINES - 1
@@ -492,9 +508,9 @@ impl Ppu {
                 let win_x = if !self.window_active
                     && self.window_triggered
                     && self.lcdc & LCDC_WIN_ENABLE != 0
-                    && self.wx <= (WIDTH as u8 - 1) + WX_OFFSET
+                    && self.line_wx() <= (WIDTH as u8 - 1) + WX_OFFSET
                 {
-                    self.wx.saturating_sub(WX_OFFSET)
+                    self.line_wx().saturating_sub(WX_OFFSET)
                 } else {
                     WIDTH as u8
                 };
@@ -572,8 +588,8 @@ impl Ppu {
             || (!self.window_active
                 && self.window_triggered
                 && self.lcdc & LCDC_WIN_ENABLE != 0
-                && self.wx <= (WIDTH as u8 - 1) + WX_OFFSET
-                && self.wx.saturating_sub(WX_OFFSET) == self.pixel_x)
+                && self.line_wx() <= (WIDTH as u8 - 1) + WX_OFFSET
+                && self.line_wx().saturating_sub(WX_OFFSET) == self.pixel_x)
         {
             return false;
         }
@@ -608,7 +624,7 @@ impl Ppu {
         {
             return false;
         }
-        let fine_scroll = self.scx & 7;
+        let fine_scroll = self.latched_fine.unwrap_or(self.scx & 7);
         // One full tile fetch (8 dots) pushes tile 0 and discards its first
         // pixel on dot 8; the remaining `fine_scroll - 1` discards run while
         // the fetcher begins tile 1.
@@ -764,7 +780,7 @@ impl Ppu {
             max_tiles = max_tiles.min((room / TILE_PIXELS as i16) as u8);
         }
         if !self.window_active && self.window_triggered && self.lcdc & LCDC_WIN_ENABLE != 0 {
-            let win_x = self.wx.saturating_sub(WX_OFFSET);
+            let win_x = self.line_wx().saturating_sub(WX_OFFSET);
             if win_x >= self.pixel_x {
                 max_tiles = max_tiles.min((win_x - self.pixel_x) / TILE_PIXELS as u8);
             }

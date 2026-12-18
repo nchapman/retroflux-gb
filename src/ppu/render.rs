@@ -352,17 +352,29 @@ impl Fetcher {
                 if step == Step::Map {
                     self.read_map(vram, layout, map_row, cgb);
                 }
+                // DMG Tile::f2 and f4 sample the planes two dots earlier
+                // than the corresponding CGB fetch steps.
+                if !cgb {
+                    self.low = vram(0, self.tile_address(layout, tile_row));
+                }
                 self.step = Some(Step::Low);
                 None
             }
             Step::Low => {
-                self.low = vram(self.tile_bank(), self.tile_address(layout, tile_row));
+                let address = self.tile_address(layout, tile_row);
+                if cgb {
+                    self.low = vram(self.tile_bank(), address);
+                } else {
+                    self.high = vram(0, address + 1);
+                }
                 self.step = Some(Step::High);
                 None
             }
             Step::High => {
-                let address = self.tile_address(layout, tile_row);
-                self.high = vram(self.tile_bank(), address + 1);
+                if cgb {
+                    let address = self.tile_address(layout, tile_row);
+                    self.high = vram(self.tile_bank(), address + 1);
+                }
                 self.step = Some(Step::Push);
                 None
             }
@@ -457,6 +469,11 @@ pub struct SpriteFetcher {
 pub const SPRITE_FETCH_DOTS: u8 = 6;
 
 impl SpriteFetcher {
+    pub fn start_dmg(&mut self, sprite: Sprite, wait: u8) {
+        self.start(sprite, false);
+        self.dots += wait;
+    }
+
     pub fn start(&mut self, sprite: Sprite, cgb: bool) {
         self.dots = SPRITE_FETCH_DOTS;
         self.sprite = sprite;
@@ -743,7 +760,12 @@ impl SpriteFetcher {
         self.low = reader.get()?;
         self.high = reader.get()?;
         self.cgb = reader.get()?;
-        if self.dots > SPRITE_FETCH_DOTS {
+        let wait = if self.cgb {
+            0
+        } else {
+            super::MAX_SPRITE_WAIT_DOTS
+        };
+        if self.dots > SPRITE_FETCH_DOTS + wait {
             return Err(StateError::Corrupt);
         }
         Ok(())
@@ -809,7 +831,7 @@ mod tests {
             );
         }
         let mut bytes = [0; SpriteFetcher::STATE_BYTES];
-        bytes[0] = SPRITE_FETCH_DOTS + 1;
+        bytes[0] = SPRITE_FETCH_DOTS + super::super::MAX_SPRITE_WAIT_DOTS + 1;
         assert_eq!(
             SpriteFetcher::default().load(&mut Reader::new(&bytes)),
             Err(StateError::Corrupt)

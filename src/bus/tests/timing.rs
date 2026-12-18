@@ -193,7 +193,7 @@ fn hblank_stall_does_not_reopen_an_invalidated_window() {
 }
 
 #[test]
-fn rom_fetch_observes_the_first_and_last_contended_dma_cycles() {
+fn wram_dma_contends_rom_only_on_dmg() {
     for model in [Model::Dmg, Model::Cgb] {
         let mut bus = bus(model);
         for offset in 0..crate::dma::LENGTH {
@@ -202,7 +202,8 @@ fn rom_fetch_observes_the_first_and_last_contended_dma_cycles() {
         bus.write(0xff46, 0xc0);
         assert_eq!(bus.read(0x4000), 0);
         for byte in 1..=crate::dma::LENGTH {
-            assert_eq!(bus.read(0x4000), byte);
+            assert_eq!(bus.read(0x4000), if model.is_cgb() { 0 } else { byte });
+            assert_eq!(bus.peek(0xFDFF), byte);
         }
         assert_eq!(bus.read(0x4000), 0);
     }
@@ -239,4 +240,48 @@ fn non_barrier_reads_observe_dma_contention_and_hblank_stalls() {
     }
     assert!(normal.dots() - start_dots > span_m_cycles as u64 * NORMAL_DOTS_PER_M_CYCLE);
     assert_settled_eq(&mut normal, &mut eager);
+}
+
+#[test]
+fn cgb_cartridge_dma_leaves_work_ram_writable() {
+    let mut bus = bus(Model::Cgb);
+    bus.write(0xff46, 0x40);
+    bus.idle();
+    bus.write(0xc000, 0x52);
+    assert_eq!(bus.ppu.oam[0], 0);
+    assert_eq!(bus.read(0xe000), 0x52);
+}
+
+#[test]
+#[should_panic(expected = "stall must span whole CPU M-cycles")]
+fn reject_a_partial_stall_before_rounding_timer_deadlines() {
+    let mut bus = bus(Model::Dmg);
+    bus.poke_raw(0xffff, TIMER);
+    bus.pass_dots(6);
+}
+
+#[test]
+fn double_speed_hblank_can_precede_tima_within_one_machine_cycle() {
+    // LCD starts at dot 6. Fine scroll puts the STAT edge at dot 257
+    // or 258, either side of TIMA's request at CPU tick 515.
+    for (scroll, vector, pending) in [(1, 0x48, TIMER), (2, 0x50, STAT)] {
+        let mut b = bus(Model::Cgb);
+        b.double_speed = true;
+        b.poke_raw(LCDC, 0);
+        b.poke_raw(0xff41, 8);
+        b.poke_raw(0xff43, scroll);
+        b.pass_dots(6);
+        b.poke_raw(LCDC, LCD_ON);
+        b.pass_dots(242);
+        b.poke_raw(TIMA, 0xff);
+        b.poke_raw(TAC, FAST_TIMER);
+        b.poke_raw(IF, 0);
+        b.poke_raw(0xffff, STAT | TIMER);
+        b.pass_dots(8);
+        assert_eq!(b.interrupts().pending(), 0);
+        b.idle();
+        assert_eq!(b.interrupts().pending(), STAT | TIMER);
+        assert_eq!(b.acknowledge_interrupt(), Some(vector));
+        assert_eq!(b.interrupts().pending(), pending);
+    }
 }

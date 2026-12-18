@@ -273,12 +273,7 @@ impl GameBoy {
             }
             // HALT wakes on any pending interrupt, even with IME clear.
             if self.bus.interrupts().pending() != 0 {
-                // Gambatte charges one more CPU M-cycle to wake the CGB.
-                if self.model.is_cgb() {
-                    self.bus.idle();
-                }
-                self.cpu.halted = false;
-                self.cpu.switch_wait = 0;
+                self.cpu.wake(&mut self.bus);
             }
         } else {
             self.cpu.step(&mut self.bus);
@@ -290,7 +285,7 @@ impl GameBoy {
         }
         if !self.cpu.halted
             && self.cpu.ime
-            && let Some(vector) = self.bus.interrupts_mut().acknowledge()
+            && let Some(vector) = self.bus.acknowledge_interrupt()
         {
             self.cpu.service_interrupt(&mut self.bus, vector);
         }

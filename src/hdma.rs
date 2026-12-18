@@ -80,6 +80,9 @@ impl Hdma {
             self.finish();
         } else if bus.ppu.lcd_enabled() {
             self.active = true;
+            if bus.ppu.in_hdma_period(bus.m_cycle_dots().0 as u16) {
+                self.hblank(bus);
+            }
         } else {
             // With the LCD off there is no HBlank to wait for: one block goes
             // out now and the transfer is done.
@@ -111,7 +114,10 @@ impl Hdma {
     }
 
     fn finish(&mut self) {
-        *self = Self::default();
+        // HDMA1-4 keep the advanced addresses. The next request may
+        // rewrite only the low bytes, including after a page carry.
+        self.active = false;
+        self.remaining = IDLE & 0x7f;
     }
 
     /// Copy `blocks` blocks, spending the time the hardware takes. The

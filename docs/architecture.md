@@ -56,13 +56,17 @@ For another system, reuse the [verification approach](porting.md), not these con
   hanging the host; this is a safety limit, not an observed Gambatte match.
 - **Interrupt entry at presentation.** The LCDC write cycle separates
   VBlank entry and exit interrupts from the readable mode changes. Keep
-  the line-144 OAM pulse with the VBlank and mode-1 STAT requests. Regular OAM requests also
-  lead the readable mode on both models, but only CGB adds an M-cycle
-  of HALT wake time. A VBlank dispatch due at presentation must
+  the DMG line-144 OAM pulse with the VBlank and mode-1 STAT requests.
+  CGB skips that pulse. Regular OAM requests lead the readable mode on
+  both models. CGB selects the interrupt before spending an extra
+  M-cycle waking from HALT. A VBlank dispatch due at presentation must
   push the return address in this step, before the next handler fetch.
 - **Double speed.** The PPU and HDMA stay on the base clock (the bus steps in
   4-dot units normally, 2 at double speed) while the CPU, timer, serial and
   OAM DMA run at the CPU rate.
+- **OAM DMA.** During the copy the LCD sees disabled memory, not
+  partially updated objects. DMG cartridge and WRAM transfers contend
+  on the same bus from the CPU's perspective. CGB separates them.
 - **HDMA.** 32 dots per block plus one CPU M-cycle per request.
   HBlank DMA runs one block per visible line through a PPU request flag.
   A request during an instruction waits until it retires, before interrupt
