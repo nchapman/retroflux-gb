@@ -257,11 +257,10 @@ target/release/examples/rft --output "$dir/port.rft" "$@"
 Repeat with `--bus-events` instead of `--instructions`. For CGB change the model,
 ROM and movie together. Pass `--from-frame N` to both writers to trace a
 window after replaying the prefix. The adapter doesn't inherit core options;
-the selected colour settings don't affect CPU execution. The native writer uses
-`Movie::open_with_mapper` and the export's direct eight-button mapping, even
-in the prefix. The reference still applies Gambatte's turbo and opposite
-direction rules. X/Y and opposing directions are useful for testing that
-difference, not for isolating unrelated CPU or rendering errors.
+the selected colour settings don't affect CPU execution. Both writers apply the
+default input rules in the prefix and the selected window: X/Y pulse A/B
+for two steps on and two off, and opposing directions cancel. Use the
+default input options when comparing traces.
 
 An untaken conditional branch can produce a different bus stream even
 when the next instruction matches: Gambatte may skip the displacement read.

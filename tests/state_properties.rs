@@ -123,6 +123,30 @@ fn rejected_foreign_timeline_cannot_change_subsequent_execution() {
 }
 
 #[test]
+fn gba_startup_signature_is_only_for_color_games_and_survives_reset() {
+    let mut gb = GameBoy::new(&cartridge(0), ModelPreference::Auto).unwrap();
+    assert_eq!(gb.cpu().bc, 0x0013);
+    gb.set_option(MODEL_OPTION, "GBA").unwrap();
+    assert_eq!(gb.model(), Model::Cgb);
+    assert_eq!(gb.cpu().bc, 0x0113);
+    gb.run_cycles(2000);
+    let elapsed = gb.dots();
+    gb.set_option(MODEL_OPTION, "GBA").unwrap();
+    assert_eq!(gb.dots(), elapsed);
+    gb.reset();
+    assert_eq!(gb.cpu().bc, 0x0113);
+    gb.set_option(MODEL_OPTION, "Auto").unwrap();
+    assert_eq!(gb.cpu().bc, 0x0013);
+    let mut dmg = cartridge(0);
+    dmg[0x143] = 0;
+    dmg[0x14d] = dmg[0x14d].wrapping_add(0x80);
+    let mut gb = GameBoy::new(&dmg, ModelPreference::Auto).unwrap();
+    gb.set_option(MODEL_OPTION, "GBA").unwrap();
+    assert_eq!(gb.model(), Model::Dmg);
+    assert_eq!(gb.cpu().bc, 0x0013);
+}
+
+#[test]
 fn invalid_ram_codes_and_model_options_are_not_silently_defaulted() {
     for code in 6..=u8::MAX {
         assert_eq!(

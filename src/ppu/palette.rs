@@ -46,6 +46,15 @@ pub(crate) fn find(name: &str) -> Option<Palette> {
         .map(|&(_, colors)| colors)
 }
 
+/// All non-GBC palettes resolve to named presets, including SGB title
+/// matches. Only the GBC title table also supplies unnamed palettes.
+pub(crate) fn is_gbc(palette: &Palette) -> bool {
+    PRESETS
+        .iter()
+        .find(|(_, colors)| colors == palette)
+        .is_none_or(|(name, _)| name.starts_with("GBC"))
+}
+
 // Gambatte's PACK15_1 rounds rather than truncating each RGB888 component.
 const fn color(rgb: u32) -> u16 {
     const fn five(c: u32) -> u16 {
@@ -150,3 +159,15 @@ const PRESETS: [(&str, Palette); 51] = [
 
 #[cfg(test)]
 mod tests;
+
+#[test]
+fn gbc_detection_follows_the_resolved_palette() {
+    for (name, colors) in PRESETS {
+        assert_eq!(is_gbc(&colors), name.starts_with("GBC"), "{name}");
+    }
+    let auto = |title: &[u8]| Colorization::Auto.resolve(title, DEFAULT);
+    assert!(is_gbc(&auto(b"BALLOON KID")));
+    assert!(!is_gbc(&auto(b"KIRBY DREAM LAND")));
+    assert!(!is_gbc(&auto(b"")));
+    assert!(is_gbc(&Colorization::Auto.resolve(b"", title::P012)));
+}

@@ -15,6 +15,13 @@ The [current format](../src/state.rs) uses `retroflux-state` for fixed-width lit
 | `6..38` | BLAKE3 digest of the entire uncompressed ROM, not just its header |
 | `38..40` | Remaining STOP wait in M-cycles (`u16`); zero outside a timed wait. Earlier v8 writers reserved this word. |
 
+The v8 joypad section keeps its three-byte size. The unused bits around
+P14/P15 and above the two four-button rows hold X/Y turbo phases. Earlier
+images with zero spare bits start both at the beginning of the pulse.
+The repeat period is a host choice, not part of the image. Display filters
+also belong to the host: restoring clears blending history, so disable
+blending for frame-exact video replay.
+
 In v8, a DMG scroll write can now leave the tile fetcher with a latched map
 entry (tag 5). Older readers accepted that tag only on CGB and can reject
 such a mid-fetch image. Object fetches on both models can have up to eleven

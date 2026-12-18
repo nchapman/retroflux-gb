@@ -49,6 +49,7 @@ pub struct Joypad {
     /// Bits as last written to $FF00.
     select: u8,
     pub buttons: Buttons,
+    pub(crate) input: crate::sdk::Input,
 }
 
 impl Default for Joypad {
@@ -57,12 +58,19 @@ impl Default for Joypad {
     fn default() -> Self {
         Self {
             select: 0x00,
+            input: crate::sdk::Input::default(),
             buttons: Buttons::EMPTY,
         }
     }
 }
 
 impl Joypad {
+    pub(crate) fn reset(&mut self) {
+        self.select = 0;
+        self.buttons = Buttons::EMPTY;
+        self.input.reset();
+    }
+
     pub fn read(&self) -> u8 {
         let p14 = self.select & 0x10 != 0;
         let p15 = self.select & 0x20 != 0;
@@ -102,22 +110,56 @@ impl Joypad {
     pub const STATE_BYTES: usize = 3 * u8::SIZE;
 
     pub fn save(&self, writer: &mut Writer<'_>) {
-        writer.put(self.select);
-        writer.put(self.buttons.actions);
-        writer.put(self.buttons.directions);
+        // v8 reserves six bits around P14/P15 and four above each row.
+        // Store the two seven-bit repeat phases without growing the image.
+        let [a, b] = self.input.phases();
+        writer.put(self.select | (a >> 4) | ((b & 0x10) >> 1) | ((b & 0x60) << 1));
+        writer.put((self.buttons.actions & 15) | (a << 4));
+        writer.put((self.buttons.directions & 15) | (b << 4));
     }
 
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
-        self.select = reader.get()?;
-        self.buttons.actions = reader.get()?;
-        self.buttons.directions = reader.get()?;
-        Ok(())
+        let select = reader.get::<u8>()?;
+        let actions = reader.get::<u8>()?;
+        let directions = reader.get::<u8>()?;
+        self.select = select & 0x30;
+        self.buttons.actions = actions & 15;
+        self.buttons.directions = directions & 15;
+        let a = (actions >> 4) | ((select & 7) << 4);
+        let b = (directions >> 4) | ((select & 8) << 1) | ((select & 0xc0) >> 1);
+        self.input.restore_phases(a, b)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v8_preserves_both_long_turbo_phases_and_the_guest_rows() {
+        use crate::TURBO_PERIOD_OPTION;
+        let mut pad = Joypad::default();
+        pad.input.set(TURBO_PERIOD_OPTION, "120");
+        pad.select = 0x20;
+        pad.buttons = Buttons {
+            actions: 7,
+            directions: 11,
+        };
+        for (a, b) in [(0, 0), (1, 119), (119, 0), (97, 82), (47, 63)] {
+            pad.input.restore_phases(a, b).unwrap();
+            let mut bytes = [0; Joypad::STATE_BYTES];
+            pad.save(&mut Writer::new(&mut bytes));
+            if a == 0 && b == 0 {
+                assert_eq!(bytes, [0x20, 7, 11]);
+            }
+            let mut restored = Joypad::default();
+            restored.input.set(TURBO_PERIOD_OPTION, "120");
+            restored.load(&mut Reader::new(&bytes)).unwrap();
+            assert_eq!(restored.input.phases(), [a, b]);
+            assert_eq!(restored.buttons, pad.buttons);
+            assert_eq!(restored.read(), pad.read());
+        }
+    }
 
     #[test]
     fn unselected_rows_read_as_one_and_selected_buttons_drive_zero() {

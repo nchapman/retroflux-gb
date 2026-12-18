@@ -110,7 +110,7 @@ impl Probe {
     }
 }
 
-/// Open a recording using the same eight joypad buttons as the SDK adapter.
+/// Open a recording using the default SDK input settings, including turbo during pre-roll.
 ///
 /// `first` is the first step to **record**, counting from one. Playback still
 /// starts at step one. The ROM must be the exact image used by the movie.
@@ -120,8 +120,9 @@ impl Probe {
 /// Returns an I/O error for an unreadable or invalid recording, mismatched
 /// content or a starting step outside the movie.
 pub fn open_movie(path: &std::path::Path, rom: &[u8], first: u32) -> io::Result<Recording> {
+    let mut input = crate::sdk::Input::default();
     Recording::open_with_mapper(path, rom, first, |mask| {
-        let buttons = Buttons::from(retroflux_sdk::Joypad(mask));
+        let buttons = input.map(retroflux_sdk::Joypad(mask));
         buttons.actions | (buttons.directions << 4)
     })
 }

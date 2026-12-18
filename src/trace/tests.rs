@@ -366,7 +366,7 @@ fn native_movie_uses_export_controls_including_pre_roll() {
     assert_eq!(&reference.buttons()[..5], [3, 3, 0, 0, 0]);
     assert_eq!(
         native.buttons(),
-        [0xf0, 0xf0, 0xf0, 0xf0, 0, 1, 2, 4, 8, 16, 32, 64, 128]
+        [3, 3, 0, 0, 0, 1, 2, 4, 8, 16, 32, 64, 128]
     );
     let header = |m: &Recording| m.header(Format::Bus, Model::Dmg, 1);
     assert_eq!(header(&native), header(&reference));

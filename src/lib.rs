@@ -97,7 +97,11 @@ pub use joypad::Buttons;
 pub use machine::{CpuState, GameBoy};
 pub use model::{Model, ModelPreference};
 pub use ppu::{DMG_SHADES, HEIGHT, WIDTH};
-pub use sdk::{COLORIZATION_OPTION, MODEL_OPTION, PALETTE_OPTION, RTC_OPTION};
+pub use sdk::{
+    BLENDING_OPTION, COLOR_CORRECTION_OPTION, COLORIZATION_OPTION, CORRECTION_MODE_OPTION,
+    DARK_FILTER_OPTION, FRONTLIGHT_OPTION, MODEL_OPTION, OPPOSING_DIRECTIONS_OPTION,
+    PALETTE_OPTION, RTC_OPTION, TURBO_PERIOD_OPTION,
+};
 pub use state::StateError;
 
 /// Base-clock dots per second, independent of CGB CPU speed.

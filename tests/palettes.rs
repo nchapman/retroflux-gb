@@ -53,7 +53,7 @@ fn switching_title_modes_recolors_sprites_and_preserves_the_manual_choice() {
         .find(|o| o.key == COLORIZATION)
         .unwrap();
     assert_eq!(option.default, "Manual");
-    assert_eq!(option.values, ["Manual", "Auto", "GBC", "SGB"]);
+    assert_eq!(option.values, ["Manual", "Auto", "GBC", "SGB", "Disabled"]);
     let mut gb = GameBoy::new(&titled_stripes(b"ZELDA\0ignored"), ModelPreference::Auto).unwrap();
     gb.run_cycles(2 * DOTS_PER_FRAME as u32);
     assert_eq!(gb.frame()[0][..4], DMG_SHADES);
@@ -169,6 +169,65 @@ fn a_live_palette_change_recolors_background_and_both_sprite_palettes_without_re
     gb.reset();
     gb.run_cycles(2 * DOTS_PER_FRAME as u32);
     assert_eq!(gb.frame()[0], line);
+}
+
+#[test]
+fn disabled_dmg_colorization_matches_grayscale_without_gbc_only_correction() {
+    use retroflux_gb::COLOR_CORRECTION_OPTION;
+    let mut host = TestHost::<GameBoy>::load(Content::Bytes(&stripes())).unwrap();
+    host.session()
+        .set_option(PALETTE, "GBC - Grayscale")
+        .unwrap();
+    host.run_frames(3).unwrap();
+    let gray = host.video.last_frame().unwrap().data.to_vec();
+    host.session()
+        .set_option(COLOR_CORRECTION_OPTION, "GBC only")
+        .unwrap();
+    host.run_frames(1).unwrap();
+    assert!(host.video.last_frame().unwrap().data != gray);
+    host.session().set_option(COLORIZATION, "Disabled").unwrap();
+    host.run_frames(1).unwrap();
+    assert!(host.video.last_frame().unwrap().data == gray);
+}
+
+#[test]
+fn sdk_display_options_follow_the_active_palette_without_changing_machine_state() {
+    use retroflux_gb::{BLENDING_OPTION, COLOR_CORRECTION_OPTION, DARK_FILTER_OPTION};
+    let mut host = TestHost::<GameBoy>::load(Content::Bytes(&stripes())).unwrap();
+    host.run_frames(3).unwrap();
+    let raw = host.video.last_frame().unwrap().data.to_vec();
+    let checkpoint = host.capture_state().unwrap();
+    host.session()
+        .set_option(COLOR_CORRECTION_OPTION, "GBC only")
+        .unwrap();
+    assert!(host.capture_state().unwrap() == checkpoint);
+    host.run_frames(1).unwrap();
+    assert!(host.video.last_frame().unwrap().data == raw);
+    host.session().set_option(PALETTE, "GBC - Blue").unwrap();
+    host.run_frames(1).unwrap();
+    let corrected = host.video.last_frame().unwrap().data.to_vec();
+    host.session()
+        .set_option(COLOR_CORRECTION_OPTION, "Disabled")
+        .unwrap();
+    host.run_frames(1).unwrap();
+    assert!(host.video.last_frame().unwrap().data != corrected);
+    host.session().set_option(PALETTE, "GB - DMG").unwrap();
+    host.session().set_option(DARK_FILTER_OPTION, "25").unwrap();
+    host.run_frames(1).unwrap();
+    assert!(host.video.last_frame().unwrap().data != raw);
+    host.session().set_option(DARK_FILTER_OPTION, "0").unwrap();
+    host.session()
+        .set_option(BLENDING_OPTION, "Simple")
+        .unwrap();
+    host.restore_state(&checkpoint).unwrap();
+    host.run_frames(1).unwrap();
+    let first = host.video.last_frame().unwrap().data.to_vec();
+    assert!(first != raw);
+    host.run_frames(1).unwrap();
+    assert!(host.video.last_frame().unwrap().data == raw);
+    host.restore_state(&checkpoint).unwrap();
+    host.run_frames(1).unwrap();
+    assert!(host.video.last_frame().unwrap().data == first);
 }
 
 #[test]

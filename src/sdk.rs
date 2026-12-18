@@ -15,10 +15,21 @@ use crate::{
 };
 use retroflux_sdk::{
     AvInfo, Button, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
-    InputDescriptor, Joypad, Pixels, Step,
+    InputDescriptor, Joypad, Step,
 };
 
+mod color;
+mod input;
 mod rtc;
+mod video;
+
+pub use color::{
+    COLOR_CORRECTION_OPTION, CORRECTION_MODE_OPTION, DARK_FILTER_OPTION, FRONTLIGHT_OPTION,
+};
+pub(crate) use input::Input;
+pub use input::{OPPOSING_DIRECTIONS_OPTION, TURBO_PERIOD_OPTION};
+pub use video::BLENDING_OPTION;
+pub(crate) use video::Video;
 
 /// Cartridge clock policy for SDK playback: "Real time" (default) or "Emulated".
 pub const RTC_OPTION: &str = "retroflux_gb_rtc";
@@ -33,7 +44,7 @@ pub const PALETTE_OPTION: &str = "retroflux_gb_palette";
 /// Changing the resolved model rebuilds the machine at cartridge entry.
 pub const MODEL_OPTION: &str = "retroflux_gb_model";
 const MODEL_OPTION_DEFAULT: &str = ModelPreference::AUTO_KEY;
-const MODEL_INFO: &str = "Auto follows the cartridge header; DMG and CGB force a console model.";
+const MODEL_INFO: &str = "Auto follows the header. DMG and CGB force a model. GBA enables Advance extras in supported Color games, not GBA cartridges.";
 
 impl GameBoy {
     fn update_palette(&mut self) {
@@ -41,6 +52,15 @@ impl GameBoy {
             .colorization
             .resolve(self.bus.cartridge.internal_title(), self.manual_palette);
         self.bus.ppu.set_dmg_palette(colors);
+        self.update_colors();
+    }
+
+    fn update_colors(&mut self) {
+        self.video.update_colors(
+            self.model().is_cgb()
+                || (!matches!(self.colorization, palette::Colorization::Disabled)
+                    && palette::is_gbc(&self.bus.ppu.dmg_palette())),
+        );
     }
 
     /// Import the host's current bytes, including changes since a restore.
@@ -104,6 +124,13 @@ impl Emulator for GameBoy {
             default: REAL_TIME,
             values: &[REAL_TIME, EMULATED],
         },
+        color::OPTIONS[0],
+        color::OPTIONS[1],
+        color::OPTIONS[2],
+        color::OPTIONS[3],
+        video::OPTION,
+        input::OPTIONS[0],
+        input::OPTIONS[1],
     ];
 
     const OPTION_METADATA: &'static [retroflux_sdk::OptionMetadata] = &[
@@ -115,7 +142,7 @@ impl Emulator for GameBoy {
         },
         retroflux_sdk::OptionMetadata {
             key: COLORIZATION_OPTION,
-            info: "Auto chooses a GBC or SGB palette by cartridge title. GBC and SGB use only that system's table. Does not affect CGB mode.",
+            info: "Disabled uses grayscale. Auto chooses a GBC or SGB palette by cartridge title. GBC and SGB use only that system's table. Does not affect CGB mode.",
             category: "",
             labels: &[],
         },
@@ -131,6 +158,13 @@ impl Emulator for GameBoy {
             category: "",
             labels: &[],
         },
+        color::METADATA[0],
+        color::METADATA[1],
+        color::METADATA[2],
+        color::METADATA[3],
+        video::METADATA,
+        input::METADATA[0],
+        input::METADATA[1],
     ];
 
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[
@@ -174,6 +208,16 @@ impl Emulator for GameBoy {
             control: Button::Right.control(),
             description: "Right",
         },
+        InputDescriptor {
+            port: 0,
+            control: Button::X.control(),
+            description: "Turbo A",
+        },
+        InputDescriptor {
+            port: 0,
+            control: Button::Y.control(),
+            description: "Turbo B",
+        },
     ];
 
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
@@ -205,11 +249,17 @@ impl Emulator for GameBoy {
         };
         self.pull_persistence(frame, now);
         self.bus.external_rtc = now.is_some();
-        let prefix = self.advance_frame(frame.joypad(0).into());
+        let buttons = self.bus.joypad.input.map(frame.joypad(0));
+        let before = self.dots();
+        let prefix = self.advance_frame(buttons);
         self.bus.external_rtc = false;
         // Redraw even for a duplicate: the host's last image may belong
         // to a different timeline after restoring a snapshot.
-        frame.present(Pixels::Rgb565(self.frame()));
+        let duplicate = before == self.dots();
+        let pixels = self
+            .video
+            .render(self.bus.ppu.frame().as_flattened(), duplicate);
+        frame.present_rgb565(pixels, WIDTH as u32, HEIGHT as u32, WIDTH)?;
         let audio_result = {
             let (head, tail) = self.bus.flush_audio_slices();
             [prefix.as_slice(), head, tail]
@@ -270,7 +320,32 @@ impl Emulator for GameBoy {
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
         let invalid = || format!("{value:?} is not a {key} choice");
         match key {
-            MODEL_OPTION => self.select_model(ModelPreference::parse(value).ok_or_else(invalid)?),
+            MODEL_OPTION => {
+                let previous = self.model();
+                self.select_model(ModelPreference::parse(value).ok_or_else(invalid)?);
+                if previous != self.model() {
+                    self.update_colors();
+                }
+            }
+            BLENDING_OPTION => {
+                if !self.video.set_blending(value) {
+                    return Err(invalid().into());
+                }
+            }
+            COLOR_CORRECTION_OPTION
+            | CORRECTION_MODE_OPTION
+            | FRONTLIGHT_OPTION
+            | DARK_FILTER_OPTION => {
+                if !self.video.colors.set(key, value) {
+                    return Err(invalid().into());
+                }
+                self.update_colors();
+            }
+            OPPOSING_DIRECTIONS_OPTION | TURBO_PERIOD_OPTION => {
+                if !self.bus.joypad.input.set(key, value) {
+                    return Err(invalid().into());
+                }
+            }
             RTC_OPTION => {
                 self.emulated_rtc = match value {
                     REAL_TIME => false,
@@ -292,7 +367,7 @@ impl Emulator for GameBoy {
     }
 }
 
-// Playback and native movie traces must apply the same P1 mapping.
+// Raw eight-button conversion. SDK playback and movie traces apply Input policy on top.
 impl From<Joypad> for Buttons {
     fn from(pad: Joypad) -> Self {
         Self {

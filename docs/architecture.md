@@ -40,6 +40,37 @@ For another system, reuse the [verification approach](porting.md), not these con
   with case and spaces preserved. The 38 additional GBC palettes are
   title-only; the manual menu still has 51 choices.
 
+## SDK and libretro options
+
+Use these case-sensitive keys with `--set-option 'key=value'`. The same
+[definitions](../src/sdk.rs) drive native SDK and libretro sessions.
+
+| Key | Default | Other choices and behavior |
+| --- | --- | --- |
+| `retroflux_gb_model` | Auto | DMG or CGB forces a model. GBA follows the header and starts Color games with B=1 to unlock Advance extras. It doesn't emulate GBA cartridges. Changing the resolved hardware or signature restarts the game. |
+| `retroflux_gb_colorization` | Manual | Auto, GBC, SGB (see above), or Disabled for plain grayscale. |
+| `retroflux_gb_palette` | GB - DMG | The [51 presets](../src/ppu/palette.rs). |
+| `retroflux_gb_color_correction` | Disabled | GBC only (Color games and GBC palettes) or Always. Unlike Gambatte's GBC only default, raw colors remain the comparison baseline. |
+| `retroflux_gb_correction_mode` | Accurate | Fast uses integer color mixing instead of simulating the LCD. |
+| `retroflux_gb_frontlight` | Central | Above Screen or Below Screen, for Accurate correction. |
+| `retroflux_gb_dark_filter` | 0 | 5–50 in steps of 5. Darkens bright colors even with correction off. |
+| `retroflux_gb_mix_frames` | Disabled | Simple averages adjacent frames for flicker transparency. LCD Ghosting uses four past frames; LCD Ghosting (Fast) uses a running average. |
+| `retroflux_gb_turbo_period` | 4 | 4–120 frontend steps per X (turbo A) or Y (turbo B) cycle, or Disabled. Each press starts independently, on for half the period rounded down, capped at 15 steps. |
+| `retroflux_gb_opposing_directions` | Disabled | Enabled passes through left+right and up+down. By default each pair cancels. |
+| `retroflux_gb_rtc` | Real time | Emulated for [deterministic recordings](save-states.md#cartridge-clocks). |
+
+For old recordings that relied on raw input, disable turbo and enable
+opposing directions. Direct `GameBoy::set_buttons` still takes the two raw
+button rows. Color correction, darkening and blending affect only presented
+frames, not `GameBoy::frame()` or emulated memory. For exact video replay
+from checkpoints, disable blending: display history clears on reset and
+restore. See [snapshot policy](save-states.md).
+
+Compared with [the pinned Gambatte options](https://github.com/libretro/gambatte-libretro/blob/c29be25df4e65241cb91830f138e2ef93a4cbdbd/libgambatte/libretro/libretro_core_options.h),
+audio is fixed to sinc, and boot ROMs, link networking, rumble output,
+custom palette files and the TWB64 and PixelShift packs aren't supported.
+The current SDK has no rumble callback.
+
 ## Step boundaries and interrupts
 
 - **Frontend steps.** Playback and movie tracing stop at the first instruction

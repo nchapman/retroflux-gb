@@ -58,10 +58,12 @@ pub struct GameBoy {
     pub(crate) cpu: Cpu,
     pub(crate) bus: Bus,
     // Host choices, not snapshot state. The PPU holds the resolved colors.
+    pub(crate) video: crate::sdk::Video,
     pub(crate) emulated_rtc: bool,
     pub(crate) colorization: Colorization,
     pub(crate) manual_palette: palette::Palette,
     model: Model,
+    gba_signature: bool,
     // Host observation metadata, not emulated state. Keep both view sizes
     // fixed across reset, restore and live model changes.
     ram_layout: OnceLock<Model>,
@@ -150,6 +152,7 @@ impl GameBoy {
             return Err(StateError::Corrupt);
         }
         reader.finish()?;
+        restored.video.reset();
         *self = restored;
         Ok(())
     }
@@ -166,9 +169,12 @@ impl GameBoy {
     pub fn new(bytes: &[u8], preference: ModelPreference) -> Result<Self, HeaderError> {
         let cartridge = Cartridge::parse(bytes)?;
         let model = preference.resolve(cartridge.header.cgb_flag);
+        let gba_signature = model.is_cgb() && preference == ModelPreference::Gba;
         Ok(Self {
-            cpu: Cpu::post_boot(model),
+            gba_signature,
+            cpu: Self::startup_cpu(model, gba_signature),
             bus: Bus::new(cartridge, model),
+            video: crate::sdk::Video::default(),
             emulated_rtc: false,
             colorization: Colorization::Manual,
             manual_palette: palette::DEFAULT,
@@ -299,27 +305,41 @@ impl GameBoy {
         self.bus.set_buttons(buttons);
     }
 
+    // Without firmware, Gambatte's GBA mode only changes B on CGB startup.
+    fn startup_cpu(model: Model, gba_signature: bool) -> Cpu {
+        let mut cpu = Cpu::post_boot(model);
+        cpu.b = u8::from(gba_signature);
+        cpu
+    }
+
     /// Rebuild the machine for a different model, keeping the cartridge.
     fn rebuild(&mut self, model: Model) {
         let cartridge = self.bus.cartridge.clone();
         self.model = model;
-        self.cpu = Cpu::post_boot(model);
+        self.cpu = Self::startup_cpu(model, self.gba_signature);
         let palette = self.bus.ppu.dmg_palette();
+        let mut input = self.bus.joypad.input.clone();
+        input.reset();
         self.bus = Bus::new(cartridge, model);
+        self.bus.joypad.input = input;
+        self.video.reset();
         self.bus.ppu.set_dmg_palette(palette);
         self.frame_lead = 0;
     }
 
     pub(crate) fn select_model(&mut self, preference: ModelPreference) {
         let model = preference.resolve(self.bus.cartridge.header.cgb_flag);
-        if model != self.model {
+        let gba_signature = model.is_cgb() && preference == ModelPreference::Gba;
+        if model != self.model || self.gba_signature != gba_signature {
+            self.gba_signature = gba_signature;
             self.rebuild(model);
         }
     }
 
     pub(crate) fn reset_machine(&mut self) {
-        self.cpu = Cpu::post_boot(self.model);
+        self.cpu = Self::startup_cpu(self.model, self.gba_signature);
         self.bus.reset();
+        self.video.reset();
         self.frame_lead = 0;
     }
 

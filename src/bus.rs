@@ -95,7 +95,7 @@ pub struct Bus {
     interrupts: Interrupts,
     timer: Timer,
     pub(crate) serial: Serial,
-    joypad: Joypad,
+    pub(crate) joypad: Joypad,
     pub(crate) ppu: Ppu,
     pub(crate) cartridge: Cartridge,
     /// The SDK has already supplied elapsed seconds for this frame.
@@ -665,7 +665,7 @@ impl Bus {
     pub fn reset(&mut self) {
         self.apu = Apu::new(self.model);
         self.apu_through = self.dots;
-        self.joypad = Joypad::default();
+        self.joypad.reset();
         self.ppu.reset();
         self.window = Window::closed(self.dots);
         self.blit = BlitClock::post_boot(self.model, self.dots);

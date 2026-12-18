@@ -394,8 +394,7 @@ fn exported_core_matches_native_frame_by_frame() {
     }
     pair.check_input(&[(Button::A, 8), (Button::Up, 4)], [0xDE, 0xEB, 0xCA, 0xFF]);
     pair.check_input(&[(Button::Up, 4)], [0xDF, 0xEB, 0xCB, 0xFF]);
-    // The native trace mapper must see this same raw chord as all four
-    // directions, not Gambatte's turbo A/B and cancelled directions.
+    // Both direction pairs cancel; X and Y pulse A and B together.
     pair.check_input(
         &[
             (Button::X, 9),
@@ -405,8 +404,20 @@ fn exported_core_matches_native_frame_by_frame() {
             (Button::Left, 6),
             (Button::Right, 7),
         ],
-        [0xDF, 0xE0, 0xC0, 0xFF],
+        [0xDC, 0xEF, 0xCC, 0xFF],
     );
+    let turbo = &[(Button::X, 9), (Button::Y, 1)];
+    pair.check_input(turbo, [0xDC, 0xEF, 0xCC, 0xFF]);
+    let mid_pulse = pair.native.capture_state().unwrap();
+    pair.check_input(turbo, released);
+    pair.check_input(turbo, released);
+    pair.native.restore_state(&mid_pulse).unwrap();
+    pair.session
+        .restore_state(&mut pair.exported.host(), &mid_pulse)
+        .unwrap();
+    pair.check_input(turbo, released);
+    pair.check_input(turbo, released);
+    pair.check_input(turbo, [0xDC, 0xEF, 0xCC, 0xFF]);
     pair.check_input(&[], released);
     pair.run(150);
     assert!(
