@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc"
+  ],
+  "cases": [
+    {
+      "id": "pokemon-gold",
+      "goal": "Play Pokemon - Gold Version. Confirm new game with A, finish name with Start, advance dialogue with A, explore bedroom and go downstairs.",
+      "fast": false,
+      "content": "roms/Pokemon - Gold Version (USA, Europe) (SGB Enhanced) (GB Compatible).zip",
+      "recording": "recordings/pokemon-gold.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 4454,
+          "label": "Moved to right of bedroom table after intro, uncontrolled host clock"
+        }
+      ]
+    },
+    {
+      "id": "pokemon-crystal",
+      "goal": "Play Pokemon - Crystal Version. New game. Always confirm with A. Start finishes name. Advance dialogue and walk right to bedroom stairs.",
+      "fast": false,
+      "content": "roms/Pokemon - Crystal Version (USA, Europe) (Rev 1).zip",
+      "recording": "recordings/pokemon-crystal.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 4301,
+          "label": "Moved right in upstairs bedroom after introduction"
+        },
+        {
+          "frame": 4659,
+          "label": "Walked around table to bottom right corner; host clock not controlled"
+        }
+      ]
+    }
+  ]
+}

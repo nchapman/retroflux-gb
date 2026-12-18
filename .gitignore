@@ -15,6 +15,7 @@ mise.local.toml
 *.srm
 *.rtc
 *.rfm
+*.rfr
 *.rft
 *.state*
 .retroflux/

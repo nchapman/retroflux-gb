@@ -1,0 +1,301 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc"
+  ],
+  "cases": [
+    {
+      "id": "tetris",
+      "goal": "Play Tetris. Start one player, default level. Rotate with A, move pieces sideways and drop with Down to score.",
+      "fast": true,
+      "content": "roms/Tetris (World) (Rev 1).zip",
+      "recording": "recordings/tetris.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2304,
+          "label": "Dropped pieces into tall central stack for score 27"
+        }
+      ]
+    },
+    {
+      "id": "super-mario-land",
+      "goal": "Play Super Mario Land. Start World 1-1 and collect coins. Jump right over enemies and pipes.",
+      "fast": false,
+      "content": "roms/Super Mario Land (World) (Rev 1).zip",
+      "recording": "recordings/super-mario-land.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 672,
+          "label": "Jumped past pipes and collected one coin for 100 before later pause"
+        }
+      ]
+    },
+    {
+      "id": "super-mario-land-2",
+      "goal": "Play Super Mario Land 2 - 6 Golden Coins. Choose file A by jumping under leftmost block A. Do not hit CLEAR. In level jump right and collect coins.",
+      "fast": false,
+      "content": "roms/Super Mario Land 2 - 6 Golden Coins (USA, Europe) (Rev 2).zip",
+      "recording": "recordings/super-mario-land-2.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2074,
+          "label": "Jumped past pipe and hit block for third coin"
+        }
+      ]
+    },
+    {
+      "id": "zelda",
+      "goal": "Play Legend of Zelda, The - Link's Awakening. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Legend of Zelda, The - Link's Awakening (USA, Europe) (Rev 2).zip",
+      "recording": "recordings/zelda.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 5376,
+          "label": "Crossed room to speak with Tarin by table"
+        }
+      ]
+    },
+    {
+      "id": "pokemon-red",
+      "goal": "Play Pokemon - Red Version. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Pokemon - Red Version (USA, Europe) (SGB Enhanced).zip",
+      "recording": "recordings/pokemon-red.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 5107,
+          "label": "Interacted with bedroom SNES after closing options"
+        }
+      ]
+    },
+    {
+      "id": "kirbys-dream-land",
+      "goal": "Play Kirby's Dream Land. Enter the first level. Run right, jump over obstacles with right+A and attack with right+B. Collect items.",
+      "fast": true,
+      "content": "roms/Kirby's Dream Land (USA, Europe).zip",
+      "recording": "recordings/kirbys-dream-land.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 1536,
+          "label": "Green Greens past IN doorway with score 2000"
+        },
+        {
+          "frame": 2918,
+          "label": "Encounter with bomb throwing opponent"
+        }
+      ]
+    },
+    {
+      "id": "kirbys-dream-land-2",
+      "goal": "Play Kirby's Dream Land 2. Enter door ONE above the slope. Walk LEFT until touching wall then enter open door with Up. Inside stage run right and inhale enemies.",
+      "fast": false,
+      "content": "roms/Kirby's Dream Land 2 (USA, Europe) (SGB Enhanced).zip",
+      "recording": "recordings/kirbys-dream-land-2.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2048,
+          "label": "Inflated flight over Grass Land hub between doors"
+        },
+        {
+          "frame": 2835,
+          "label": "Exhaled air projectile in flight above door 2; no stage entry"
+        }
+      ]
+    },
+    {
+      "id": "wario-land",
+      "goal": "Play Wario Land - Super Mario Land 3. Jump onto FILE A, enter with Down. Select Rice Beach with A, run right and attack.",
+      "fast": false,
+      "content": "roms/Wario Land - Super Mario Land 3 (World).zip",
+      "recording": "recordings/wario-land.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 3409,
+          "label": "Jumped over barrels in Rice Beach after entering first course"
+        }
+      ]
+    },
+    {
+      "id": "donkey-kong",
+      "goal": "Play Donkey Kong. Enter the first level. Run right, jump over obstacles with right+A and attack with right+B. Collect items.",
+      "fast": false,
+      "content": "roms/Donkey Kong (Japan, USA) (En) (SGB Enhanced).zip",
+      "recording": "recordings/donkey-kong.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2304,
+          "label": "Jump in barrel stage with four lives"
+        },
+        {
+          "frame": 2918,
+          "label": "Respawn with three lives"
+        }
+      ]
+    },
+    {
+      "id": "metroid-2",
+      "goal": "Play Metroid II - Return of Samus. Enter the first level. Run right, jump over obstacles with right+A and attack with right+B. Collect items.",
+      "fast": false,
+      "content": "roms/Metroid II - Return of Samus (World).zip",
+      "recording": "recordings/metroid-2.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 1382,
+          "label": "Moved from ship into cave and lost energy"
+        },
+        {
+          "frame": 2765,
+          "label": "Reached bridge between rock walls"
+        }
+      ]
+    },
+    {
+      "id": "dr-mario",
+      "goal": "Play Dr. Mario. Press Start repeatedly for one player, accept default settings. Match colors and clear viruses with the capsules.",
+      "fast": false,
+      "content": "roms/Dr. Mario (World) (Rev 1).zip",
+      "recording": "recordings/dr-mario.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 1536,
+          "label": "Cleared one virus, score 200 and three remaining"
+        }
+      ]
+    },
+    {
+      "id": "castlevania-2",
+      "goal": "Play Castlevania II - Belmont's Revenge. Enter the first level. Run right, jump over obstacles with right+A and attack with right+B. Collect items.",
+      "fast": false,
+      "content": "roms/Castlevania II - Belmont's Revenge (USA, Europe).zip",
+      "recording": "recordings/castlevania-2.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 3072,
+          "label": "Traversed castle corridor past bats to raised platform"
+        }
+      ]
+    },
+    {
+      "id": "contra",
+      "goal": "Play Contra - The Alien Wars. Start first mission, fire repeatedly with B or A and dodge enemies.",
+      "fast": false,
+      "content": "roms/Contra - The Alien Wars (USA) (SGB Enhanced).zip",
+      "recording": "recordings/contra.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 384,
+          "label": "Shooting upward at turret"
+        },
+        {
+          "frame": 2432,
+          "label": "Running and firing right toward enemy soldiers"
+        }
+      ]
+    },
+    {
+      "id": "gradius",
+      "goal": "Play Gradius - The Interstellar Assault. Start first mission, fire repeatedly with B or A and dodge enemies.",
+      "fast": false,
+      "content": "roms/Gradius - The Interstellar Assault (USA).zip",
+      "recording": "recordings/gradius.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 1408,
+          "label": "Ship firing among asteroids"
+        }
+      ]
+    },
+    {
+      "id": "f1-race",
+      "goal": "Play F-1 Race. Select first race. Hold A to accelerate, steer around bends. Race past competitors.",
+      "fast": false,
+      "content": "roms/F-1 Race (World) (Rev 1).zip",
+      "recording": "recordings/f1-race.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 1971,
+          "label": "Accelerated to 280 on first straight"
+        },
+        {
+          "frame": 2330,
+          "label": "Off track on first bend"
+        }
+      ]
+    },
+    {
+      "id": "wave-race",
+      "goal": "Play Wave Race. Select first race. Hold A to accelerate, steer around bends. Race past competitors.",
+      "fast": false,
+      "content": "roms/Wave Race (USA, Europe).zip",
+      "recording": "recordings/wave-race.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 3046,
+          "label": "Steered away from course boundary with right and accelerator"
+        }
+      ]
+    },
+    {
+      "id": "final-fantasy-adventure",
+      "goal": "Play Final Fantasy Adventure. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Final Fantasy Adventure (USA).zip",
+      "recording": "recordings/final-fantasy-adventure.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2957,
+          "label": "Attacked arena monster with sword, seven HP remaining"
+        }
+      ]
+    },
+    {
+      "id": "sword-of-hope",
+      "goal": "Play Sword of Hope, The. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Sword of Hope, The (USA).zip",
+      "recording": "recordings/sword-of-hope.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 5376,
+          "label": "Used Move to travel from Oldman House to Mill Room"
+        }
+      ]
+    },
+    {
+      "id": "prehistorik-man",
+      "goal": "Play Prehistorik Man. Wait for logos and title. Confirm play and jump right through stage one.",
+      "fast": false,
+      "content": "roms/Prehistorik Man (USA, Europe).zip",
+      "recording": "recordings/prehistorik-man.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2318,
+          "label": "Jumped between stone ledges above enemies"
+        }
+      ]
+    }
+  ]
+}

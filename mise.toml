@@ -103,6 +103,23 @@ run = "sh tools/gameplay.sh transitions"
 description = "Verify ownership and cold transfer at discovered save changes on reviewed suites"
 run = "sh tools/gameplay.sh saves"
 
+[tasks."suite:rtc"]
+description = "Run live Gold and Crystal diagnostics (uncontrolled clock; requires jq)"
+run = "GB_SUITE=cgb-v2 sh tools/gameplay.sh rtc"
+
+[tasks."suite:recordings"]
+description = "Compare both v2 recording suites (19 DMG and 31 CGB)"
+run = """
+status=0
+for route in v2:full cgb-v2:full cgb-v2:rtc; do
+    GB_SUITE=${route%:*} sh tools/gameplay.sh "${route#*:}" || {
+        result=$?
+        if [ "$result" -gt "$status" ]; then status=$result; fi
+    }
+done
+exit "$status"
+"""
+
 [tasks."suite:full"]
 description = "Compare all frozen gameplay against the release export"
 run = "sh tools/gameplay.sh full"

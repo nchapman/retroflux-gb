@@ -1,6 +1,6 @@
 # Game Boy gameplay parity
 
-Both frozen suites [now match](../../ROADMAP.md#what-weve-demonstrated).
+Both v1 suites [now match](../../ROADMAP.md#what-weve-demonstrated).
 The baseline sections below preserve the original failures for diagnosis.
 For another system, see [how to choose and verify routes](../../docs/porting.md#start-before-the-port-can-boot).
 
@@ -21,6 +21,50 @@ Exit **0** means the selected cases matched, **1** means a difference, **2**
 means blocked or invalid. Only `full` measures the whole suite. Both full locks must match pinned
 Gambatte for acceptance. `verify` includes shorter generated oracle probes;
 `check` needs neither external games nor the oracle.
+
+## 50-game recording suites (v2)
+
+The [DMG plan](v2.json) covers 19 titles and the [Color plan](cgb-v2.json)
+covers 29 more, plus two [live RTC diagnostics](cgb-rtc.json). They are additional diagnostics, not replacements for the
+11 v1 release cases. Use sibling Retroflux Lab `2c936b8` with `.rfr` support
+or a compatible build. The port itself needs no recording reader for these
+tasks: Lab feeds identical inputs to the two libretro workers.
+
+```sh
+mise run suite:recordings                         # 48 frozen + 2 live (requires jq)
+mise run suite:rtc                                # just Gold and Crystal
+GB_SUITE=v2 mise run suite:fast                   # Tetris and Kirby
+GB_SUITE=cgb-v2 mise run suite:case -- mario-golf
+GB_SUITE=cgb-v2 mise run suite:full -- --json > target/cgb-v2.json
+```
+
+For a fresh setup, follow the [private corpus steps](#install-the-private-corpus)
+with `GB_SUITE=v2` or `GB_SUITE=cgb-v2`. Install that plan's exact `.rfr`
+files under `.retroflux/gameplay/$GB_SUITE/recordings/` instead of `movies/`.
+Use the named archives under `roms/` (Game Boy for v2, Game Boy Color for
+cgb-v2). Color also needs `dmg-roms/` for Pokémon Yellow. `suite:inspect`
+can link both collections under `RETROFLUX_GB_ROMS` automatically. Review
+its report before `suite:freeze`. The [DMG pins](v2.sha256) and
+[Color pins](cgb-v2.sha256) cover the plan and local lock, including content
+and recording identities. Never regenerate a reviewed route in place.
+
+The decision player started from power-on. Goals and available buttons
+varied between attempts; the selected recordings are not one unattended
+batch. Milestones describe observed play, not success at the goal. Some
+routes include long introductions, pauses or deaths. Crystal's selected
+inputs were rechecked without model delays after a live timing divergence.
+Gold and Crystal changed between Gambatte inspection and freeze. Install
+both under `cgb-v2/recordings/` alongside the 29 frozen Color cases. Their
+[checksums](cgb-rtc.sha256) pin inputs directly, not oracle observations.
+`suite:rtc` compares the two cores live with the same four channels. A
+match or difference is diagnostic only: deterministic verification is
+blocked until both clocks are controlled. `suite:recordings` tries all
+three groups and returns nonzero on any difference or execution error.
+
+Like v1, compare video, audio, AV metadata and system RAM with the port's
+normal settings. `suite:transitions` requires reset and full-context replay
+on all 19 or 29 frozen routes. `suite:saves` coverage thresholds and the native
+`.rfm` benchmark remain v1-only.
 
 ## CGB baseline
 

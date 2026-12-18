@@ -16,8 +16,7 @@ case $name in
 esac
 reviewed=
 case $name in
-    v1) reviewed=suites/gameplay/v1 ;;
-    cgb-v1) reviewed=suites/gameplay/cgb-v1 ;;
+    v1|cgb-v1|v2|cgb-v2) reviewed=suites/gameplay/$name ;;
 esac
 dir=.retroflux/gameplay/$name
 echo "Gameplay suite: $name" >&2
@@ -33,13 +32,21 @@ printf '%s  %s\n' "$pin" "$ref" | shasum -a 256 -c - >&2 || fail 'Run mise run g
 
 # Keep new runs separate from the reviewed movies and their labels. A local
 # roms directory or symlink takes precedence over the smoke-test collection.
+link_collection() {
+    [ ! -d "$dir/$1" ] || return 0
+    roms="${RETROFLUX_GB_ROMS:-$HOME/Desktop}/$2"
+    [ -d "$roms" ] || fail "Provide $dir/$1 or set RETROFLUX_GB_ROMS (see suites/gameplay)"
+    ln -s "$(cd "$roms" && pwd -P)" "$dir/$1" || exit 2
+}
+
 prepare() {
-    mkdir -p "$dir/movies" || exit 2
-    if [ ! -d "$dir/roms" ]; then
-        roms="${RETROFLUX_GB_ROMS:-$HOME/Desktop}/$collection"
-        [ -d "$roms" ] || fail "Provide $dir/roms or set RETROFLUX_GB_ROMS (see suites/gameplay)"
-        ln -s "$(cd "$roms" && pwd -P)" "$dir/roms" || exit 2
-    fi
+    case $name in
+        v2|cgb-v2) mkdir -p "$dir/recordings" || exit 2 ;;
+        *) mkdir -p "$dir/movies" || exit 2 ;;
+    esac
+    link_collection roms "$collection"
+    # Pokémon Yellow is a dual-mode cartridge in the monochrome collection.
+    if [ "$name" = cgb-v2 ]; then link_collection dmg-roms 'Nintendo - Game Boy'; fi
     if [ ! -f "$plan" ]; then
         cp -n "$1" "$plan" || exit 2
     fi
@@ -83,6 +90,33 @@ case $action in
         "$lab" suite freeze "$plan" --reference "$ref" --review "$dir/review.json" --output "$lock" || exit 2
         if [ -n "$reviewed" ]; then shasum -a 256 -c "$reviewed.sha256" >&2 || exit 2; fi
         ;;
+    rtc)
+        [ "$name" = cgb-v2 ] && [ "$#" = 0 ] || fail 'Use mise run suite:rtc without arguments'
+        shasum -a 256 -c suites/gameplay/cgb-rtc.sha256 >&2 || exit 2
+        cargo build --locked --release --target-dir target --target "$triple" -p retroflux-gb-libretro || exit 2
+        # The oracle did not produce stable locks for these clock-sensitive games.
+        # Keep the same channels and settings, but report live differences only.
+        routes=$(jq -er '.cases[] | [.id, .content, .recording, .compare] | @tsv' suites/gameplay/cgb-rtc.json) || exit 2
+        options=$(jq -er '.reference_options[]' suites/gameplay/cgb-rtc.json) || exit 2
+        while IFS= read -r option; do
+            set -- "$@" --reference-option "$option"
+        done <<EOF
+$options
+EOF
+        status=0
+        while IFS="$(printf '\t')" read -r id content recording channels; do
+            echo "$id: uncontrolled RTC; deterministic verification blocked" >&2
+            "$lab" diff --reference "$ref" --candidate "$port" --compare "$channels" \
+                "$@" \
+                --replay-input "$dir/$recording" "$dir/$content" </dev/null || {
+                result=$?
+                if [ "$result" -gt "$status" ]; then status=$result; fi
+            }
+        done <<EOF
+$routes
+EOF
+        exit "$status"
+        ;;
     fast|full|case|transitions|saves)
         command=run
         if [ "$action" = transitions ]; then
@@ -122,6 +156,8 @@ case $action in
             case $action:$name in
                 transitions:v1) routes=6 ;;
                 transitions:cgb-v1) routes=5 ;;
+                transitions:v2) routes=19 ;;
+                transitions:cgb-v2) routes=29 ;;
                 *) routes= ;;
             esac
             if [ -n "$routes" ]; then

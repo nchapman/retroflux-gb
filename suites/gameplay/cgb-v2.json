@@ -1,0 +1,473 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc"
+  ],
+  "cases": [
+    {
+      "id": "pokemon-yellow",
+      "goal": "Play Pokemon - Yellow Version - Special Pikachu Edition. Confirm new game with A. Start finishes names. Advance text with A. Walk out of the bedroom to explore town.",
+      "fast": false,
+      "content": "dmg-roms/Pokemon - Yellow Version - Special Pikachu Edition (USA, Europe) (CGB+SGB Enhanced).zip",
+      "recording": "recordings/pokemon-yellow.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 4826,
+          "label": "Walked away from game console to bedroom plant"
+        }
+      ]
+    },
+    {
+      "id": "tetris-dx",
+      "goal": "Play Tetris DX. Start one player, default level. Rotate with A, move pieces sideways and drop with Down to score.",
+      "fast": true,
+      "content": "roms/Tetris DX (World) (SGB Enhanced) (GB Compatible).zip",
+      "recording": "recordings/tetris-dx.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 1920,
+          "label": "Ultra score 57 and tall central stack"
+        }
+      ]
+    },
+    {
+      "id": "zelda-dx",
+      "goal": "Play Legend of Zelda, The - Link's Awakening DX. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Legend of Zelda, The - Link's Awakening DX (USA, Europe) (Rev 2) (SGB Enhanced) (GB Compatible).zip",
+      "recording": "recordings/zelda-dx.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 3494,
+          "label": "Inspected heavy pots after receiving shield"
+        }
+      ]
+    },
+    {
+      "id": "pokemon-pinball",
+      "goal": "Play Pokemon Pinball. Select Game Start with A. Play red table, launch with A. Use A and left to flip and score points.",
+      "fast": false,
+      "content": "roms/Pokemon Pinball (USA, Australia) (Rumble Version) (SGB Enhanced) (GB Compatible).zip",
+      "recording": "recordings/pokemon-pinball.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2829,
+          "label": "Red table in play with score 6400 after ball saver"
+        }
+      ]
+    },
+    {
+      "id": "wario-land-2",
+      "goal": "Play Wario Land II. Wait through opening movie. Wake Wario by jumping and get coins by jumping left and right.",
+      "fast": false,
+      "content": "roms/Wario Land II (USA, Europe) (SGB Enhanced) (GB Compatible).zip",
+      "recording": "recordings/wario-land-2.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 6426,
+          "label": "Woke and jumped onto bed canopy"
+        },
+        {
+          "frame": 8721,
+          "label": "Jumped right from bedside across room"
+        }
+      ]
+    },
+    {
+      "id": "game-and-watch-gallery-2",
+      "goal": "Play Game & Watch Gallery 2. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Game & Watch Gallery 2 (USA, Europe) (SGB Enhanced) (GB Compatible).zip",
+      "recording": "recordings/game-and-watch-gallery-2.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 1613,
+          "label": "Parachute boat at right with first point"
+        },
+        {
+          "frame": 5107,
+          "label": "Steered left after misses on earlier attempts"
+        }
+      ]
+    },
+    {
+      "id": "dragon-warrior-monsters",
+      "goal": "Play Dragon Warrior Monsters. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Dragon Warrior Monsters (USA, Europe) (SGB Enhanced) (GB Compatible).zip",
+      "recording": "recordings/dragon-warrior-monsters.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 3226,
+          "label": "Examined stuffed animal between beds"
+        },
+        {
+          "frame": 4032,
+          "label": "Walked to fireplace and examined flame"
+        }
+      ]
+    },
+    {
+      "id": "r-type-dx",
+      "goal": "Play R-Type DX. Start first mission, fire repeatedly with B or A and dodge enemies.",
+      "fast": false,
+      "content": "roms/R-Type DX (USA, Europe) (GB Compatible).zip",
+      "recording": "recordings/r-type-dx.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2432,
+          "label": "Shot enemies after respawn and reached score 20"
+        }
+      ]
+    },
+    {
+      "id": "pokemon-trading-card-game",
+      "goal": "Play Pokemon Trading Card Game. Play the practice duel. In SAM question list choose NOTHING TO ASK with Up then A or B cancels. Do not repeat ENERGY. Place a basic Pokemon in the arena.",
+      "fast": false,
+      "content": "roms/Pokemon Trading Card Game (USA, Australia) (SGB Enhanced) (GB Compatible).zip",
+      "recording": "recordings/pokemon-trading-card-game.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 10804,
+          "label": "Played Goldeen as active Pokemon in practice duel, six cards left"
+        },
+        {
+          "frame": 12711,
+          "label": "Played Staryu to bench, five cards remaining"
+        }
+      ]
+    },
+    {
+      "id": "bomberman-quest",
+      "goal": "Play Bomberman Quest. Advance story using A. Exit the house, move outside and plant bombs to destroy objects.",
+      "fast": false,
+      "content": "roms/Bomberman Quest (USA) (SGB Enhanced) (GB Compatible).zip",
+      "recording": "recordings/bomberman-quest.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 1584,
+          "label": "Moved down through village toward sign"
+        },
+        {
+          "frame": 6732,
+          "label": "Equipped normal bomb on A after exploring village"
+        }
+      ]
+    },
+    {
+      "id": "oracle-of-ages",
+      "goal": "Play Legend of Zelda, The - Oracle of Ages. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Legend of Zelda, The - Oracle of Ages (USA, Australia).zip",
+      "recording": "recordings/oracle-of-ages.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 3763,
+          "label": "Moved north and spoke to villager by tree"
+        }
+      ]
+    },
+    {
+      "id": "oracle-of-seasons",
+      "goal": "Play Legend of Zelda, The - Oracle of Seasons. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Legend of Zelda, The - Oracle of Seasons (USA, Australia).zip",
+      "recording": "recordings/oracle-of-seasons.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 4301,
+          "label": "Moved from troupe to adjacent area and read directional sign by bridge"
+        }
+      ]
+    },
+    {
+      "id": "mario-deluxe",
+      "goal": "Play Super Mario Bros. Deluxe. Enter the first level. Run right, jump over obstacles with right+A and attack with right+B. Collect items.",
+      "fast": true,
+      "content": "roms/Super Mario Bros. Deluxe (USA, Europe) (Rev 1).zip",
+      "recording": "recordings/mario-deluxe.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2765,
+          "label": "Stomped Goomba near pipe in 1-1 for 100 points"
+        }
+      ]
+    },
+    {
+      "id": "wario-land-3",
+      "goal": "Play Wario Land 3. Start New Game. On map move LEFT from Temple to Out of the Woods and enter with A. Jump and explore forest.",
+      "fast": false,
+      "content": "roms/Wario Land 3 (World) (En,Ja).zip",
+      "recording": "recordings/wario-land-3.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 9156,
+          "label": "Entered Out of the Woods and jumped above enemy"
+        },
+        {
+          "frame": 11772,
+          "label": "Jumped into torch on forest path"
+        }
+      ]
+    },
+    {
+      "id": "shantae",
+      "goal": "Play Shantae. Start new game, advance dialogue, explore town, jump right and attack pirates with B.",
+      "fast": false,
+      "content": "roms/Shantae (USA).zip",
+      "recording": "recordings/shantae.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 6895,
+          "label": "Jumped across blasted pier under cannon fire"
+        }
+      ]
+    },
+    {
+      "id": "metal-gear-solid",
+      "goal": "Play Metal Gear Solid. Start mission, skip all radio dialogue, travel north past sentries. Move with d-pad, shoot with A.",
+      "fast": false,
+      "content": "roms/Metal Gear Solid (USA).zip",
+      "recording": "recordings/metal-gear-solid.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 9576,
+          "label": "Entered guard patrol and triggered ALERT"
+        }
+      ]
+    },
+    {
+      "id": "mario-tennis",
+      "goal": "Play Mario Tennis. Choose exhibition singles. Up selects YES. Serve and return with A. Move to the ball.",
+      "fast": false,
+      "content": "roms/Mario Tennis (USA).zip",
+      "recording": "recordings/mario-tennis.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 3861,
+          "label": "Hit NICE return in Luigi exhibition, neutral control conceded an ace"
+        }
+      ]
+    },
+    {
+      "id": "mario-golf",
+      "goal": "Play Mario Golf. Select default new game with A and advance text. Walk around clubhouse, talk to another golfer.",
+      "fast": false,
+      "content": "roms/Mario Golf (USA).zip",
+      "recording": "recordings/mario-golf.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 8730,
+          "label": "Nice Shot on first hole before reaching green"
+        }
+      ]
+    },
+    {
+      "id": "pokemon-puzzle-challenge",
+      "goal": "Play Pokemon Puzzle Challenge. Play first stage. Move cursor DOWN onto blocks and swap with A repeatedly to make a line. Avoid up.",
+      "fast": false,
+      "content": "roms/Pokemon Puzzle Challenge (USA, Australia).zip",
+      "recording": "recordings/pokemon-puzzle-challenge.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2747,
+          "label": "Line Clear cursor on blue triangle and red heart"
+        },
+        {
+          "frame": 2943,
+          "label": "Swapped red heart and blue triangle on bottom row, no clear claimed"
+        }
+      ]
+    },
+    {
+      "id": "pokemon-card-gb-2",
+      "goal": "Play Pokemon Card GB 2 - GR Dan Sanjou!. Go to the club and play cards. はい on LEFT is yes. Tap Left once then A to confirm. At the keyboard press START to finish. Explore the club with directional taps.",
+      "fast": false,
+      "content": "roms/Pokemon Card GB 2 - GR Dan Sanjou! (Japan).zip",
+      "recording": "recordings/pokemon-card-gb-2.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 13628,
+          "label": "Took control after dialogue and walked left past professor toward counter"
+        },
+        {
+          "frame": 14030,
+          "label": "Reached counter on north wall"
+        },
+        {
+          "frame": 17196,
+          "label": "Inspected Spearow card in deck, no duel claimed"
+        }
+      ]
+    },
+    {
+      "id": "donkey-kong-country",
+      "goal": "Play Donkey Kong Country. Choose Start Game DK icon, A confirms default, B backs out of sound test. Enter first level with A, jump right past enemies.",
+      "fast": false,
+      "content": "roms/Donkey Kong Country (USA, Europe) (En,Fr,De,Es,It).zip",
+      "recording": "recordings/donkey-kong-country.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 3046,
+          "label": "Jumped over pit, collected K and reached 16 bananas"
+        }
+      ]
+    },
+    {
+      "id": "wendy",
+      "goal": "Play Wendy - Every Witch Way. Enter the first level. Run right, jump over obstacles with right+A and attack with right+B. Collect items.",
+      "fast": false,
+      "content": "roms/Wendy - Every Witch Way (USA, Europe).zip",
+      "recording": "recordings/wendy.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2458,
+          "label": "Collected stars for 100 points in castle"
+        }
+      ]
+    },
+    {
+      "id": "river-king-2",
+      "goal": "Play Legend of the River King 2. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Legend of the River King 2 (USA) (SGB Enhanced) (GB Compatible).zip",
+      "recording": "recordings/river-king-2.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 4570,
+          "label": "Exited home to farm"
+        },
+        {
+          "frame": 5376,
+          "label": "Reentered home and walked to cabinets"
+        }
+      ]
+    },
+    {
+      "id": "warlocked",
+      "goal": "Play Warlocked. Press Down to reach OK and confirm name. Begin Harvest, select peons with A, send them to work.",
+      "fast": false,
+      "content": "roms/Warlocked (USA).zip",
+      "recording": "recordings/warlocked.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2560,
+          "label": "Harvest mission gained 20 food vs zero in control neutral from frame 1168"
+        }
+      ]
+    },
+    {
+      "id": "cannon-fodder",
+      "goal": "Play Cannon Fodder. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Cannon Fodder (USA) (En,Fr,De,Es,It).zip",
+      "recording": "recordings/cannon-fodder.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 4570,
+          "label": "Target cursor over mission terrain"
+        },
+        {
+          "frame": 5376,
+          "label": "Moved cursor and scrolled across jungle to soldiers"
+        }
+      ]
+    },
+    {
+      "id": "perfect-dark",
+      "goal": "Play Perfect Dark. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Perfect Dark (USA, Europe) (En,Fr,De,Es,It) (Rumble Version).zip",
+      "recording": "recordings/perfect-dark.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 2419,
+          "label": "Moved down grated passage"
+        },
+        {
+          "frame": 5107,
+          "label": "Walked left to the wall panel"
+        }
+      ]
+    },
+    {
+      "id": "top-gear-pocket-2",
+      "goal": "Play Top Gear Pocket 2. Accept default track and weather with A. Race using A to accelerate, turn right with right+A.",
+      "fast": false,
+      "content": "roms/Top Gear Pocket 2 (USA).zip",
+      "recording": "recordings/top-gear-pocket-2.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 3379,
+          "label": "Accelerated and steered off right edge of road on lap one"
+        }
+      ]
+    },
+    {
+      "id": "alone-in-the-dark",
+      "goal": "Play Alone in the Dark - The New Nightmare. Choose English and confirm NEW GAME with A. Skip story, walk forward and search the area.",
+      "fast": false,
+      "content": "roms/Alone in the Dark - The New Nightmare (USA) (En,Fr,Es).zip",
+      "recording": "recordings/alone-in-the-dark.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 4493,
+          "label": "Examined the gate leading back to the aircraft"
+        },
+        {
+          "frame": 6912,
+          "label": "Walked left from the gate"
+        }
+      ]
+    },
+    {
+      "id": "fish-files",
+      "goal": "Play Fish Files, The. Choose a new game, confirm defaults, finish naming with Start, advance dialogue with A. Walk around, interact with objects and reach a new location.",
+      "fast": false,
+      "content": "roms/Fish Files, The (Europe) (En,Fr,De,Es,It).zip",
+      "recording": "recordings/fish-files.rfr",
+      "compare": "video,audio,av,system",
+      "milestones": [
+        {
+          "frame": 3763,
+          "label": "Inspected fishbowl inventory item"
+        },
+        {
+          "frame": 4301,
+          "label": "Walked to bed and examined it"
+        }
+      ]
+    }
+  ]
+}

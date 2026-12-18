@@ -75,6 +75,7 @@ mise run compare   # generated DMG, CGB and battery probes; no private games
 mise run suite:fast # two reviewed gameplay movies; requires private corpus
 mise run suite:full # all six DMG routes by default
 GB_SUITE=cgb-v1 mise run suite:full        # five Color gameplay routes
+mise run suite:recordings # separate v2 diagnostics: 19 DMG and 31 Color recordings
 # Run both lifecycle gates with each lock, separately from gameplay.
 for suite in v1 cgb-v1; do
     GB_SUITE=$suite mise run suite:transitions || exit 1
