@@ -348,6 +348,39 @@ mean this historical run did not compare identical output. Separately, native SD
 five-replay medians weighted by route length gave 61.72 µs/frame for Color
 and 41.95 for DMG. Don't compare those numbers directly with libretro trials.
 
+### Paired release results after real-time clocks
+
+On Apple M4 Max (macOS arm64, rustc 1.99.0), the release export at
+`e3cf77d` used **16.2% less time per frame** than pinned Gambatte overall,
+but had a higher p95 and p99. Lab measured all 11 frozen acceptance routes
+(`v1` and `cgb-v1`) with six alternating pairs per route, 226,752 frames per
+core. Playback parity passed separately. Each cell is **port / Gambatte**
+in µs/frame; means weight frames, percentiles pool individual steps.
+
+| Routes | Mean | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| DMG | 46.80 / 63.13 | 70.96 / 84.17 | 97.29 / 108.33 |
+| Color | 63.06 / 67.94 | 122.58 / 105.00 | 146.00 / 138.21 |
+| Combined | 54.95 / 65.54 | 109.92 / 92.50 | 137.50 / 132.75 |
+
+**Mario Golf** was the biggest gap: 95.90 / 74.38 mean and 140.77 / 94.97
+for each core's slowest 60 consecutive frames, ranked by median window
+time across trials. Ten more pairs reproduced the gap (94.60 / 72.82 mean,
+138.55 / 93.97 slowest window). The port's slowest interval started at
+frame 214 both times. Profile frames 214–273 first. These are unpaced
+host steps without a display or audio device, not handheld pacing results.
+
+To reproduce, run the [two-core Lab benchmark](https://github.com/nchapman/retroflux/blob/e80aacb/docs/suites.md#benchmark-a-frozen-route)
+on each acceptance lock with `--trials 6 --per-frame --json`. For the
+separate [native SDK comparison](benchmarks.md), use `5ff0b06` as the
+base with `--workload --pairs 6 --windows`. Full digests matched; the
+weighted median was 56.94 → 55.64 µs/frame (median paired change −1.58%).
+Eight synthetic pairs changed by +0.39%. Neither set exercises live RTC.
+In separate no-input probes on the two clock-sensitive boots, real vs
+emulated means differed by less than 0.5% (median of six alternating
+trials, 120 warm-up and 3,000 measured frames each). Those probes measure
+cost only: independent clocks do not guarantee identical output.
+
 ## Counting work separately from wall time
 
 `mise run stats` uses the pinned local [game sample](../tests/smoke-games.txt)

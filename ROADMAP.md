@@ -60,7 +60,7 @@ The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory c
 
 ### P2 · Qualify the release
 
-- [ ] Repeat [paired release benchmarks](docs/benchmarks.md) on matching outputs. Report frame-weighted means, tail latency and slow windows, especially Mario Golf. Earlier [desktop timings](docs/timing.md) do not establish handheld performance.
+- [x] Repeat [paired release benchmarks](docs/timing.md#paired-release-results-after-real-time-clocks) on matching outputs. Report frame-weighted means, tail latency and slow windows, especially Mario Golf. Desktop timings do not establish handheld performance.
 - [ ] Choose the weakest supported device and set pacing, audio and power budgets **before** testing. Demonstrate sustained full-speed playback there without host-induced slowdown.
 - [ ] Finalize the supported models, mappers, peripherals, firmware and options. Independently review architecture, correctness, exclusions, licenses and notices.
 - [ ] Reproduce the release gates from a clean checkout, record hashes and results, retain the acceptance locks and tag `v1.0.0`.
