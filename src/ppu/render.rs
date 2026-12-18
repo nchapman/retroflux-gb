@@ -229,6 +229,9 @@ impl Fetcher {
     }
 
     pub(super) fn latch_dmg_map(&mut self, vram: &[u8], layout: TileLayout, row: u8) {
+        if self.step != Some(Step::Map) {
+            return;
+        }
         self.read_map(
             &|_, addr| vram[usize::from(addr & 0x1fff)],
             layout,
@@ -469,9 +472,15 @@ pub struct SpriteFetcher {
 pub const SPRITE_FETCH_DOTS: u8 = 6;
 
 impl SpriteFetcher {
-    pub fn start_dmg(&mut self, sprite: Sprite, wait: u8) {
-        self.start(sprite, false);
-        self.dots += wait;
+    // LoadSprites::f0 reads the tile after any Tile::f5 wait. Its
+    // attribute read follows one dot later, even if DMA intervenes.
+    pub(super) fn hide_oam(&mut self) {
+        if self.dots >= SPRITE_FETCH_DOTS {
+            self.sprite.tile = 0xff;
+        }
+        if self.dots >= SPRITE_FETCH_DOTS - 1 {
+            self.sprite.attributes = 0xff;
+        }
     }
 
     pub fn start(&mut self, sprite: Sprite, cgb: bool) {
@@ -760,12 +769,7 @@ impl SpriteFetcher {
         self.low = reader.get()?;
         self.high = reader.get()?;
         self.cgb = reader.get()?;
-        let wait = if self.cgb {
-            0
-        } else {
-            super::MAX_SPRITE_WAIT_DOTS
-        };
-        if self.dots > SPRITE_FETCH_DOTS + wait {
+        if self.dots > SPRITE_FETCH_DOTS + super::MAX_SPRITE_WAIT_DOTS {
             return Err(StateError::Corrupt);
         }
         Ok(())

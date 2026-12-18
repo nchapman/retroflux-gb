@@ -206,8 +206,11 @@ impl Cpu {
             0xD9 => {
                 self.pc = self.pop(bus);
                 // Gambatte enables IME before RETI's final internal cycle.
-                bus.begin_dispatch_window();
-                self.ime = true;
+                // Like EI, it cannot postpone an already enabled request.
+                if !self.ime {
+                    bus.begin_dispatch_window();
+                    self.ime = true;
+                }
                 bus.idle();
             }
             0xC1 | 0xD1 | 0xE1 | 0xF1 => {

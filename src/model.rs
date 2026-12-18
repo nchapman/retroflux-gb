@@ -21,7 +21,7 @@ impl Model {
 /// How the model is chosen for a cartridge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModelPreference {
-    /// CGB when the header asks for it (`$143 = $80` or `$C0`), else DMG.
+    /// CGB when bit 7 of header byte `$143` is set, else DMG.
     Auto,
     /// Override the header, even for a cartridge that requests Color hardware.
     Force(Model),
@@ -50,7 +50,7 @@ impl ModelPreference {
     /// Resolve against the cartridge header's CGB flag (`$143`).
     pub fn resolve(self, header_cgb_flag: u8) -> Model {
         match self {
-            Self::Auto if header_cgb_flag == 0x80 || header_cgb_flag == 0xC0 => Model::Cgb,
+            Self::Auto if header_cgb_flag & 0x80 != 0 => Model::Cgb,
             Self::Auto => Model::Dmg,
             Self::Force(model) => model,
         }
@@ -67,6 +67,22 @@ impl crate::state::StateValue for Model {
             0 => Ok(Self::Dmg),
             1 => Ok(Self::Cgb),
             _ => Err(crate::state::StateError::Corrupt),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_uses_only_bit_seven_even_for_nonstandard_flags() {
+        for flag in 0..=u8::MAX {
+            let expected = if flag < 0x80 { Model::Dmg } else { Model::Cgb };
+            assert_eq!(ModelPreference::Auto.resolve(flag), expected, "{flag:#04x}");
+            for model in [Model::Dmg, Model::Cgb] {
+                assert_eq!(ModelPreference::Force(model).resolve(flag), model);
+            }
         }
     }
 }

@@ -1,32 +1,28 @@
 //! HuC3: Hudson's controller with ROM banking, RAM banking and a chip that
 //! holds a real-time clock, a melody generator and an infrared port.
 //!
-//! The low nibble of the last write to `$0000-$1FFF` selects what
-//! `$A000-$BFFF` maps: `$0` RAM read-only, `$A` RAM read/write, `$B` the
-//! chip's command register (command in bits 6-4, operand in bits 3-0), `$C`
-//! the same register with the chip's response in bits 3-0, `$D` a status
-//! register whose bit 0 reads ready and whose write with bit 0 clear makes
-//! the chip execute the command, `$E` the infrared port. The chip's
-//! registers are a file of nibbles: `$10-$15` hold the live clock (minutes
-//! of the day, then day number, 12 bits each), `$00-$05` a latched copy.
+//! The last write to `$0000-$1FFF` selects what `$A000-$BFFF` maps:
+//! `$00-$09` RAM read-only, `$0A` and `$0F-$FF` RAM read/write, `$0B` the
+//! command register (command in bits 6-4, operand in bits 3-0), `$0C` the
+//! same register with the response in bits 3-0, `$0D` status, and `$0E`
+//! infrared. Status reads `$01` (ready); writing it with bit 0 clear
+//! executes the command. The chip's registers are a file of nibbles:
+//! `$10-$15` hold the live clock (minutes of the day, then day number,
+//! 12 bits each), `$00-$05` a latched copy.
 
 use crate::clock::Dots;
+use crate::state::{Reader, StateError, StateValue, Writer};
+
 /// Register file: live minutes and days, latched minutes and days.
 const LIVE: usize = 0x10;
 const LATCHED: usize = 0x00;
 /// Registers holding the event time, which a clock write shifts along.
 const EVENT: usize = 0x58;
 
-/// What `$A000-$BFFF` maps, chosen by the low nibble of the mode register.
-use crate::state::{Reader, StateError, StateValue, Writer};
-
+/// What `$A000-$BFFF` maps, chosen by the full mode byte.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mapping {
-    /// Nothing is mapped; the bus reads open bus.
-    Nothing,
-    Ram {
-        writable: bool,
-    },
+    Ram { writable: bool },
     Command,
     Response,
     Status,
@@ -35,14 +31,14 @@ pub enum Mapping {
 
 impl Mapping {
     fn from_mode(mode: u8) -> Self {
-        match mode & 0x0F {
-            0x0 => Self::Ram { writable: false },
-            0xA => Self::Ram { writable: true },
+        // Gambatte HuC3::setRambank does not mirror the chip at $1B-$1E, etc.
+        match mode {
+            0x00..=0x09 => Self::Ram { writable: false },
+            0x0A | 0x0F..=0xFF => Self::Ram { writable: true },
             0xB => Self::Command,
             0xC => Self::Response,
             0xD => Self::Status,
             0xE => Self::Infrared,
-            _ => Self::Nothing,
         }
     }
 }
@@ -73,7 +69,7 @@ const IR_DARK: u8 = 0xC0;
 
 #[derive(Clone, Debug)]
 pub struct Huc3 {
-    /// Last write to `$0000-$1FFF`; its low nibble selects the mapping.
+    /// Last write to `$0000-$1FFF`; it selects the mapping.
     pub mode: u8,
     rom_bank: u8,
     ram_bank: u8,
@@ -131,9 +127,9 @@ impl Huc3 {
     pub fn read_register(&self) -> u8 {
         match self.mapping() {
             Mapping::Command | Mapping::Response => 0x80 | self.command << 4 | self.data,
-            Mapping::Status => 0xFF,
+            Mapping::Status => 0x01,
             Mapping::Infrared => IR_DARK,
-            Mapping::Nothing | Mapping::Ram { .. } => 0xFF,
+            Mapping::Ram { .. } => 0xFF,
         }
     }
 
@@ -331,13 +327,16 @@ mod tests {
     fn the_mode_selects_ram_or_a_chip_register() {
         for (mode, mapping) in [
             (0x00, Mapping::Ram { writable: false }),
-            (0x07, Mapping::Nothing),
+            (0x07, Mapping::Ram { writable: false }),
             (0x0A, Mapping::Ram { writable: true }),
-            (0x1B, Mapping::Command),
-            (0x2C, Mapping::Response),
+            (0x0B, Mapping::Command),
+            (0x0C, Mapping::Response),
             (0x0D, Mapping::Status),
             (0x0E, Mapping::Infrared),
-            (0x0F, Mapping::Nothing),
+            (0x0F, Mapping::Ram { writable: true }),
+            (0x1B, Mapping::Ram { writable: true }),
+            (0x2C, Mapping::Ram { writable: true }),
+            (0x1D, Mapping::Ram { writable: true }),
         ] {
             assert_eq!(Mapping::from_mode(mode), mapping, "mode {mode:02x}");
         }
@@ -345,7 +344,7 @@ mod tests {
 
     #[test]
     fn status_reads_ready_and_ir_reads_dark() {
-        assert_eq!(chip(0x0D).read_register(), 0xFF);
+        assert_eq!(chip(0x0D).read_register(), 0x01);
         assert_eq!(chip(0x0E).read_register(), 0xC0);
     }
 
@@ -355,6 +354,7 @@ mod tests {
         huc3.write_register(0x62);
         huc3.mode = 0x0D;
         huc3.write_register(0xFE);
+        assert_eq!(huc3.read_register(), 0x01);
         huc3.mode = 0x0C;
         assert_eq!(huc3.read_register() & 0x0F, 0x1, "the response nibble");
         assert_eq!(huc3.read_register() & 0x70, 0x60, "the command echoes back");

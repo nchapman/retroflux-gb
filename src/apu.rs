@@ -37,7 +37,7 @@ const SWEEP_COUNTDOWN: u16 = STEP_TICKS - 2;
 /// Bound undrained headless output, but fit a whole frontend step plus
 /// instruction overrun (including a speed switch or DMA stall).
 const MAX_QUEUED_SAMPLES: usize =
-    (crate::machine::MAX_STEP_WITH_OVERRUN as usize).div_ceil(DOTS_PER_SAMPLE as usize);
+    (crate::machine::AUDIO_CHUNK_WITH_OVERRUN as usize).div_ceil(DOTS_PER_SAMPLE as usize);
 
 // Register offsets from $FF10.
 const NR10: usize = 0x00;
@@ -639,7 +639,8 @@ impl Apu {
     /// enabling the counter clocks it, a trigger reloads an expired counter
     /// to one less, and nothing else moves it, but only when the next step
     /// is not a length clock (`dec` 1; 0 when it is). A bare trigger
-    /// reloads to the full maximum.
+    /// reloads to the full maximum. Returns whether this write clocked
+    /// the counter to zero, even if a trigger reloads it immediately.
     fn length_nr4_write(
         length: &mut u16,
         enabled: &mut bool,
@@ -647,17 +648,20 @@ impl Apu {
         value: u8,
         dec: u16,
         maximum: u16,
-    ) {
+    ) -> bool {
+        let mut expired = false;
         let dec = if value & 0x40 != 0 { dec } else { 0 };
         if value & 0x40 != 0 && !was_enabled && *length != 0 {
             *length -= dec;
             if *length == 0 {
                 *enabled = false;
+                expired = true;
             }
         }
         if value & 0x80 != 0 && *length == 0 {
             *length = maximum - dec;
         }
+        expired
     }
 
     /// One when the sequencer's next step does not clock length counters.
@@ -806,7 +810,7 @@ impl Apu {
         let dec = self.length_dec();
         let nr2 = self.registers[NR42];
         let noise = &mut self.noise;
-        Self::length_nr4_write(
+        let expired = Self::length_nr4_write(
             &mut noise.length,
             &mut noise.enabled,
             noise.nr4 & 0x40 != 0,
@@ -814,7 +818,9 @@ impl Apu {
             dec,
             64,
         );
-        if !noise.enabled && noise.length == 0 {
+        // NR43 can restart the LFSR after expiry without enabling the
+        // channel. Only a new expiry invokes Channel4's master disabler.
+        if expired {
             noise.disable();
         }
         noise.nr4 = value & 0x7F;

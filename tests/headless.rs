@@ -26,6 +26,29 @@ fn load() -> Host {
 }
 
 #[test]
+fn long_lcd_restart_loop_reaches_the_first_blit_before_repaying_duplicates() {
+    let mut image = rom(0);
+    let code = [
+        0x01, 0x88, 0x13, // LD BC,5000
+        0xaf, 0xe0, 0x40, 0x3e, 0x91, 0xe0, 0x40, // LCD off then on
+        0x0b, 0x78, 0xb1, 0x20, 0xf4, // DEC BC; LD A,B; OR C; JR NZ
+        0x3e, 0x51, 0xea, 0, 0xc0, 0x18, 0xfe,
+    ];
+    image[0x100..0x100 + code.len()].copy_from_slice(&code);
+    let mut host = Host::load(Content::Bytes(&image)).unwrap();
+    host.run_frames(1).unwrap();
+    // Pinned Gambatte: the entire loop and first picture belong to one step.
+    assert_eq!(host.audio.samples().len(), 3562);
+    assert_eq!(host.session().system_ram()[0], 0x51);
+    let state = host.capture_state().unwrap();
+    host.restore_state(&state).unwrap();
+    host.run_frames(5).unwrap();
+    assert_eq!(host.audio.samples().len(), 3562);
+    host.run_frames(1).unwrap();
+    assert!(host.audio.samples().len() > 3562);
+}
+
+#[test]
 fn memory_views_show_all_physical_banks_without_mirrors() {
     for cgb in [false, true] {
         let mut image = rom(0);

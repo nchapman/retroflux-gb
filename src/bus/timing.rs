@@ -86,7 +86,7 @@ impl Bus {
                     .stat_unchanged_for((self.dots - self.window.through) as u32),
                 Access::Read(super::LCD_LINE) => !self
                     .ppu
-                    .ly_unchanged_for((self.dots - self.window.through) as u32, self.double_speed),
+                    .ly_unchanged_for((self.dots - self.window.through) as u32),
                 _ => access.needs_barrier(self.cartridge.has_clock()),
             }
         } else {
@@ -234,7 +234,9 @@ impl Bus {
         self.serial.advance(ticks, &mut requests);
         // The oracle can acknowledge an older request before processing
         // a second overdue event. IF remains readable until CPU dispatch.
-        self.repeated_irqs |= pending & requests.flagged;
+        // IE may unmask an older flag in this same instruction. The new
+        // request must survive acknowledgement of that older flag too.
+        self.repeated_irqs |= self.interrupts.flagged & requests.flagged;
         self.interrupts.request(requests.flagged);
         if let Some(rtc) = self.cartridge.rtc_mut() {
             rtc.advance(elapsed);
@@ -243,7 +245,15 @@ impl Bus {
             huc3.advance(elapsed);
         }
         if let Some((source, index)) = self.dma.step() {
-            self.ppu.write_oam_byte(index, self.peek_raw(source));
+            // CGB excludes the WRAM echo. Only DMG page $FF has a zero
+            // source; other invalid pages use Gambatte's disabled RAM.
+            let data = match source {
+                0xE000.. if self.is_cgb() => 0xFF,
+                0xFF00.. => 0,
+                0xFE00.. => 0xFF,
+                _ => self.peek_raw(source),
+            };
+            self.ppu.write_oam_byte(index, data);
         }
         // Discard unarmed requests immediately: an HDMA5 write later in
         // this instruction must not retroactively claim an earlier edge.

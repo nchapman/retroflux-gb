@@ -137,26 +137,25 @@ impl Apu {
                 mix.apply_channel_delta(Channel::Wave, self.wave.digital_level(wave_level));
             }
 
+            // Channel4::update includes the shift due at an envelope
+            // edge before the envelope can stop the shifter.
+            let shifted = if self.noise.clocked {
+                self.noise
+                    .advance_clocked(noise_elapsed, nr43, noise_period)
+            } else {
+                unclocked_noise_ticks += noise_elapsed;
+                false
+            };
             let mut sequencer_changed = self.advance_sequencer(span);
+            if shifted && noise_dac && !sequencer_changed {
+                mix.apply_channel_delta(Channel::Noise, self.noise.digital_level());
+            }
 
             if self.square1.advance_duty(span, sq1_period) && sq1_dac && !sequencer_changed {
                 mix.apply_channel_delta(Channel::One, self.square1.digital_level());
             }
             if self.square2.advance_duty(span, sq2_period) && sq2_dac && !sequencer_changed {
                 mix.apply_channel_delta(Channel::Two, self.square2.digital_level());
-            }
-
-            if self.noise.clocked {
-                if self
-                    .noise
-                    .advance_clocked(noise_elapsed, nr43, noise_period)
-                    && noise_dac
-                    && !sequencer_changed
-                {
-                    mix.apply_channel_delta(Channel::Noise, self.noise.digital_level());
-                }
-            } else {
-                unclocked_noise_ticks += noise_elapsed;
             }
 
             // SweepUnit schedules the calculation two ticks *after* the
@@ -382,11 +381,17 @@ impl Apu {
             &mut self.square2.envelope_timer,
             self.registers[NR22],
         );
+        let old_volume = self.noise.volume;
         Self::envelope_clock(
             &mut self.noise.volume,
             &mut self.noise.envelope_active,
             &mut self.noise.envelope_timer,
             self.registers[NR42],
         );
+        // EnvelopeUnit rechecks static output on a change to 0 or 1.
+        // Active channels keep advancing even while muted (backup counter).
+        if self.noise.volume != old_volume && self.noise.volume < 2 {
+            self.noise.clocked = self.noise.enabled;
+        }
     }
 }

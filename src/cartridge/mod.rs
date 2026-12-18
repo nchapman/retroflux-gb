@@ -754,13 +754,31 @@ mod tests {
     }
 
     #[test]
+    fn mbc2_legacy_zero_bank_state_differs_from_an_explicit_zero_write() {
+        let mut cart = banked_cart(0x06, 0, 16);
+        let mut legacy = [0; Cartridge::STATE_BYTES];
+        legacy[0] = MapperKind::Mbc2 as u8; // v8: RAM disabled, zero meant bank 1
+        cart.write_rom(0x2100, 0);
+        assert_eq!(cart.read_rom(0x4000), 0);
+        let selected = state(&cart);
+        cart.load(&mut Reader::new(&legacy)).unwrap();
+        assert_eq!(cart.read_rom(0x4000), 1);
+        cart.load(&mut Reader::new(&selected)).unwrap();
+        assert_eq!(cart.read_rom(0x4000), 0);
+    }
+
+    #[test]
     fn mbc2_address_line_selects_bank_or_half_byte_ram_enable() {
         let mut cart = banked_cart(0x06, 0, 16);
         assert_eq!(cart.ram.len(), 512);
         assert_eq!(cart.read_rom(0x4000), 1);
         cart.write_rom(0x0100, 0xFE);
+        assert_eq!(cart.read_rom(0x4000), 1, "A13 must also select ROM");
+        cart.write_rom(0x2100, 0xFE);
         cart.write_ram(0xA1FF, 0x22);
         cart.write_rom(0x2000, 0xFA);
+        cart.write_ram(0xA1FF, 0x33);
+        cart.write_rom(0x0000, 0xFA);
         assert_eq!(cart.read_ram(0xA1FF), 0xFF, "ignored while disabled");
         cart.write_ram(0xA1FF, 0xA5);
         cart.write_rom(0x4100, 3);
@@ -769,7 +787,8 @@ mod tests {
         assert_eq!(cart.read_ram(0xA1FF), 0xF5);
         assert_eq!(cart.ram[511], 5);
         cart.write_rom(0x3FFF, 0x10);
-        assert_eq!(cart.read_rom(0x4000), 1);
+        round_trip(&mut cart);
+        assert_eq!(cart.read_rom(0x4000), 0);
         cart.write_rom(0, 0);
         assert_eq!(cart.read_ram(0xA1FF), 0xFF);
     }

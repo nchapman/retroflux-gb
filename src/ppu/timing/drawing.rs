@@ -161,14 +161,9 @@ impl Ppu {
                 if let Some((_, pixels)) = self.sprite_fetcher.tick(&read, obj_8x16) {
                     self.push_cgb_obj_tile(pixels);
                 }
-            } else if self.next_sprite < self.sprite_count {
-                let due = (i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET)
-                    <= self.pixel_x as i16 + SPRITE_LOOKAHEAD;
-                if due {
-                    let sprite = self.next_sprite_data();
-                    self.next_sprite += 1;
-                    self.sprite_fetcher.start(sprite, true);
-                }
+            }
+            if !self.sprite_fetcher.busy() {
+                self.try_start_sprite();
             }
 
             // Pixel output.
@@ -193,7 +188,7 @@ impl Ppu {
         }
     }
 
-    /// Collapse an active CGB sprite fetch (up to 6 dots) into one step:
+    /// Collapse a CGB sprite fetch and its tile wait into one step:
     /// emit any unblocked BG pixels during the first `rem - 1` dots, push
     /// the finished sprite tile on dot `rem`, and emit the final dot's pixel
     /// if the next unfetched sprite does not stall it.
@@ -235,6 +230,7 @@ impl Ppu {
         let read = |bank, addr| read_vram_bank(vram, bank, addr);
         let pixels = self.sprite_fetcher.finish(&read, obj_8x16);
         self.push_cgb_obj_tile(pixels);
+        self.try_start_sprite();
         fetched += 1;
         if (self.pixel_x as usize) < WIDTH
             && !(fetched < self.sprite_count
@@ -279,7 +275,7 @@ impl Ppu {
         if self.bg_fifo.len() - pre_pops > TILE_PIXELS
             || usize::from(self.pixel_x) + out_count > usize::from(win_x)
             || (self.next_sprite < self.sprite_count
-                && i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET - SPRITE_LOOKAHEAD
+                && i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET
                     <= i16::from(self.pixel_x) + pre_pops as i16)
         {
             return false;

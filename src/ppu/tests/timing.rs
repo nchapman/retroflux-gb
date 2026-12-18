@@ -136,9 +136,57 @@ fn tile_runs_between_objects_match_each_dot_through_the_last_pixel() {
 }
 
 #[test]
+fn cpu_vram_reads_and_writes_follow_the_visible_drawing_interval() {
+    // Gambatte LCD::vramAccessible, sampled one M-cycle either side of
+    // each edge. The first line skips mode 2 but has the same VRAM gate.
+    for (model, cycle) in [(Model::Dmg, 4), (Model::Cgb, 4), (Model::Cgb, 2)] {
+        for scroll in 0..8 {
+            let mut ppu = Ppu::new(model);
+            let mut irq = Interrupts::default();
+            ppu.write_lcdc(0, &mut irq, cycle);
+            ppu.scx = scroll;
+            ppu.write_lcdc(0x91, &mut irq, cycle);
+            let open = if cycle == 2 {
+                252 + u16::from(scroll).next_multiple_of(2)
+            } else if scroll < 4 {
+                252
+            } else {
+                256
+            };
+            let mut previous = 0;
+            for line in 0..2 {
+                for (dot, allowed) in [
+                    (80 - cycle, true),
+                    (80, false),
+                    (open - cycle, false),
+                    (open, true),
+                ] {
+                    let now = line * DOTS_PER_LINE + dot;
+                    ppu.advance(Dots(u32::from(now - previous)), &mut irq);
+                    previous = now;
+                    ppu.vram[0] = 0;
+                    assert_eq!(
+                        ppu.read_vram(0x8000, cycle == 2),
+                        if allowed { 0 } else { 0xff },
+                        "read {model:?} cycle {cycle} scroll {scroll} at {now}"
+                    );
+                    ppu.write_vram(0x8000, 1, cycle == 2);
+                    assert_eq!(
+                        ppu.vram[0],
+                        u8::from(allowed),
+                        "write {model:?} cycle {cycle} scroll {scroll} at {now}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn dmg_stat_and_memory_access_have_distinct_edges_after_lcd_enable() {
     // Mooneye lcdon_timing-GS and lcdon_write_timing-GS, in dots
-    // from the LCDC write. A blocked read need not block a write.
+    // from the LCDC write. Only OAM distinguishes reads and writes
+    // here: pinned Gambatte still allows both VRAM accesses at dot 532.
     let mut ppu = Ppu::new(Model::Dmg);
     let mut irq = Interrupts::default();
     ppu.write(0xff40, 0, &mut irq);
@@ -153,7 +201,7 @@ fn dmg_stat_and_memory_access_have_distinct_edges_after_lcd_enable() {
         (452, 0x80, false, true, true, true),
         (456, 0x82, false, false, true, true),
         (528, 0x82, false, false, true, true),
-        (532, 0x82, false, true, false, true),
+        (532, 0x82, false, true, true, true),
         (536, 0x83, false, false, false, false),
         (704, 0x83, false, false, false, false),
         (708, 0x80, true, true, true, true),
@@ -164,9 +212,13 @@ fn dmg_stat_and_memory_access_have_distinct_edges_after_lcd_enable() {
         ppu.oam[0] = 0;
         ppu.vram[0] = 0;
         assert_eq!(ppu.read_oam(0xfe00) == 0, oam_read, "OAM read at {dot}");
-        assert_eq!(ppu.read_vram(0x8000) == 0, vram_read, "VRAM read at {dot}");
+        assert_eq!(
+            ppu.read_vram(0x8000, false) == 0,
+            vram_read,
+            "VRAM read at {dot}"
+        );
         ppu.write_oam(0xfe00, 1);
-        ppu.write_vram(0x8000, 1);
+        ppu.write_vram(0x8000, 1, false);
         assert_eq!(ppu.oam[0] == 1, oam_write, "OAM write at {dot}");
         assert_eq!(ppu.vram[0] == 1, vram_write, "VRAM write at {dot}");
     }
@@ -643,7 +695,7 @@ fn stat_and_ly_unchanged_guards_match_dot_reads() {
         while dot_count < u32::from(DOTS_PER_LINE) * u32::from(LINE_COUNT) {
             for elapsed in [2u32, 4, 12, 40] {
                 let stat_ok = ppu.stat_unchanged_for(elapsed);
-                let ly_ok = ppu.ly_unchanged_for(elapsed, double_speed);
+                let ly_ok = ppu.ly_unchanged_for(elapsed);
                 if stat_ok || ly_ok {
                     let stat_before = ppu.read_stat(double_speed);
                     let ly_before = ppu.read_ly(double_speed);
@@ -1031,6 +1083,21 @@ fn dmg_stat_combines_sprite_wait_and_scroll_before_sampling() {
         ppu.advance(Dots(4), &mut irq);
         assert_eq!(ppu.read(0xff41) & 3, 0, "X={x} SCX={scroll}");
     }
+}
+
+#[test]
+fn a_clipped_sprite_does_not_charge_the_window_clip_twice() {
+    let mut ppu = Ppu::new(Model::Dmg);
+    let mut irq = Interrupts::default();
+    ppu.write_lcdc(0, &mut irq, 4);
+    ppu.write_oam_byte(0, 16);
+    ppu.write_oam_byte(1, 4);
+    ppu.write(0xff4b, 0, &mut irq);
+    ppu.write_lcdc(0xe7, &mut irq, 4);
+    ppu.advance(Dots(2 * 456 + 260), &mut irq);
+    assert_eq!(ppu.read_stat(false) & 3, 3);
+    ppu.advance(Dots(4), &mut irq);
+    assert_eq!(ppu.read_stat(false) & 3, 0);
 }
 
 #[test]

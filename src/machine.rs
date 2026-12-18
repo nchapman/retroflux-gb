@@ -16,10 +16,13 @@ use crate::{
 };
 
 // A guest can keep rescheduling the LCD forever. Bound a frontend call
-// even when no blit is reachable. Normal off/on sequences can exceed two frames.
-const MAX_STEP_DOTS: u64 = 4 * DOTS_PER_FRAME as u64;
+// even when no blit is reachable. Cartridge startup can delay a blit
+// by more than 20 nominal frames. Keep v8's smaller audio queue unchanged.
+const MAX_STEP_DOTS: u64 = 32 * DOTS_PER_FRAME as u64;
+const AUDIO_CHUNK_DOTS: u64 = 4 * DOTS_PER_FRAME as u64;
 /// Allow the last instruction to finish, including a DMA stall.
-pub(crate) const MAX_STEP_WITH_OVERRUN: u64 = MAX_STEP_DOTS + 16_384;
+const OVERRUN: u64 = 16_384;
+pub(crate) const AUDIO_CHUNK_WITH_OVERRUN: u64 = AUDIO_CHUNK_DOTS + OVERRUN;
 
 /// CPU registers and execution status at an instruction boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,7 +43,7 @@ pub struct CpuState {
     pub pc: u16,
     /// Interrupt master enable. EI sets this before dispatch is allowed.
     pub ime: bool,
-    /// Waiting in HALT or a timed CGB speed switch. Devices still advance.
+    /// Waiting in HALT or a timed STOP. Devices still advance.
     pub halted: bool,
     /// Instructions retired since reset. A snapshot restore rewinds this count.
     pub instructions: u64,
@@ -142,7 +145,7 @@ impl GameBoy {
         }
         restored.cpu.switch_wait = switch_wait;
         restored.frame_lead = reader.get()?;
-        if !(-i64::MAX / 2..=MAX_STEP_WITH_OVERRUN as i64).contains(&restored.frame_lead) {
+        if !(-i64::MAX / 2..=(MAX_STEP_DOTS + OVERRUN) as i64).contains(&restored.frame_lead) {
             return Err(StateError::Corrupt);
         }
         reader.finish()?;
@@ -348,11 +351,14 @@ impl GameBoy {
     /// Run to presentation, not a fixed cycle count. A long step borrows
     /// time from future steps; [`Self::begin_frame`] repays whole frames
     /// without advancing the guest twice.
-    pub(crate) fn advance_frame(&mut self, buttons: Buttons) {
+    /// Return any audio preceding the final queued chunk. Ordinary steps
+    /// leave the vector empty and still deliver directly from the APU.
+    pub(crate) fn advance_frame(&mut self, buttons: Buttons) -> Vec<[i16; 2]> {
+        let mut prefix = Vec::new();
         let Some(start) = self.begin_frame(buttons) else {
-            return;
+            return prefix;
         };
-        let limit = start + MAX_STEP_DOTS;
+        let mut limit = start + AUDIO_CHUNK_DOTS;
         loop {
             if self.cpu.halted {
                 self.execute(limit);
@@ -365,7 +371,16 @@ impl GameBoy {
                 self.bus.synchronize();
                 self.bus.sync_apu_to(self.bus.dots());
                 self.frame_lead += elapsed as i64 - DOTS_PER_FRAME as i64;
-                return;
+                return prefix;
+            }
+            if self.dots() >= limit {
+                self.bus.synchronize();
+                self.bus.sync_apu_to(self.bus.dots());
+                let (head, tail) = self.bus.flush_audio_slices();
+                prefix.extend_from_slice(head);
+                prefix.extend_from_slice(tail);
+                self.bus.clear_audio_samples();
+                limit = (self.dots() + AUDIO_CHUNK_DOTS).min(start + MAX_STEP_DOTS);
             }
         }
     }

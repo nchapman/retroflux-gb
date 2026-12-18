@@ -175,24 +175,16 @@ impl Emulator for GameBoy {
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
         self.pull_persistence(frame);
-        self.advance_frame(frame.joypad(0).into());
+        let prefix = self.advance_frame(frame.joypad(0).into());
         // Redraw even for a duplicate: the host's last image may belong
         // to a different timeline after restoring a snapshot.
         frame.present(Pixels::Rgb565(self.frame()));
         let audio_result = {
             let (head, tail) = self.bus.flush_audio_slices();
-            let head_result = if head.is_empty() {
-                Ok(())
-            } else {
-                frame.write_audio_pairs(head)
-            };
-            head_result.and_then(|()| {
-                if tail.is_empty() {
-                    Ok(())
-                } else {
-                    frame.write_audio_pairs(tail)
-                }
-            })
+            [prefix.as_slice(), head, tail]
+                .into_iter()
+                .filter(|samples| !samples.is_empty())
+                .try_for_each(|samples| frame.write_audio_pairs(samples))
         };
         self.bus.clear_audio_samples();
         audio_result?;

@@ -1,10 +1,10 @@
 //! Serial port ($FF01 SB, $FF02 SC). There is no link peer: a transfer with
-//! the internal clock shifts out `SB` and leaves `0xFF` in its place, which is
-//! what a cable with nothing on the other end reads.
+//! the internal clock shifts a one into `SB` for each bit, even if software
+//! overwrites the register during the transfer.
 //!
 //! The bit clock is divided from the main clock, so its edges stay aligned to
-//! reset time rather than to the moment a transfer starts. CGB transfers
-//! align to half-bit boundaries, DMG transfers to full bits.
+//! reset time rather than to the moment a transfer starts. Both models
+//! align a transfer start to the preceding half-bit boundary.
 //!
 //! The diagnostic history samples SB when an internal transfer *starts*,
 //! not on completion. Some test ROMs write `SC=$83` and move on after a
@@ -22,14 +22,11 @@ use std::collections::VecDeque;
 pub const TICKS_PER_BIT: u32 = 512;
 /// T-cycles per bit at the CGB's 262144 Hz shift clock.
 pub const FAST_TICKS_PER_BIT: u32 = 16;
-/// CPU T-cycles from reset to the first slow-clock edge, pinned by the DMG boot ROM's
-/// duration: Mooneye's `boot_sclk_align` sees a transfer started at dot 104
-/// complete at dot 4147, the eighth edge after that. Each edge lands one
-/// M-cycle before DIV increments.
+// Legacy v8 transfers count full bits with the DMG phase.
 const CLOCK_PHASE_TICKS: u64 = 51;
-// initstate.cpp starts the CGB cycle counter here. SC writes schedule
-// completion eight bits after the preceding half-bit boundary.
+// Cycle counters from initstate.cpp, used for half-bit alignment.
 const CGB_BOOT_TICKS: u64 = 0x102a0;
+const DMG_BOOT_TICKS: u64 = CGB_BOOT_TICKS + 0x8d2c;
 const TRANSFER_BITS: u8 = u8::BITS as u8;
 const SC_START: u8 = 1 << 7;
 const SC_FAST: u8 = 1 << 1;
@@ -48,7 +45,7 @@ pub struct Serial {
     clock: u64,
     /// Clock edges still to come before the running transfer completes.
     remaining_edges: u8,
-    /// T-cycles per edge (half bits on CGB, full bits on DMG).
+    /// T-cycles per edge (half bits, or full bits in older states).
     period: u32,
     /// Transfer starts, oldest first. Unlike the shift state, this bounded
     /// history belongs to the observer and is not serialized.
@@ -85,15 +82,11 @@ impl Serial {
         self.remaining_edges = 0;
         if value & INTERNAL_TRANSFER == INTERNAL_TRANSFER {
             self.record(self.sb);
-            self.remaining_edges = if self.cgb {
-                2 * TRANSFER_BITS
+            self.remaining_edges = 2 * TRANSFER_BITS;
+            self.period = if self.cgb && value & SC_FAST != 0 {
+                FAST_TICKS_PER_BIT / 2
             } else {
-                TRANSFER_BITS
-            };
-            self.period = match (self.cgb, value & SC_FAST != 0) {
-                (true, true) => FAST_TICKS_PER_BIT / 2,
-                (true, false) => TICKS_PER_BIT / 2,
-                (false, _) => TICKS_PER_BIT,
+                TICKS_PER_BIT / 2
             };
         }
     }
@@ -104,7 +97,14 @@ impl Serial {
         self.remaining_edges != 0
     }
 
-    // Older v8 CGB transfers counted full bits with the DMG phase.
+    fn boot_ticks(&self) -> u64 {
+        if self.cgb {
+            CGB_BOOT_TICKS
+        } else {
+            DMG_BOOT_TICKS
+        }
+    }
+
     fn half_bits(&self) -> bool {
         self.period == TICKS_PER_BIT / 2 || self.period == FAST_TICKS_PER_BIT / 2
     }
@@ -116,7 +116,7 @@ impl Serial {
         }
         let period = u64::from(self.period);
         if self.half_bits() {
-            let phase = (self.clock + CGB_BOOT_TICKS) % period;
+            let phase = (self.clock + self.boot_ticks()) % period;
             return CpuTicks((u64::from(self.remaining_edges) * period - phase) as u32);
         }
         let last = edges_before(self.clock, period) + u64::from(self.remaining_edges) - 1;
@@ -130,18 +130,22 @@ impl Serial {
             return;
         }
         let period = u64::from(self.period);
-        let mut edges = if self.half_bits() {
-            (self.clock + CGB_BOOT_TICKS) / period - (before + CGB_BOOT_TICKS) / period
+        let half_bits = self.half_bits();
+        let mut edges = if half_bits {
+            (self.clock + self.boot_ticks()) / period - (before + self.boot_ticks()) / period
         } else {
             edges_before(self.clock, period) - edges_before(before, period)
         };
         while edges > 0 && self.remaining_edges > 0 {
             edges -= 1;
             self.remaining_edges -= 1;
+            // Gambatte's serialCntFrom rounds remaining time up to whole bits.
+            if !half_bits || self.remaining_edges.is_multiple_of(2) {
+                self.sb = (self.sb << 1) | 1;
+            }
         }
         if self.remaining_edges == 0 {
             self.sc &= !SC_START;
-            self.sb = 0xFF;
             interrupts.request(SERIAL);
         }
     }
@@ -188,7 +192,8 @@ impl Serial {
         self.remaining_edges = reader.get()?;
         self.period = reader.get()?;
         let valid = if self.half_bits() {
-            self.cgb && self.remaining_edges <= 2 * TRANSFER_BITS
+            (self.cgb || self.period == TICKS_PER_BIT / 2)
+                && self.remaining_edges <= 2 * TRANSFER_BITS
         } else {
             self.remaining_edges <= TRANSFER_BITS
                 && (self.period == TICKS_PER_BIT || (self.cgb && self.period == FAST_TICKS_PER_BIT))
@@ -232,21 +237,30 @@ mod tests {
     }
 
     #[test]
-    fn cgb_serial_restores_mid_transfer_without_realignment() {
-        for control in [0x81, 0x83] {
-            let mut port = Serial::new(true);
+    fn serial_restores_overwritten_byte_mid_transfer_without_realignment() {
+        for (cgb, control) in [(false, 0x81), (true, 0x81), (true, 0x83)] {
+            let mut port = Serial::new(cgb);
             let mut irq = Interrupts::default();
             port.advance(CpuTicks(92), &mut irq);
             port.write_sc(control);
-            port.advance(CpuTicks(17), &mut irq);
+            let bit_ticks = if control == 0x83 {
+                FAST_TICKS_PER_BIT
+            } else {
+                TICKS_PER_BIT
+            };
+            port.advance(CpuTicks(3 * bit_ticks), &mut irq);
+            assert_eq!(port.sb, 7);
+            port.write_sb(0);
             let ticks = port.ticks_to_interrupt().0;
             let mut bytes = [0; Serial::STATE_BYTES];
             port.save(&mut Writer::new(&mut bytes));
-            let mut restored = Serial::new(true);
+            let mut restored = Serial::new(cgb);
             restored.load(&mut Reader::new(&bytes)).unwrap();
             restored.advance(CpuTicks(ticks - 1), &mut irq);
             assert_eq!(irq.flagged, 0);
+            assert_eq!(restored.sb, 0x0f);
             restored.advance(CpuTicks(1), &mut irq);
+            assert_eq!(restored.sb, 0x1f);
             assert_eq!(irq.flagged, SERIAL);
         }
     }
@@ -257,7 +271,7 @@ mod tests {
         port.write_sc(0x81);
         let mut bytes = [0; Serial::STATE_BYTES];
         port.save(&mut Writer::new(&mut bytes));
-        for (offset, value) in [(2, 1), (11, 9), (13, 0)] {
+        for (offset, value) in [(2, 1), (11, 17), (13, 0)] {
             let mut malformed = bytes;
             malformed[offset] = value;
             assert!(port.clone().load(&mut Reader::new(&malformed)).is_err());
@@ -265,12 +279,17 @@ mod tests {
     }
 
     #[test]
-    fn internal_clock_transfer_completes_after_eight_bits() {
+    fn legacy_full_bit_snapshot_completes_after_eight_bits() {
         let mut serial = Serial::new(false);
         let mut interrupts = Interrupts::default();
         serial.write_sb(0x3C);
         serial.write_sc(0x81);
         assert!(serial.is_transferring());
+        let mut bytes = [0; Serial::STATE_BYTES];
+        serial.save(&mut Writer::new(&mut bytes));
+        bytes[11] = 8;
+        bytes[12..].copy_from_slice(&TICKS_PER_BIT.to_le_bytes());
+        serial.load(&mut Reader::new(&bytes)).unwrap();
         // Started at reset: the eight edges are at 51 + k * 512 dots, and an
         // edge is processed by the M-cycle that contains it.
         serial.advance(

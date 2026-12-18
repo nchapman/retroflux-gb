@@ -18,6 +18,28 @@ fn guest(model: Model, code: &[u8]) -> GameBoy {
     GameBoy::new(&image, ModelPreference::Force(model)).unwrap()
 }
 
+#[test]
+fn serial_reads_and_overwrites_mid_transfer_without_a_peer() {
+    let start = [
+        0, 0, 0, 0, 0xf3, // match the probe's JP and DI timing
+        0x3e, 0x3c, 0xe0, 1, // SB = $3c
+        0x3e, 0x81, 0xe0, 2, // start internal clock
+        6, 0x90, 5, 0x20, 0xfd, // wait four bits
+    ];
+    let overwrite = [
+        0xaf, 0xe0, 1, // replace SB without restarting SC
+        6, 0xff, 5, 0x20, 0xfd, // wait past completion
+    ];
+    let observe = [0xf0, 1, 0xea, 0, 0xc0, 0x18, 0xfe]; // copy SB to WRAM and loop
+    for model in [Model::Dmg, Model::Cgb] {
+        for (extra, expected) in [(&[][..], 0xcf), (&overwrite[..], 0x0f)] {
+            let mut gb = guest(model, &[&start[..], extra, &observe].concat());
+            gb.run_cycles(7000);
+            assert_eq!(gb.peek(0xc000), expected);
+        }
+    }
+}
+
 #[cfg(feature = "stats")]
 #[test]
 fn measuring_work_preserves_playback_and_counts_only_the_requested_frames() {
@@ -136,6 +158,42 @@ fn execution_horizon_does_not_change_hardware_state() {
 }
 
 #[test]
+fn enabling_an_already_flagged_timer_does_not_lose_a_second_request() {
+    let mut image = vec![0; 32768];
+    image[0x50..0x52].copy_from_slice(&[0x04, 0xd9]); // INC B; RETI
+    image[0x14d] = 0xe7;
+    let code = [
+        0xf3, 0x21, 0, 0, 0x2b, // DI; LD HL,0; DEC HL
+        0x3e, 4, 0xe0, 0x0f, // flag timer while masked
+        0x3e, 0xff, 0xe0, 5, // TIMA = $ff
+        0x3e, 5, 0xfb, 0xe0, 7, // EI; start 16-tick clock
+        0xea, 0xff, 0xff, // enable timer while the next request falls due
+        0x78, 0xea, 0, 0xc0, 0x18, 0xfe, // record interrupt count
+    ];
+    image[0x100..0x100 + code.len()].copy_from_slice(&code);
+    let mut gb = GameBoy::new(&image, ModelPreference::Auto).unwrap();
+    gb.run_cycles(400);
+    assert_eq!(gb.peek_raw(0xc000), 2);
+}
+
+#[test]
+fn unarmed_stop_waits_for_an_interrupt_or_the_oracle_timeout() {
+    for model in [Model::Dmg, Model::Cgb] {
+        let mut gb = guest(model, &[0x10, 0, 0x00, 0x18, 0xfe]);
+        gb.run_cycles(70_224);
+        assert!(gb.cpu().halted);
+        let mut state = vec![0; GameBoy::SAVE_STATE_BYTES];
+        gb.save_state(&mut state).unwrap();
+        gb.restore_state(&state).unwrap();
+        // Gambatte fetches the instruction after STOP at T=0x20008.
+        gb.run_cycles(0x20008 - gb.dots() as u32);
+        assert_eq!(gb.cpu().pc, 0x102);
+        gb.run_cycles(4);
+        assert_eq!(gb.cpu().pc, 0x103);
+    }
+}
+
+#[test]
 fn speed_switch_survives_presentation_and_restore_but_not_reset() {
     // Let the first LCD-off event pass before switching. The next blit is
     // 35,112 dots after the switch, before the 65,536-dot timeout.
@@ -172,10 +230,10 @@ fn speed_switch_survives_presentation_and_restore_but_not_reset() {
 }
 
 #[test]
-fn switch_countdown_must_fit_the_new_clock_and_a_sleeping_cpu() {
+fn stop_countdown_must_fit_the_longest_wait_and_a_sleeping_cpu() {
     let mut gb = guest(Model::Cgb, &[0x3e, 1, 0xe0, 0x4d, 0x10, 0]);
     let mut bytes = vec![0; GameBoy::SAVE_STATE_BYTES];
-    for (dots, invalid) in [(0, 1u16), (28, 0x8001)] {
+    for (dots, invalid) in [(0, 1u16), (28, 0x8003)] {
         gb.run_cycles(dots);
         gb.save_state(&mut bytes).unwrap();
         let before = bytes.clone();
@@ -397,9 +455,12 @@ fn perpetual_lcd_toggling_cannot_stall_a_frontend_step() {
         Model::Dmg,
         &[0xaf, 0xe0, 0x40, 0x3e, 0x91, 0xe0, 0x40, 0x18, 0xf7],
     );
-    gb.advance_frame(Buttons::EMPTY);
+    let prefix = gb.advance_frame(Buttons::EMPTY);
     assert!((MAX_STEP_DOTS..MAX_STEP_DOTS + 16).contains(&gb.dots()));
-    assert_eq!(gb.frame_audio().len(), (gb.dots() as usize).div_ceil(128));
+    assert_eq!(
+        prefix.len() + gb.frame_audio().len(),
+        (gb.dots() as usize).div_ceil(128)
+    );
 }
 
 #[test]
@@ -522,6 +583,23 @@ fn enabling_interrupts_keeps_a_timer_reload_in_the_dispatch_cycle() {
         assert_eq!(gb.cpu.pc, 0x50);
         assert_ne!(gb.peek(0xff0f) & crate::interrupt::TIMER, 0);
     }
+}
+
+#[test]
+fn reti_after_ei_preserves_a_second_request_during_the_pop() {
+    let mut gb = guest(Model::Dmg, &[0xfb, 0xd9]);
+    gb.cpu.sp = 0xd000;
+    gb.bus.write(0xff40, 0);
+    gb.bus.write(0xff41, 8);
+    gb.bus.write(0xffff, 2);
+    gb.bus.write(0xff40, 0x91);
+    // Enter RETI with an older HBlank pending. The next one arrives
+    // at dot 246 of line 1, during the second stack read.
+    gb.bus.pass_dots(456 + 232);
+    gb.run_one(u64::MAX);
+    gb.run_one(u64::MAX);
+    assert_eq!(gb.cpu.pc, 0x48);
+    assert_eq!(gb.bus.interrupts().pending(), 2);
 }
 
 #[test]

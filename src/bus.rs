@@ -107,6 +107,10 @@ pub struct Bus {
     model: Model,
     /// CGB registers nothing is mapped to ($FF72-$FF77); plain RAM.
     cgb_unused: [u8; CGB_UNUSED_BYTES],
+    /// RP bits 7, 6 and 0. With no infrared peer the receiver stays dark.
+    infrared: u8,
+    /// Gambatte latches OPRI bit 0 but does not use it for sprite order.
+    opri: u8,
     /// Work RAM: bank 0 at $C000, a switchable bank at $D000 (always 1 on DMG).
     wram: Box<[u8; WRAM_BANK_SIZE * WRAM_BANKS]>,
     wram_bank: usize,
@@ -115,6 +119,8 @@ pub struct Bus {
     hram: [u8; HRAM_BYTES],
     /// CGB double speed.
     double_speed: bool,
+    /// KEY0 locks on either valid mode write, independently of the model.
+    key0: u8,
     /// KEY1 bit 0: a speed switch is armed for the next STOP.
     speed_switch_armed: bool,
     pub(crate) apu: Apu,
@@ -146,11 +152,14 @@ impl Bus {
             repeated_irqs: 0,
             model,
             cgb_unused: [0; CGB_UNUSED_BYTES],
+            infrared: 0,
+            opri: 0,
             wram: crate::boxed_fill(0),
             wram_bank: 1,
             oam_tail: [0; OAM_TAIL_BYTES],
             hram: [0; HRAM_BYTES],
             double_speed: false,
+            key0: 0xFF,
             speed_switch_armed: false,
             apu: Apu::new(model),
             #[cfg(feature = "trace")]
@@ -176,6 +185,8 @@ impl Bus {
         };
         self.wram_bank = if self.model.is_cgb() { 0 } else { 1 };
         self.cgb_unused = [0, 0, 0, 0x8f, 0, 0];
+        self.infrared = 0;
+        self.opri = 0;
         if self.model.is_cgb() {
             self.oam_tail = crate::post_boot::CGB_OAM_TAIL;
         }
@@ -245,32 +256,34 @@ impl Bus {
     /// new-speed M-cycles. Gambatte skips the padding byte without a bus read.
     pub fn stop(&mut self) -> u16 {
         self.idle();
-        if !self.speed_switch_armed {
-            return 0;
-        }
-        if self.double_speed {
+        // Memory::stop schedules unhalt even without KEY1. Both the padding
+        // cycle and the extra eight ticks depend on the *old* clock rate.
+        let was_double = self.double_speed;
+        if was_double {
             self.idle();
         }
         self.synchronize();
-        self.double_speed = !self.double_speed;
-        self.speed_switch_armed = false;
-        self.blit
-            .speed_changed(self.dots, self.ppu.lcd_enabled(), self.double_speed);
-        self.window = Window::closed(self.dots);
+        if self.speed_switch_armed {
+            self.double_speed = !self.double_speed;
+            self.ppu.set_cpu_speed(self.double_speed);
+            self.speed_switch_armed = false;
+            self.blit
+                .speed_changed(self.dots, self.ppu.lcd_enabled(), self.double_speed);
+            self.window = Window::closed(self.dots);
+        }
         if self.interrupts.pending() != 0 {
-            // Already pending: just the CGB wake cycle, not a HALT poll.
-            self.idle();
+            // Already pending: only CGB needs a wake cycle.
+            if self.model.is_cgb() {
+                self.idle();
+            }
             return 0;
         }
-        self.switch_duration()
-    }
-
-    fn switch_duration(&self) -> u16 {
-        SWITCH_M_CYCLES + if self.double_speed { 0 } else { 2 }
+        SWITCH_M_CYCLES + if was_double { 2 } else { 0 }
     }
 
     pub fn valid_switch_wait(&self, remaining: u16) -> bool {
-        self.model.is_cgb() && !self.speed_switch_armed && remaining <= self.switch_duration()
+        !self.speed_switch_armed
+            && remaining <= SWITCH_M_CYCLES + if self.model.is_cgb() { 2 } else { 0 }
     }
 
     #[inline(always)]
@@ -346,12 +359,21 @@ impl Bus {
         value
     }
 
+    // LCD::vramAccessible settles overdue LCD events at bus start,
+    // before the CPU event loop services a pending TIMA reload.
+    fn settle_vram_interrupts(&mut self, address: u16) {
+        if (0x8000..=0x9fff).contains(&address) && self.first_pending == crate::interrupt::TIMER {
+            self.first_pending |= self.interrupts.pending() & (VBLANK | crate::interrupt::STAT);
+        }
+    }
+
     fn read_device(&mut self, address: u16) -> u8 {
-        // DIV, TIMA, IF and CGB SC are sampled before this M-cycle's ticks. In
+        self.settle_vram_interrupts(address);
+        // DIV, TIMA, IF, SB and SC are sampled before this M-cycle's ticks. In
         // particular, reading zero on overflow can end with IF set.
         if TIMER_REGISTERS.contains(&address)
             || address == 0xff0f
-            || (self.model.is_cgb() && address == 0xff02)
+            || matches!(address, 0xff01 | 0xff02)
         {
             self.synchronize();
             let value = self.peek(address);
@@ -391,9 +413,14 @@ impl Bus {
 
     fn write_device(&mut self, address: u16, value: u8) {
         let write_dot = self.dots;
-        // SC schedules from the write start. A timer edge can finish reloading
-        // before the CPU decides whether to fetch another opcode.
-        if TIMER_REGISTERS.contains(&address) || (self.model.is_cgb() && address == 0xff02) {
+        self.settle_vram_interrupts(address);
+        // Overwrite IF at the write start, before any new request during
+        // this cycle. Serial and timer writes use the same sampling point.
+        // A DMG LYC write can cancel the comparison due at cycle end.
+        if TIMER_REGISTERS.contains(&address)
+            || matches!(address, 0xff01 | 0xff02 | 0xff0f)
+            || (address == 0xff45 && !self.model.is_cgb())
+        {
             self.synchronize();
             self.poke_at(address, value, write_dot);
             self.idle();
@@ -438,11 +465,11 @@ impl Bus {
     pub fn peek_raw(&self, address: u16) -> u8 {
         match address {
             0x0000..=0x7FFF => self.cartridge.read_rom(address),
-            0x8000..=0x9FFF => self.ppu.read_vram(address),
+            0x8000..=0x9FFF => self.ppu.read_vram(address, self.double_speed),
             0xA000..=0xBFFF => self.cartridge.read_ram(address),
             0xC000..=0xFDFF => self.wram[self.wram_offset(address)],
             0xFE00..=0xFE9F => self.ppu.read_oam(address),
-            0xFEA0..=0xFEFF if self.ppu.oam_blocked() => 0xff,
+            0xFEA0..=0xFEFF if self.ppu.oam_read_blocked() => 0xff,
             0xFEA0..=0xFEFF if self.model.is_cgb() => self.oam_tail[usize::from(address - 0xfea0)],
             0xFEA0..=0xFEFF => 0,
             0xFF00..=0xFF7F => self.read_io(address),
@@ -460,7 +487,7 @@ impl Bus {
     fn poke_raw_at(&mut self, address: u16, value: u8, write_dot: u64) {
         match address {
             0x0000..=0x7FFF => self.cartridge.write_rom(address, value),
-            0x8000..=0x9FFF => self.ppu.write_vram(address, value),
+            0x8000..=0x9FFF => self.ppu.write_vram(address, value, self.double_speed),
             0xA000..=0xBFFF => self.cartridge.write_ram(address, value),
             0xC000..=0xFDFF => {
                 let offset = self.wram_offset(address);
@@ -511,6 +538,7 @@ impl Bus {
             LCD_STATUS => self.ppu.read_stat(self.double_speed),
             LCD_LINE => self.ppu.read_ly(self.double_speed),
             0xFF40..=0xFF4B => self.ppu.read(address),
+            0xFF4C => self.key0,
             0xFF4D if self.model.is_cgb() => {
                 0x7E | ((self.double_speed as u8) << 7) | self.speed_switch_armed as u8
             }
@@ -518,7 +546,9 @@ impl Bus {
             // HDMA1-4 are write-only.
             0xFF51..=0xFF54 => 0xFF,
             0xFF55 if self.model.is_cgb() => self.hdma.read_status(),
+            0xFF56 if self.model.is_cgb() => self.infrared | 0x3e,
             0xFF68..=0xFF6B if self.model.is_cgb() => self.ppu.read(address),
+            0xFF6C if self.model.is_cgb() => self.opri | 0xfe,
             0xFF70 if self.model.is_cgb() => self.wram_bank as u8 | 0xF8,
             0xFF72..=0xFF77 if self.model.is_cgb() => {
                 self.cgb_unused[usize::from(address - 0xFF72)]
@@ -542,6 +572,14 @@ impl Bus {
             }
             0xFF4F if self.model.is_cgb() => {
                 self.ppu.write(address, value, &mut self.interrupts);
+                return;
+            }
+            0xFF56 if self.model.is_cgb() => {
+                self.infrared = value & 0xc1;
+                return;
+            }
+            0xFF6C if self.model.is_cgb() => {
+                self.opri = value & 1;
                 return;
             }
             0xFF70 if self.model.is_cgb() => {
@@ -587,6 +625,7 @@ impl Bus {
             LCD_STATUS..=0xFF4B => {
                 self.ppu.write(address, value, &mut self.interrupts);
             }
+            0xFF4C if self.key0 == 0xFF && matches!(value, 0x04 | 0x80) => self.key0 = value,
             0xFF4D if self.model.is_cgb() => self.speed_switch_armed = value & 1 != 0,
             0xFF50 => {}
             0xFF51 if self.model.is_cgb() => self.hdma.write_source_high(value),
@@ -628,6 +667,7 @@ impl Bus {
         self.hdma = Hdma::default();
         self.double_speed = false;
         self.speed_switch_armed = false;
+        self.key0 = 0xFF;
         self.enter_post_boot_state();
     }
 }
@@ -665,11 +705,18 @@ impl Bus {
         writer.put(self.model);
         writer.put_slice(&self.cgb_unused);
         writer.put_slice(&self.wram[..]);
-        writer.put(self.wram_bank as u8);
+        // Older v8 images have zeroes above SVBK and the KEY1 arm bit.
+        let rp = (self.infrared & 0xc0) | ((self.infrared & 1) << 5);
+        writer.put(rp | (self.opri << 4) | self.wram_bank as u8);
         writer.put_slice(&self.oam_tail);
         writer.put_slice(&self.hram);
         writer.put(self.double_speed);
-        writer.put(self.speed_switch_armed);
+        let lock = match self.key0 {
+            0x04 => 0x40,
+            0x80 => 0x80,
+            _ => 0,
+        };
+        writer.put(lock | u8::from(self.speed_switch_armed));
         // Encode audio at the same instant as the bus without advancing
         // the live mixer or changing when the next register access flushes it.
         if self.dots > self.apu_through {
@@ -703,7 +750,10 @@ impl Bus {
             .map_err(|_| StateError::Corrupt)?;
         self.wram
             .copy_from_slice(reader.get_slice(WRAM_BANK_SIZE * WRAM_BANKS)?);
-        let wram_bank = reader.get::<u8>()? as usize;
+        let controls = reader.get::<u8>()?;
+        let wram_bank = usize::from(controls & 0x0f);
+        self.opri = (controls >> 4) & 1;
+        self.infrared = (controls & 0xc0) | ((controls >> 5) & 1);
         self.oam_tail
             .copy_from_slice(reader.get_slice(OAM_TAIL_BYTES)?);
         self.hram = reader
@@ -711,7 +761,15 @@ impl Bus {
             .try_into()
             .map_err(|_| StateError::Corrupt)?;
         self.double_speed = reader.get()?;
-        self.speed_switch_armed = reader.get()?;
+        self.ppu.set_cpu_speed(self.double_speed);
+        let keys = reader.get::<u8>()?;
+        self.speed_switch_armed = keys & 1 != 0;
+        self.key0 = match keys & !1 {
+            0 => 0xff,
+            0x40 => 0x04,
+            0x80 => 0x80,
+            _ => return Err(StateError::Corrupt),
+        };
         self.apu.load(reader)?;
         self.dots = reader.get()?;
         self.apu_through = self.dots;
@@ -721,7 +779,7 @@ impl Bus {
         if !self.blit.valid_at(self.dots)
             || wram_bank >= WRAM_BANKS
             || (!self.model.is_cgb()
-                && (self.double_speed || self.speed_switch_armed || wram_bank != 1))
+                && (self.double_speed || self.speed_switch_armed || controls != 1))
             || self.dots > u64::MAX / 2
         {
             return Err(StateError::Corrupt);

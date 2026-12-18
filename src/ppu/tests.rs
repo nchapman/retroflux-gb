@@ -202,7 +202,7 @@ fn window_starts_at_wx_minus_seven_independent_of_fine_scroll() {
             }
             let start = usize::from(wx);
             for (x, &pixel) in ppu.frame[0].iter().enumerate() {
-                let shade = if x + 7 < start {
+                let shade = if x + 7 < start || wx == 166 {
                     1
                 } else if (x + 7 - start).is_multiple_of(8) {
                     3
@@ -343,7 +343,7 @@ fn cgb_mode_interrupts_are_requested_at_their_transitions() {
     assert!(ppu.oam_blocked());
     ppu.tick(&mut interrupts);
     assert_eq!(ppu.read(0xFF41) & 0x03, 3, "mode 3 from dot 81");
-    assert!(ppu.vram_blocked());
+    assert!(ppu.vram_blocked(false));
     assert_eq!(interrupts.flagged & STAT, 0);
 
     for _ in 0..DRAW_DOTS - 1 {
@@ -355,10 +355,11 @@ fn cgb_mode_interrupts_are_requested_at_their_transitions() {
         "HBlank interrupt requested by dot 252"
     );
     assert_eq!(ppu.read(0xFF41) & 0x03, 0, "STAT already reports HBlank");
-    assert!(ppu.vram_blocked());
+    assert_eq!(ppu.mode, Mode::Drawing);
+    assert!(!ppu.vram_blocked(false));
     ppu.tick(&mut interrupts);
     assert_eq!(ppu.read(0xFF41) & 0x03, 0, "mode 0 from dot 253");
-    assert!(!ppu.vram_blocked());
+    assert!(!ppu.vram_blocked(false));
     assert!(!ppu.oam_blocked());
 }
 
@@ -381,7 +382,7 @@ fn cgb_fine_scroll_delays_the_request_without_rounding() {
 fn sprite_stalls_delay_the_hblank_request_and_the_vram_gate() {
     // Mooneye intr_2_mode0_timing_sprites: X is the raw OAM coordinate.
     for model in [Model::Dmg, Model::Cgb] {
-        // Both request STAT in dots. The CGB renderer still rounds its gate.
+        // Both request STAT in dots. The CGB renderer still rounds stalls.
         for (xs, stall, rounded) in [
             (&[0][..], 11, 8),
             (&[166], 6, 4),
@@ -401,22 +402,20 @@ fn sprite_stalls_delay_the_hblank_request_and_the_vram_gate() {
             let mut interrupts = Interrupts::default();
             // X=167 stalls the last pixel but not the request at X=166.
             let irq_dot = 246 + if xs == [167] { 0 } else { stall };
-            let open_dot = if model.is_cgb() {
-                253 + rounded
-            } else {
-                249 + stall
-            };
+            let renderer_end = 253 + if model.is_cgb() { rounded } else { stall };
             for _ in 0..irq_dot - 1 {
                 ppu.tick(&mut interrupts);
             }
             assert_eq!(interrupts.flagged & STAT, 0, "{model:?} {xs:?}");
             ppu.tick(&mut interrupts);
             assert_eq!(interrupts.flagged & STAT, STAT, "{model:?} {xs:?}");
-            for _ in irq_dot..open_dot {
-                assert!(ppu.vram_blocked());
+            for dot in irq_dot..renderer_end {
+                assert_eq!(ppu.vram_blocked(false), dot < 249 + stall);
+                assert_eq!(ppu.mode, Mode::Drawing);
                 ppu.tick(&mut interrupts);
             }
-            assert!(!ppu.vram_blocked());
+            assert!(!ppu.vram_blocked(false));
+            assert_eq!(ppu.mode, Mode::Hblank);
         }
     }
 }

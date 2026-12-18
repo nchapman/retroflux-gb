@@ -79,11 +79,11 @@ impl OamDma {
         match self.source_page {
             0x80..=0x9F => in_vram,
             0xC0..=0xDF if model.is_cgb() => (0xC000..0xFE00).contains(&address),
-            0x00..=0x7F | 0xA0..=0xDF => {
+            // Invalid pages contend the same bus as cartridge sources.
+            _ => {
                 let end = if model.is_cgb() { 0xC000 } else { 0xFE00 };
                 address < end && !in_vram
             }
-            _ => false,
         }
     }
 

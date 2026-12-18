@@ -70,7 +70,14 @@ combining that boundary with window and fine-scroll delays. CGB still
 fetches sprites when LCDC hides them. On line 153 only normal speed
 reports one last M-cycle of mode 0 before the next scan.
 
-At double speed an unscrolled CGB line requests mode 0 at dot 250 and
+The line clock starts at the **beginning** of the LCDC write. Renderer dots
+start at the end of that write. For a CPU read, add the original write's
+length and subtract the current M-cycle to sample the line clock. A KEY1
+switch without an LCD restart can therefore move a STAT poll across a line
+boundary. A clipped CGB window, like a DMG one, uses the hidden pixels as
+part of the initial fetch rather than extending drawing by the clip width.
+
+After a double-speed LCD enable, an unscrolled CGB line requests mode 0 at dot 250 and
 HDMA at 251. A sprite starting at the last pixel delays the transfer but
 not the mode-0 request. The next visible line's OAM request normally
 arrives at dot 452, two dots before the coincidence interrupt. The
@@ -109,7 +116,7 @@ timing question. It doesn't grant access to locked memory.
 | --- | --- |
 | CPU read/write | Charge one M-cycle, apply contention and device rules. |
 | `GameBoy::peek` | Same CPU view at the current boundary, no clock advance. |
-| `GameBoy::peek_raw` and OAM DMA source | Bypass CPU DMA contention, retain device locks, masks and bank selection. |
+| `GameBoy::peek_raw` and OAM DMA source | Bypass CPU DMA contention, retain device locks, masks and bank selection. DMA also excludes CGB pages `$E0–FF` and DMG `$FE–FF`; DMG `$FF` supplies zero instead of `$FF`. |
 | CGB VRAM DMA source | Further restrict source ranges; excluded addresses read as $FF. |
 | Physical RAM export | Use backing storage, not a sweep of mapped CPU addresses. |
 
@@ -124,9 +131,10 @@ timing question. It doesn't grant access to locked memory.
    penultimate dot precedes TIMA; one on the last dot follows it.
    A second request during DMA can remain
    pending after dispatch, even though both requests used the same IF bit.
-   An armed CGB STOP instead waits up to 32,768 new-speed M-cycles (32,770
-   switching back to normal). An enabled interrupt wakes it with one extra
-   M-cycle, even if already pending at entry. The reserved v8 header word
+   STOP waits up to 32,768 M-cycles (32,770 when entered at double
+   speed), even without an armed speed switch. With KEY1 armed the wait
+   uses the new speed. Only CGB adds a wake cycle on an enabled interrupt,
+   including one already pending at entry. The reserved v8 header word
    holds the remaining M-cycles across presentations and restores.
 2. Each CPU access charges an M-cycle. Plain ROM fetches, work/high RAM and
    internal cycles can run ahead inside the window. VRAM and OAM accesses
@@ -146,8 +154,11 @@ timing question. It doesn't grant access to locked memory.
    **before** charging that M-cycle to audio. It catches up on register access
    and sample drain. Between channel, sequencer, sweep and output edges it
    skips repeated equal inputs to the sinc filter, not output samples.
-   The [SDK adapter](../src/sdk.rs) submits the queue's two borrowed slices in
-   order, then clears it even on a write error so the next step can't resend it.
+   The [SDK adapter](../src/sdk.rs) normally submits two borrowed slices.
+   Repeated LCD restarts can delay presentation for over 20 nominal frames.
+   Bound the step at 32 frames plus instruction overrun, draining audio
+   into a temporary prefix every four frames to preserve the v8 queue size.
+   Submit that prefix first and clear the queue even on a write error.
 4. Interrupt arbitration, including EI deferral and CGB wake time, precedes
    presentation. The [blit clock](../src/bus/blit.rs) is not the VBlank flag.
    A deadline inside an instruction doesn't split it into two host steps.

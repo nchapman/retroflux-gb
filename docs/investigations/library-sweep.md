@@ -1,5 +1,23 @@
 # Library boot sweep and Gambatte source audit
 
+## Follow-up after emulator fixes
+
+**1,972 of 1,974** supported images matched for all 600 steps using the same reference, options and channels. Two complete runs gave identical statuses and reports. All 1,753 baseline matches held. Video, audio and AV metadata matched on all 1,974. The two remaining WRAM differences are MBC3 seconds reads, one per model. They count as differences, not exemptions.
+
+- The release export for this run had SHA-256 `fa7b7f824e81863318e78ad157b9e52aca5ad18f5fc0cf099136789b19d7602c`. The [baseline](#baseline) below retains the original breakdown.
+- Traces led to LCD sampling across speed switches, window and sprite fetch timing, interrupt arbitration, DMA, serial shifts, startup state, prolonged LCD restarts and noise-channel clocks. An audio mismatch sometimes followed a different STAT poll, not a mixer error.
+- All 25 four-step system probes, including the [original reductions](#source-audit-reduced-probes) and controls, now match. This checks KEY0 readback, not complete palette switching. A separate DMG-only KEY0 write still produced a video difference. Other HDMA phases, including normal-speed request timing, need more probes.
+
+### Native liveness tradeoff
+
+The separate fixed-dot smoke test now passes **1,972 of 1,974** supported images, down from 1,974. These are **not** the two RTC cases. Two DMG MBC2 images still retired instructions but showed no nonuniform frame in the last 300 steps. Both previously drew pictures. Independent video callback checks also found no late picture on pinned Gambatte or the export. The MBC2 decoder now follows Gambatte's `P & 0x6100` register selection and explicit bank-zero mapping. Matching these two boots is not evidence that they are playable.
+
+### Remaining clock differences
+
+The first differences occurred at steps 60 and 61. Both guests selected register `$08` and read seconds through `$A000`. In a separate diagnostic, pausing the host for two seconds before step 58 changed the reference observation from 0 to 2. The port returned 1 with or without the pause. Gambatte's `mem/rtc.cpp` samples `std::time(0)`; [MBC3](../../src/cartridge/mbc3.rs) counts emulated dots. No button sequence, save or comparison setting changed for the sweep. A full parity claim needs a common, controlled clock, not a host-time dependency in the port.
+
+## Baseline
+
 At GB `3f533d3` on macOS ARM64, **1,974 of 1,979** distinct cartridge images passed the native smoke test. **1,753 of those 1,974** also matched Gambatte for 600 frontend steps on all four channels. The other **221** had reproducible differences. These are no-input boot runs, not a gameplay compatibility percentage. They do not replace the [frozen routes](../../suites/gameplay/results.md).
 
 ## Method and limits
@@ -56,4 +74,4 @@ These are separate **observed** differences, not yet explanations for the collec
 - **HuC3 status.** Type `$FE`, RAM size code 2, write `$0D` to `$0000` and read `$A000`: `$01` vs `$FF`. Compare `mem/huc3.cpp:119–178` with [huc3.rs](../../src/cartridge/huc3.rs). The port's mailbox handshake is deliberate. Check real boot and clock sequences before changing it; all six HuC3 images matched this short boot window.
 - **CGB mode.** Write `$04` to `$FF4C` and read it back: `$04` vs `$FF`. Compare `gambatte-memory.cpp:1103–1118` with [bus.rs](../../src/bus.rs). Separately, header `$143=$81` differed at power-on, while `$00`, `$80` and `$C0` matched. `mem/cartridge.cpp:954` tests bit 7; [model.rs](../../src/model.rs) accepts only the two standard CGB flags.
 
-No emulator behavior, frozen inputs or release criteria changed in this audit.
+The baseline audit changed no emulator behavior, frozen inputs or release criteria. The follow-up above changes emulator behavior only.

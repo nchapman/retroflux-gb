@@ -1,5 +1,5 @@
 //! MBC2: 256 KiB ROM with 512 half-bytes of internal RAM. Control is selected
-//! by address line A8 rather than by address range, and RAM is always bank 0.
+//! by A8 within each register range, and RAM is always bank 0.
 
 use crate::state::{Reader, StateError, StateValue, Writer};
 
@@ -11,18 +11,25 @@ pub struct Mbc2 {
 
 impl Mbc2 {
     pub fn rom_bank(&self) -> u8 {
-        let bank = self.rom_bank & 0x0F;
-        if bank == 0 { 1 } else { bank }
+        // Earlier v8 writers used zero for the power-on mapping (bank 1).
+        // Reserve 16 for explicit bank-zero writes, which Gambatte honors.
+        match self.rom_bank {
+            0 => 1,
+            16 => 0,
+            bank => bank,
+        }
     }
 
     pub fn write(&mut self, address: u16, value: u8) {
-        if address > 0x3FFF {
-            return;
-        }
-        if address & 0x0100 == 0 {
-            self.ram_enabled = value & 0x0F == 0x0A;
-        } else {
-            self.rom_bank = value & 0x0F;
+        match address & 0x6100 {
+            0 => self.ram_enabled = value & 0x0F == 0x0A,
+            0x2100 => {
+                self.rom_bank = match value & 0x0F {
+                    0 => 16,
+                    bank => bank,
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -40,7 +47,7 @@ impl Mbc2 {
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
         self.ram_enabled = reader.get()?;
         self.rom_bank = reader.get()?;
-        if self.rom_bank > 0x0F {
+        if self.rom_bank > 16 {
             return Err(StateError::Corrupt);
         }
         Ok(())

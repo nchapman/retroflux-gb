@@ -14,6 +14,44 @@ fn bus(model: Model) -> Bus {
 }
 
 #[test]
+fn key0_locks_on_the_first_valid_write_until_reset() {
+    for model in [Model::Cgb, Model::Dmg] {
+        for (first, second) in [(0x04, 0x80), (0x80, 0x04)] {
+            let mut bus = bus(model);
+            assert_eq!(bus.read(0xFF4C), 0xFF);
+            for invalid in [0, 0x84, 0xC0, 0xFF] {
+                bus.write(0xFF4C, invalid);
+                assert_eq!(bus.read(0xFF4C), 0xFF);
+            }
+            bus.write(0xFF4C, first);
+            assert_eq!(bus.read(0xFF4C), first);
+            bus.write(0xFF4C, second);
+            assert_eq!(bus.read(0xFF4C), first);
+            bus.reset();
+            assert_eq!(bus.read(0xFF4C), 0xFF);
+        }
+    }
+}
+
+#[test]
+fn snapshots_preserve_key0_and_the_full_wram_bank_independently() {
+    let mut state = vec![0; Bus::STATE_BYTES];
+    for key0 in [0xFF, 0x04, 0x80] {
+        let mut cgb = bus(Model::Cgb);
+        cgb.write(0xFF70, 7);
+        cgb.write(0xFF4C, key0);
+        cgb.save(&mut Writer::new(&mut state));
+        cgb.reset();
+        cgb.write(0xFF4C, 0x80);
+        cgb.load(&mut Reader::new(&state)).unwrap();
+        assert_eq!(cgb.read(0xFF70), 0xFF);
+        assert_eq!(cgb.read(0xFF4C), key0);
+        cgb.write(0xFF4C, 0x04);
+        assert_eq!(cgb.read(0xFF4C), if key0 == 0x80 { 0x80 } else { 0x04 });
+    }
+}
+
+#[test]
 fn cgb_misc_io_uses_six_distinct_bytes_and_is_unmapped_on_dmg() {
     for model in [Model::Cgb, Model::Dmg] {
         let mut bus = bus(model);
@@ -93,6 +131,18 @@ fn reset_clears_ie_even_with_vblank_requested() {
         assert_eq!(bus.peek_raw(0xffff), 0);
         assert_eq!(bus.peek_raw(0xff0f), 0xe1);
         assert_eq!(bus.interrupts().pending(), 0);
+    }
+}
+
+#[test]
+fn dmg_oam_tail_shares_the_read_window_of_the_sprite_table() {
+    let mut dmg = bus(Model::Dmg);
+    dmg.write(0xff40, 0);
+    dmg.write(0xfe00, 0);
+    dmg.write(0xff40, 0x91);
+    for _ in 0..228 {
+        dmg.pass_dots(4);
+        assert_eq!(dmg.peek(0xfea0), dmg.peek(0xfe00));
     }
 }
 
@@ -263,6 +313,37 @@ fn setup_vram_copy(bus: &mut Bus) {
 }
 
 #[test]
+fn general_dma_wraps_vram_but_stops_at_the_end_of_the_destination_counter() {
+    for high in [0x1F, 0x9F, 0xDF, 0xFF] {
+        let mut bus = bus(Model::Cgb);
+        bus.poke_raw(0xFF40, 0);
+        bus.poke_raw(0x8000, 0);
+        bus.poke_raw(0xC110, 0x57);
+        bus.poke_raw(0xFF51, 0xC1);
+        bus.poke_raw(0xFF53, high);
+        bus.poke_raw(0xFF54, 0xF0);
+        let start = bus.dots();
+        bus.poke_raw(0xFF55, 1);
+        let truncated = high == 0xFF;
+        assert_eq!(bus.peek_raw(0x8000), if truncated { 0 } else { 0x57 });
+        assert_eq!(bus.dots() - start, if truncated { 36 } else { 68 });
+        assert_eq!(bus.peek_raw(0xFF55), 0xFF);
+    }
+}
+
+#[test]
+fn vram_dma_counter_overflow_reports_uncopied_blocks_with_the_lcd_on() {
+    for control in [2, 0x82] {
+        let mut bus = bus(Model::Cgb);
+        bus.poke_raw(0xFF53, 0xFF);
+        bus.poke_raw(0xFF54, 0xF0);
+        bus.poke_raw(0xFF55, control);
+        bus.pass_dots(5000);
+        assert_eq!(bus.peek_raw(0xFF55), 0x81);
+    }
+}
+
+#[test]
 fn general_dma_skips_only_bytes_blocked_by_drawing() {
     // Gambatte readback after LCD restart, with SCX=0 or 7. HDMA5 finishes
     // five M-cycles after LCDC, then each byte arrives two dots apart.
@@ -419,6 +500,40 @@ fn oam_dma_hides_partial_objects_from_the_lcd_scan() {
 }
 
 #[test]
+fn oam_dma_uses_model_specific_sources_above_wram() {
+    for (model, page, expected) in [
+        (Model::Dmg, 0xFF, 0),
+        (Model::Dmg, 0xFE, 0xFF),
+        (Model::Dmg, 0xFD, 0x51),
+        (Model::Dmg, 0xE0, 0x51),
+        (Model::Cgb, 0xDF, 0x51),
+        (Model::Cgb, 0xE0, 0xFF),
+        (Model::Cgb, 0xFF, 0xFF),
+    ] {
+        let mut bus = bus(model);
+        bus.poke_raw(0xFF40, 0);
+        for address in [0xC080, 0xDD80, 0xDF80, 0xFE80, 0xFF80] {
+            bus.poke_raw(address, 0x51);
+        }
+        bus.poke_raw(0xFF46, page);
+        bus.pass_dots(4 * (u32::from(LENGTH) + 2));
+        assert_eq!(bus.peek(0xFE80), expected, "{model:?} page {page:02X}");
+    }
+}
+
+#[test]
+fn oam_dma_high_pages_contend_the_cartridge_bus() {
+    for model in [Model::Cgb, Model::Dmg] {
+        let mut bus = bus(model);
+        bus.poke_raw(0xC000, 0x51);
+        bus.poke_raw(0xFF46, 0xFE);
+        bus.pass_dots(8);
+        assert_eq!(bus.peek(0x0150), 0xFF);
+        assert_eq!(bus.peek(0xC000), if model.is_cgb() { 0x51 } else { 0xFF });
+    }
+}
+
+#[test]
 fn dma_contends_its_source_and_hides_oam_but_leaves_the_rest_alone() {
     let mut bus = bus(Model::Dmg);
     bus.poke_raw(0xFF40, 0x00); // LCD off, so only the DMA hides OAM
@@ -490,19 +605,21 @@ fn ly_read_lead_is_four_cpu_ticks_and_line_153_depends_on_speed() {
     for double_speed in [true, false] {
         let mut bus = bus(Model::Cgb);
         bus.double_speed = double_speed;
-        // Boot starts at line 144 dot 160 on the bus timeline.
-        bus.pass_dots(8 * 456 + 452 - 160);
-        assert_eq!(bus.peek_raw(0xFF44), if double_speed { 152 } else { 153 });
+        // Boot starts at line 144 dot 160 on the bus timeline. With
+        // KEY1 switched without an LCD restart, Gambatte returns 153
+        // at double-speed read ticks 7804, 7808 and 7812, then 0 at
+        // 7816 (STOP at tick 64, with an interrupt already pending).
+        bus.pass_dots(8 * 456 + 448 - 160);
+        assert_eq!(bus.peek_raw(0xFF44), 152);
         if double_speed {
-            bus.pass_dots(2);
-            assert_eq!(bus.peek_raw(0xFF44), 153);
-            bus.pass_dots(2);
-        } else {
-            bus.pass_dots(4);
+            assert_eq!(bus.read(0xFF44), 152);
         }
-        assert_eq!(bus.peek_raw(0xFF44), if double_speed { 153 } else { 0 });
-        bus.pass_dots(4);
-        assert_eq!(bus.peek_raw(0xFF44), 0);
+        assert_eq!(bus.read(0xFF44), 153);
+        if double_speed {
+            assert_eq!(bus.read(0xFF44), 153);
+            assert_eq!(bus.read(0xFF44), 153);
+        }
+        assert_eq!(bus.read(0xFF44), 0);
     }
 }
 
@@ -563,6 +680,26 @@ fn interrupt_registers_mask_their_upper_bits() {
     bus.poke_raw(0xFFFF, 0x00);
     assert_eq!(bus.peek_raw(0xFFFF), 0x00);
     assert_eq!(bus.peek_raw(0xFF0F), 0xE0);
+}
+
+#[test]
+fn serial_samples_sb_before_the_bit_edge_in_the_access_cycle() {
+    // Align SC just before a half-bit boundary. Only every second edge shifts.
+    for (model, control, start, half_bit) in [
+        (Model::Dmg, 0x81, 48, 256),
+        (Model::Cgb, 0x81, 92, 256),
+        (Model::Cgb, 0x83, 4, 8),
+    ] {
+        let mut bus = bus(model);
+        bus.pass_dots(start);
+        bus.write(0xff02, control);
+        bus.pass_dots(half_bit - 4);
+        assert_eq!(bus.read(0xff01), 0);
+        assert_eq!(bus.peek_raw(0xff01), 1);
+        bus.pass_dots(2 * half_bit - 4);
+        bus.write(0xff01, 0x40);
+        assert_eq!(bus.peek_raw(0xff01), 0x81);
+    }
 }
 
 #[test]
@@ -657,4 +794,36 @@ fn reading_if_before_a_cgb_mode_zero_request_samples_the_start_of_the_cycle() {
     bus.poke_raw(0xff0f, 0);
     assert_eq!(bus.read(0xff0f) & 2, 0);
     assert_eq!(bus.read(0xff0f) & 2, 2);
+}
+
+#[test]
+fn cgb_rp_and_opri_keep_only_their_writable_bits_across_restore() {
+    let mut dmg = bus(Model::Dmg);
+    dmg.write(0xff56, 0);
+    assert_eq!(dmg.read(0xff56), 0xff);
+    dmg.write(0xff6c, 0);
+    assert_eq!(dmg.read(0xff6c), 0xff);
+
+    let mut original = bus(Model::Cgb);
+    assert_eq!(original.read(0xff56), 0x3e);
+    assert_eq!(original.read(0xff6c), 0xfe);
+    let mut image = vec![0; Bus::STATE_BYTES];
+    let mut restored = bus(Model::Cgb);
+    for (bank, value) in [0x3e, 1, 0x40, 0x41, 0x80, 0x81, 0xc0, 0xff]
+        .into_iter()
+        .enumerate()
+    {
+        original.write(0xff70, bank as u8);
+        original.write(0xff56, value);
+        original.write(0xff6c, !value);
+        original.synchronize();
+        original.save(&mut Writer::new(&mut image));
+        restored.load(&mut Reader::new(&image)).unwrap();
+        assert_eq!(restored.read(0xff70), 0xf8 | bank as u8);
+        assert_eq!(restored.read(0xff56), value | 0x3e);
+        assert_eq!(restored.read(0xff6c), !value | 0xfe);
+    }
+    restored.reset();
+    assert_eq!(restored.read(0xff56), 0x3e);
+    assert_eq!(restored.read(0xff6c), 0xfe);
 }

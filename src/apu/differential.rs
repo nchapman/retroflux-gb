@@ -18,6 +18,7 @@ impl Apu {
         if self.wave.enabled {
             self.reference_wave();
         }
+        self.reference_pulses_and_noise();
         self.ticks_to_step -= 1;
         if self.ticks_to_step == 0 {
             self.ticks_to_step = STEP_TICKS;
@@ -26,7 +27,6 @@ impl Apu {
                 self.sequencer_step();
             }
         }
-        self.reference_pulses_and_noise();
         // SweepUnit schedules the calculation two ticks *after* the
         // length edge. A duty advance at that tick uses the old period.
         if self.power && self.ticks_to_step == STEP_TICKS - 2 && matches!(self.step, 2 | 6) {

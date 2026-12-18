@@ -52,7 +52,7 @@ For another system, reuse the [verification approach](porting.md), not these con
   A full frame ahead means consume the next controller snapshot but repeat
   the picture without guest execution or audio. Raw `run_cycles` still
   advances an explicit budget. A guest that prevents all blits by constantly
-  toggling LCDC gets a bounded return after four frame budgets rather than
+  toggling LCDC gets a bounded return after 32 frame budgets rather than
   hanging the host; this is a safety limit, not an observed Gambatte match.
 - **Interrupt entry at presentation.** The LCDC write cycle separates
   VBlank entry and exit interrupts from the readable mode changes. Keep
@@ -70,13 +70,16 @@ For another system, reuse the [verification approach](porting.md), not these con
 - **HDMA.** 32 dots per block plus one CPU M-cycle per request.
   HBlank DMA runs one block per visible line through a PPU request flag.
   A request during an instruction waits until it retires, before interrupt
-  arbitration. Audit the remainder on LCD-off and wrap.
+  arbitration. Keep the full destination counter but mask each VRAM write
+  to 13 bits. Further LCD-off and speed-transition phases need probes.
 
 ## Cartridges
 
 - **HuC3.** Modelled from MAME's mailbox protocol (also in Pandocs), including
   the handshake Robopon waits for at boot; Gambatte's HuC3 lacks it. This is a
   known gap, not proof of parity. Reduce it against the oracle before changing it.
+- **MBC2.** Decode registers using `address & 0x6100`. Power on in bank 1
+  but honor explicit bank 0, including the [blank boot tradeoff](investigations/library-sweep.md#native-liveness-tradeoff).
 - **MBC1.** The two-bit register feeds ROM bits 5–6 in both modes; RAM and
   `$0000-$3FFF` follow the mode and re-evaluate immediately.
 

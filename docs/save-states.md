@@ -13,24 +13,40 @@ The [current format](../src/state.rs) uses `retroflux-state` for fixed-width lit
 | `0..4` | ASCII `RFGB` |
 | `4..6` | Format version, currently 8 (`u16`) |
 | `6..38` | BLAKE3 digest of the entire uncompressed ROM, not just its header |
-| `38..40` | Remaining CGB speed-switch wait in M-cycles (`u16`); zero outside a timed wait. Earlier v8 writers reserved this word. |
+| `38..40` | Remaining STOP wait in M-cycles (`u16`); zero outside a timed wait. Earlier v8 writers reserved this word. |
 
 In v8, a DMG scroll write can now leave the tile fetcher with a latched map
 entry (tag 5). Older readers accepted that tag only on CGB and can reject
-such a mid-fetch image. A DMG object fetch can now have up to eleven
+such a mid-fetch image. Object fetches on both models can have up to eleven
 dots remaining, including the wait for background tile reads. Older
-readers cap this at six. On either model a late SCX write can preserve the
+readers can reject waits above six. On either model a late SCX write can preserve the
 initial fine scroll in the high nibble of the discard count (1–8 for
 scroll 0–7, zero for live SCX). Older readers reject that nonzero nibble.
 A CGB window match sampled ahead of pixel output stores the effective WX
 in the high byte of the fetch delay (zero for live WX). Older readers can
 reject that latch. Completed VRAM DMA now retains its advanced source and
-destination instead of clearing them.
+destination instead of clearing them. The destination keeps the full
+16-bit counter; only the VRAM write address wraps at 8 KiB. The CPU
+speed and LCD origin together determine the restored LCD sampling phase.
+Older readers may reject high destination bits, a DMG STOP wait or a
+presentation lead beyond the former four-frame limit.
 
-CGB serial transfers count half-bit edges (8 or 256 CPU ticks, up to
-16 edges). The reader still accepts older full-bit counts. Older readers
+MBC2 bank byte zero retains the legacy startup mapping (bank 1).
+An explicit selection of bank 0 now uses byte 16, which older readers
+reject. This does not change the persistent RAM format.
+
+Serial transfers count half-bit edges (256 CPU ticks, or 8 in CGB fast
+mode, up to 16 edges). The reader still accepts older full-bit counts. Older readers
 can reject the new periods. The size and layout are unchanged. As with earlier
 timing corrections, an accepted older state may resume differently.
+
+The WRAM bank byte stores RP bits 7, 6 and 0 in bits 7–5 and OPRI in
+bit 4. Older images restore both controls as zero. Older readers reject
+nonzero controls. The KEY1 arm byte now also stores the KEY0 lock in bits 7–6: `00`
+(unlocked, including older images), `01` (`$04`) or `10` (`$80`). Older
+readers reject a locked image. Auto now selects CGB for any header with
+bit 7 of `$143` set. To resume an older DMG snapshot of a cartridge with
+a nonstandard high-bit flag, force DMG before loading it.
 
 The body includes the CPU, bus and device state (including the model), pending work and frame timing. The reader requires the exact size, magic, current version, ROM identity and model. It stages decoding and device validation on a copy; a returned `StateError` leaves the machine unchanged. A different-sized older image can fail the size check before the version is read. The digest identifies the cartridge, **not** the state payload. Some byte changes still describe valid states. Validation is not authentication or detection of every corruption.
 

@@ -19,6 +19,43 @@ const SC: u16 = 0xff02;
 const INTERNAL_CLOCK: u8 = 0x81;
 const FAST_INTERNAL_CLOCK: u8 = 0x83;
 
+#[test]
+fn clearing_if_before_the_timer_reload_does_not_erase_its_interrupt() {
+    let mut b = bus(Model::Dmg);
+    b.poke_raw(TIMA, 0xff);
+    b.poke_raw(TAC, FAST_TIMER);
+    b.pass_dots(4); // post-boot phase $cc: TIMA just overflowed
+    assert_eq!(b.peek(TIMA), 0);
+    b.write(IF, 0);
+    assert_eq!(b.read(IF), 0xe0 | TIMER);
+}
+
+#[test]
+fn coincidence_follows_hblank_even_when_the_stat_line_stayed_high() {
+    let mut b = bus(Model::Dmg);
+    b.write(LCDC, 0);
+    b.write(0xff45, 2);
+    b.write(0xff41, 0x48);
+    b.write(LCDC, LCD_ON);
+    b.pass_dots(456 + 400);
+    assert_ne!(b.peek(IF) & STAT, 0);
+    b.write(IF, 0);
+    b.pass_dots(48);
+    assert_eq!(b.peek(IF) & STAT, STAT);
+}
+
+#[test]
+fn dmg_replacing_lyc_before_the_line_edge_cancels_the_old_request() {
+    let mut b = bus(Model::Dmg);
+    b.write(LCDC, 0);
+    b.write(0xff45, 145);
+    b.write(0xff41, 0x40);
+    b.write(LCDC, LCD_ON);
+    b.pass_dots(145 * 456 - 8);
+    b.write(0xff45, 0);
+    assert_eq!(b.read(IF) & STAT, 0);
+}
+
 fn snapshot(bus: &mut Bus) -> Vec<u8> {
     bus.synchronize();
     let mut bytes = vec![0; Bus::STATE_BYTES];
@@ -261,6 +298,30 @@ fn reject_a_partial_stall_before_rounding_timer_deadlines() {
 }
 
 #[test]
+fn vram_write_settles_the_lcd_before_dispatching_an_overdue_timer() {
+    for (address, vector) in [(0x8000, 0x48), (0xc000, 0x50)] {
+        let mut b = bus(Model::Cgb);
+        b.double_speed = true;
+        b.poke_raw(LCDC, 0);
+        b.poke_raw(0xff41, 0x20);
+        b.pass_dots(6);
+        b.poke_raw(LCDC, LCD_ON);
+        b.pass_dots(442);
+        b.poke_raw(TIMA, 0xff);
+        b.poke_raw(TAC, FAST_TIMER);
+        b.poke_raw(IF, 0);
+        b.poke_raw(0xffff, STAT | TIMER);
+        b.pass_dots(8);
+        b.begin_instruction();
+        b.idle();
+        assert_eq!(b.interrupts().pending(), STAT | TIMER);
+        b.write(address, 0);
+        b.finish_instruction();
+        assert_eq!(b.acknowledge_interrupt(), Some(vector));
+    }
+}
+
+#[test]
 fn double_speed_hblank_can_precede_tima_within_one_machine_cycle() {
     // LCD starts at dot 6. Fine scroll puts the STAT edge at dot 257
     // or 258, either side of TIMA's request at CPU tick 515.
@@ -283,5 +344,30 @@ fn double_speed_hblank_can_precede_tima_within_one_machine_cycle() {
         assert_eq!(b.interrupts().pending(), STAT | TIMER);
         assert_eq!(b.acknowledge_interrupt(), Some(vector));
         assert_eq!(b.interrupts().pending(), pending);
+    }
+}
+
+#[test]
+fn cgb_hblank_request_tracks_key1_without_restarting_the_lcd_on_restore() {
+    let mut original = bus(Model::Cgb);
+    original.write(LCDC, 0);
+    original.write(0xff41, 8);
+    original.write(KEY1, 1);
+    original.write(LCDC, LCD_ON);
+    original.stop();
+    original.pass_dots(456 - 4);
+    original.write(IF, 0);
+    let image = snapshot(&mut original);
+    let mut restored = bus(Model::Cgb);
+    restored
+        .load(&mut crate::state::Reader::new(&image))
+        .unwrap();
+    for machine in [&mut original, &mut restored] {
+        // The original write led the renderer by four dots. At double
+        // speed the unscrolled mode-0 request is at line-clock dot 252.
+        machine.pass_dots(246 - 2);
+        assert_eq!(machine.interrupts().flagged & STAT, 0);
+        machine.idle();
+        assert_eq!(machine.interrupts().flagged & STAT, STAT);
     }
 }

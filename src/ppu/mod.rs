@@ -56,8 +56,8 @@ const LINE_TILES: u8 = (WIDTH / TILE_PIXELS + 1) as u8;
 const LY_UPDATE_DOT: u16 = 4;
 /// Sprites that may be drawn on one line.
 const MAX_SPRITES: usize = 10;
-/// Start fetching a sprite this many columns before its left edge appears.
-const SPRITE_LOOKAHEAD: i16 = 8;
+/// Last possible WX match. DMG defers this restart to the next line.
+const LAST_WX: u8 = WIDTH as u8 - 1 + WX_OFFSET;
 
 const LCDC_LCD_ENABLE: u8 = 0x80;
 const LCDC_WIN_MAP: u8 = 0x40;
@@ -231,6 +231,8 @@ pub struct Ppu {
     /// The bus applies LCDC at the end of its M-cycle. Line interrupts
     /// see the start of that cycle, even after a later speed switch.
     irq_lead: u16,
+    /// Derived from KEY1 and irq_lead on restore, not a separate state field.
+    speed_changed: bool,
     mode: Mode,
     /// Rows of the window drawn so far, for the window's own coordinates.
     window_line: u8,
@@ -306,6 +308,7 @@ impl Ppu {
             line: 0,
             dot: 0,
             irq_lead: NORMAL_IRQ_LEAD_DOTS,
+            speed_changed: false,
             mode: Mode::OamScan,
             window_line: 0,
             window_triggered: false,
@@ -473,6 +476,19 @@ impl Ppu {
         self.evaluate_stat(interrupts);
     }
 
+    fn line_coincidence(&mut self, interrupts: &mut Interrupts) {
+        self.latch_lyc();
+        // LycIrq::doEvent tests the incoming mode, not the outgoing
+        // HBlank level. A matching visible line can request a second
+        // interrupt even when the combined STAT signal never fell.
+        if self.lyc_match
+            && self.line < VISIBLE_LINES - 1
+            && self.stat & (STAT_LYC_INT | STAT_OAM_INT) == STAT_LYC_INT
+        {
+            interrupts.request(STAT);
+        }
+    }
+
     fn latch_lyc(&mut self) {
         // The coincidence interrupt follows the line clock, not the
         // renderer's delayed LY latch. Line 153 compares as zero after
@@ -554,7 +570,15 @@ impl Ppu {
 
     /// Begin the line `self.line` has just become, requesting its interrupts.
     fn start_line(&mut self, interrupts: &mut Interrupts) {
+        // At WX=166 DMG keeps the start request until the next M3Start,
+        // including across VBlank. No new comparator match is needed.
+        let carry = !self.model.is_cgb()
+            && self.window_active
+            && ((self.window_triggered && self.wx == LAST_WX)
+                || self.line == 0
+                || self.line > VISIBLE_LINES);
         self.reset_line();
+        self.window_active = carry;
         if self.line < VISIBLE_LINES {
             self.mode = Mode::OamScan;
             self.evaluate_stat(interrupts);
@@ -566,14 +590,19 @@ impl Ppu {
         }
     }
 
+    pub(crate) fn set_cpu_speed(&mut self, double_speed: bool) {
+        self.speed_changed = double_speed != (self.irq_lead == DOUBLE_IRQ_LEAD_DOTS);
+    }
+
+    fn double_speed(&self) -> bool {
+        (self.irq_lead == DOUBLE_IRQ_LEAD_DOTS) != self.speed_changed
+    }
+
     // In double speed mode2IrqSchedule advances the request another
     // four CPU ticks on visible lines, except at the frame wrap.
     fn oam_irq_dot(&self) -> u16 {
         let line_clock = DOTS_PER_LINE - self.irq_lead;
-        if self.irq_lead == DOUBLE_IRQ_LEAD_DOTS
-            && self.line < VISIBLE_LINES - 1
-            && self.stat & STAT_OAM_INT != 0
-        {
+        if self.double_speed() && self.line < VISIBLE_LINES - 1 && self.stat & STAT_OAM_INT != 0 {
             line_clock - DOUBLE_IRQ_LEAD_DOTS
         } else {
             line_clock
@@ -602,7 +631,7 @@ impl Ppu {
         // write cycle. Keep the DMG line-144 OAM pulse with mode 1 and
         // VBlank (Mooneye vblank_stat_intr-GS and intr_1_2_timing-GS).
         if self.dot == DOTS_PER_LINE - self.irq_lead {
-            self.latch_lyc();
+            self.line_coincidence(interrupts);
             // A new match can raise STAT now. When a match ends, let
             // the incoming mode evaluate the combined line: coincidence
             // blocks an adjacent OAM interrupt (video.cpp doMode2IrqEvent).
@@ -652,6 +681,10 @@ impl Ppu {
     fn hdma_dot(&self) -> u16 {
         if self.irq_lead == DOUBLE_IRQ_LEAD_DOTS {
             self.hblank_dot.saturating_sub(1)
+        } else if self.speed_changed {
+            // KEY1 switched to double speed without restarting the LCD.
+            // X=166 moves three dots later; HDMA follows one dot after it.
+            self.cgb_vram_open_dot() + 4
         } else {
             self.hblank_dot + 1
         }
@@ -664,7 +697,7 @@ impl Ppu {
         if self.irq_lead == NORMAL_IRQ_LEAD_DOTS {
             6
         } else {
-            self.irq_lead
+            self.irq_lead + 2 * u16::from(self.speed_changed)
         }
     }
 
@@ -673,9 +706,12 @@ impl Ppu {
             // The renderer rounds stalls, but the request follows the
             // unrounded gate. With STAT disabled only DMA limits batching.
             if self.stat & STAT_HBLANK_INT == 0 {
-                return self.hblank_dot;
+                return self.hblank_dot.min(self.hdma_dot());
             }
-            return (self.cgb_vram_open_dot() + 1).saturating_sub(self.last_pixel_delay());
+            // Double speed shifts X=166 three dots later and removes
+            // the one-tick CGB delay (Gambatte m0IrqTimeFromXpos166Time).
+            let delay = if self.double_speed() { 3 } else { 1 };
+            return (self.cgb_vram_open_dot() + delay).saturating_sub(self.last_pixel_delay());
         }
         let mut lead = self.hblank_lead();
         if self.stat & STAT_HBLANK_INT != 0 {
@@ -730,7 +766,14 @@ impl Ppu {
             self.brief_hblank = false;
             self.mode = Mode::Drawing;
             self.evaluate_stat(interrupts);
-            self.fetch_column = self.scx / TILE_PIXELS as u8;
+            if self.window_active && self.lcdc & LCDC_WIN_ENABLE != 0 {
+                // M3Start uses wscx = 8 + (SCX & 7) on a carried start.
+                self.fetch_column = 1;
+                self.discarded = self.scx & 7;
+            } else {
+                self.window_active = false;
+                self.fetch_column = self.scx / TILE_PIXELS as u8;
+            }
             self.fetcher.restart(self.fetch_column);
             self.fetch_delay = self.draw_start_delay();
             // Selection is in OAM order; fetches are in screen order.
@@ -768,7 +811,10 @@ impl Ppu {
         if window && x > self.line_wx() {
             (true, x - self.line_wx() - 1)
         } else {
-            (false, x.saturating_add(self.scx % TILE_PIXELS as u8))
+            (
+                false,
+                x.saturating_add(self.latched_fine.unwrap_or(self.scx % TILE_PIXELS as u8)),
+            )
         }
     }
 
@@ -780,10 +826,14 @@ impl Ppu {
             return 0;
         }
         let window = self.window_starts_in(0..=WIDTH as u8 - 1);
+        self.sprite_fetch_dots_before(WIDTH as u8 + OAM_X_OFFSET as u8, window)
+    }
+
+    fn sprite_fetch_dots_before(&self, end_x: u8, window: bool) -> u16 {
         let mut last_tile = None;
         let mut dots = 0;
         for sprite in &self.sprites[..self.sprite_count] {
-            if sprite.x as usize >= WIDTH + OAM_X_OFFSET as usize {
+            if sprite.x >= end_x {
                 continue;
             }
             let (on_window, x) = self.sprite_phase(sprite.x, window);
@@ -812,6 +862,7 @@ impl Ppu {
 
     pub(crate) fn advance_during_oam_dma(&mut self, elapsed: Dots, interrupts: &mut Interrupts) {
         // Gambatte points the LCD at disabled RAM while OAM is copied.
+        self.sprite_fetcher.hide_oam();
         self.oam_hidden = true;
         self.advance(elapsed, interrupts);
         self.oam_hidden = false;
@@ -945,41 +996,39 @@ impl Ppu {
             {
                 self.obj_fifo.push_tile(pixels);
             }
-            // A second DMG object at the same output position takes the
+            // A second object at the same output position takes the
             // bus immediately, with no intervening background dot.
-            if self.model.is_cgb() || self.sprite_fetcher.busy() {
+            if self.sprite_fetcher.busy() {
                 return;
             }
         }
+        self.try_start_sprite();
+    }
+
+    fn try_start_sprite(&mut self) {
         if self.next_sprite >= self.sprite_count {
             return;
         }
         let sprite = self.next_sprite_data();
         let left = i16::from(sprite.x) - OAM_X_OFFSET;
-        if self.model.is_cgb() {
-            if left > i16::from(self.pixel_x) + SPRITE_LOOKAHEAD {
-                return;
-            }
-            self.sprite_fetcher.start(sprite, true);
-        } else {
-            // Tile::f5 borrows the bus at the object's left edge, not a
-            // tile early. Only the first object in a tile waits for f5.
-            if left > i16::from(self.pixel_x) || self.bg_fifo.is_empty() {
-                return;
-            }
-            let (window, x) = self.sprite_phase(sprite.x, self.window_active);
-            let same_tile = self.next_sprite != 0 && {
-                let prev = self.sprites[self.next_sprite - 1];
-                let (prev_window, prev_x) = self.sprite_phase(prev.x, self.window_active);
-                window == prev_window && x / 8 == prev_x / 8
-            };
-            let wait = if same_tile {
-                0
-            } else {
-                MAX_SPRITE_WAIT_DOTS.saturating_sub(x % 8)
-            };
-            self.sprite_fetcher.start_dmg(sprite, wait);
+        // Tile::f5 borrows the bus at the object's left edge, not a
+        // tile early. Only the first object in a tile waits for f5.
+        if left > i16::from(self.pixel_x) || self.bg_fifo.is_empty() {
+            return;
         }
+        let (window, x) = self.sprite_phase(sprite.x, self.window_active);
+        let same_tile = self.next_sprite != 0 && {
+            let prev = self.sprites[self.next_sprite - 1];
+            let (prev_window, prev_x) = self.sprite_phase(prev.x, self.window_active);
+            window == prev_window && x / 8 == prev_x / 8
+        };
+        let wait = if same_tile {
+            0
+        } else {
+            MAX_SPRITE_WAIT_DOTS.saturating_sub(x % 8)
+        };
+        self.sprite_fetcher.start(sprite, self.model.is_cgb());
+        self.sprite_fetcher.dots += wait;
         self.next_sprite += 1;
     }
 
@@ -1055,20 +1104,12 @@ impl Ppu {
 
     #[inline]
     fn tick_pixel_output(&mut self) {
-        // Don't emit a column until all objects covering it have arrived.
-        let fetched = self.obj_fifo.len() / TILE_PIXELS;
-        if fetched < self.sprite_count
-            && self.sprites[fetched].x <= self.pixel_x + OAM_X_OFFSET as u8
-        {
-            return;
-        }
-        // Gambatte compares WX before the visible part of the line. On DMG
-        // a clipped window restarts during the first fetch or fine scroll;
+        // Gambatte compares WX before the visible part of the line.
+        // A clipped window restarts during the first fetch or fine scroll;
         // its hidden pixels consume that lead, not extra mode 3 dots.
         if self.pixel_x == 0
             && !self.window_active
             && self.wx < WX_OFFSET
-            && !self.model.is_cgb()
             && self.window_starts_in(0..=0)
         {
             let mut lead = (self.scx % TILE_PIXELS as u8).saturating_sub(self.discarded);
@@ -1079,6 +1120,13 @@ impl Ppu {
                 self.start_window(lead);
                 return;
             }
+        }
+        // Don't emit a column until all objects covering it have arrived.
+        let fetched = self.obj_fifo.len() / TILE_PIXELS;
+        if fetched < self.sprite_count
+            && self.sprites[fetched].x <= self.pixel_x + OAM_X_OFFSET as u8
+        {
+            return;
         }
         let Some(bg) = self.bg_fifo.pop() else {
             return;
@@ -1093,8 +1141,15 @@ impl Ppu {
             self.discarded += 1;
             return;
         } else if self.window_starts_in(self.pixel_x..=self.pixel_x) {
-            self.start_window(0);
-            return;
+            if !self.model.is_cgb() && self.line_wx() == LAST_WX {
+                // DMG predicts the restart, but handleWinDrawStartReq
+                // rejects it at raw X=167. Keep the last background pixel.
+                self.hblank_dot += WINDOW_FETCH_DOTS;
+                self.window_active = true;
+            } else {
+                self.start_window(0);
+                return;
+            }
         }
         let sprite = self
             .sprite_at_column()

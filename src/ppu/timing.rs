@@ -15,11 +15,11 @@ use super::render::{
     OAM_X_OFFSET, Sprite, TILE_FETCH_DOTS, TILE_PIXELS,
 };
 use super::{
-    DOTS_PER_LINE, DRAW_DOTS, Dots, Interrupts, LCDC_BG_ENABLE, LCDC_BG_MAP, LCDC_BG_UNSIGNED,
-    LCDC_OBJ_8X16, LCDC_OBJ_ENABLE, LCDC_WIN_ENABLE, LCDC_WIN_MAP, LINE_COUNT, LINE_TILES,
-    LY_UPDATE_DOT, MAP_COLUMNS, MAX_SPRITES, Mode, OAM_ENTRY_BYTES, OAM_ENTRY_DOTS, OAM_SCAN_DOTS,
-    OAM_Y_OFFSET, Ppu, SPRITE_LOOKAHEAD, STAT_HBLANK_INT, STAT_LYC_INT, STAT_OAM_INT,
-    STAT_VBLANK_INT, VISIBLE_LINES, WIDTH, WX_OFFSET,
+    DOTS_PER_LINE, DRAW_DOTS, Dots, Interrupts, LAST_WX, LCDC_BG_ENABLE, LCDC_BG_MAP,
+    LCDC_BG_UNSIGNED, LCDC_OBJ_8X16, LCDC_OBJ_ENABLE, LCDC_WIN_ENABLE, LCDC_WIN_MAP, LINE_COUNT,
+    LINE_TILES, LY_UPDATE_DOT, MAP_COLUMNS, MAX_SPRITES, Mode, OAM_ENTRY_BYTES, OAM_ENTRY_DOTS,
+    OAM_SCAN_DOTS, OAM_Y_OFFSET, Ppu, STAT_HBLANK_INT, STAT_LYC_INT, STAT_OAM_INT, STAT_VBLANK_INT,
+    VISIBLE_LINES, WIDTH, WX_OFFSET,
 };
 
 const TILE_MAP_LOW: usize = 0x1800;
@@ -28,11 +28,6 @@ const VRAM_BANK_BYTES: usize = 0x2000;
 const SIGNED_TILE_BASE: i32 = 0x1000;
 const TILE_BYTES: usize = 16;
 const TILE_ROW_BYTES: usize = 2;
-
-/// Sprites with `OAM X > OFF_SCREEN_SPRITE_X` are past the right edge of the
-/// screen plus lookahead (`160 + 8 + 8 = 176`), so the fetcher can never start
-/// them during visible pixel output (`pixel_x <= 160`).
-const OFF_SCREEN_SPRITE_X: u8 = WIDTH as u8 + OAM_X_OFFSET as u8 + SPRITE_LOOKAHEAD as u8;
 
 /// Packed layout of each entry in `Ppu::cgb_obj_line`:
 /// - `0` means no opaque sprite pixel has been stamped at this column yet.
@@ -307,14 +302,18 @@ impl Ppu {
         let line_end = u32::from(DOTS_PER_LINE - self.irq_lead);
         match self.mode {
             Mode::OamScan => {
-                !self.brief_hblank
-                    && self.dot >= LY_UPDATE_DOT
-                    && next_dot < u32::from(self.last_pre_draw_dot())
+                // A double-speed poll can see drawing two dots before
+                // a renderer started by a normal-speed LCDC write.
+                let earliest =
+                    self.last_pre_draw_dot() + super::DOUBLE_IRQ_LEAD_DOTS - self.irq_lead;
+                !self.brief_hblank && self.dot >= LY_UPDATE_DOT && next_dot < u32::from(earliest)
             }
             Mode::Drawing if self.model.is_cgb() => {
-                // STAT can precede the rounded deadline by three dots
-                // plus up to three more from fine-scroll rounding.
-                next_dot + 6 < u32::from(self.hblank_dot)
+                // A normal-speed poll can still see the last scan dots
+                // after a double-speed LCDC write. STAT can also precede
+                // the rounded deadline by up to six dots.
+                self.dot + self.irq_lead >= OAM_SCAN_DOTS + super::NORMAL_IRQ_LEAD_DOTS
+                    && next_dot + 6 < u32::from(self.hblank_dot)
             }
             Mode::Drawing => next_dot <= u32::from(self.hblank_irq_dot()),
             Mode::Hblank => {
@@ -336,22 +335,21 @@ impl Ppu {
     /// True when reading `LY` (`$FF44`) after `elapsed` more dots is
     /// guaranteed to return the exact same value as right now.
     #[inline]
-    pub fn ly_unchanged_for(&self, elapsed: u32, double_speed: bool) -> bool {
+    pub fn ly_unchanged_for(&self, elapsed: u32) -> bool {
         if !self.lcd_enabled() {
             return true;
         }
-        let lead = super::CpuTicks::M_CYCLE.dots_ceil(double_speed).0;
+        let lead = u32::from(self.irq_lead);
         self.dot >= LY_UPDATE_DOT
             && self.line < LINE_COUNT - 1
             && u32::from(self.dot) + elapsed < u32::from(DOTS_PER_LINE) - lead
     }
 
-    /// True when no remaining unscanned sprite on this line can be triggered
-    /// by the sprite lookahead window (`pixel_x <= 160`).
+    /// No remaining sprites start within the visible part of the line.
     #[inline(always)]
     fn no_reachable_sprites(&self) -> bool {
         self.next_sprite == self.sprite_count
-            || self.sprites[self.next_sprite].x > OFF_SCREEN_SPRITE_X
+            || self.sprites[self.next_sprite].x >= WIDTH as u8 + OAM_X_OFFSET as u8
     }
 
     /// True once HBlank has entered and both pixel output and any late
@@ -401,12 +399,22 @@ impl Ppu {
         // Leave the LY/window latch, line 153 comparison, interrupt lead
         // and line rollover to the single-dot clock (except the common
         // drained-HBlank and dot-0..4 fast paths below).
-        let last_batch_dot = DOTS_PER_LINE - super::NORMAL_IRQ_LEAD_DOTS - 1;
+        // A normal-speed LCD origin can coexist with the two-dot
+        // double-speed OAM lead after KEY1, placing the edge at dot 450.
+        let last_batch_dot = DOTS_PER_LINE
+            - self.irq_lead
+            - if self.double_speed() {
+                super::DOUBLE_IRQ_LEAD_DOTS
+            } else {
+                0
+            }
+            - 1;
         while dots != 0 {
             if self.dot == 0 && dots >= u32::from(DOTS_PER_LINE) {
                 if self.line < VISIBLE_LINES - 1
                     && !self.brief_hblank
                     && self.stat & STAT_HBLANK_INT == 0
+                    && (self.model.is_cgb() || (!self.window_active && self.wx != LAST_WX))
                 {
                     if self.dmg_pixels.is_some() {
                         self.render_full_dmg_line(interrupts);
@@ -562,7 +570,7 @@ impl Ppu {
         let irq_dot = DOTS_PER_LINE - self.irq_lead;
         if self.dot < irq_dot {
             self.dot = irq_dot;
-            self.latch_lyc();
+            self.line_coincidence(interrupts);
             if self.lyc_match {
                 self.evaluate_stat(interrupts);
             }
@@ -584,7 +592,7 @@ impl Ppu {
             || !self.bg_fifo.is_empty()
             || (self.next_sprite < self.sprite_count
                 && i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET
-                    <= i16::from(self.pixel_x) + SPRITE_LOOKAHEAD)
+                    <= i16::from(self.pixel_x))
             || (!self.window_active
                 && self.window_triggered
                 && self.lcdc & LCDC_WIN_ENABLE != 0
@@ -619,7 +627,7 @@ impl Ppu {
             || self.tiles_pushed >= LINE_TILES
             || !self.discarding_fine_scroll()
             || (self.next_sprite < self.sprite_count
-                && i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET <= SPRITE_LOOKAHEAD)
+                && i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET <= 0)
             || (self.window_triggered && self.lcdc & LCDC_WIN_ENABLE != 0 && self.wx <= WX_OFFSET)
         {
             return false;
@@ -723,7 +731,7 @@ impl Ppu {
     /// Number of consecutive 8-dot tiles safe to batch right now.
     /// The first fetch starts empty (returns at most 1); steady fetches
     /// have seven queued pixels and can span multiple tiles until the next
-    /// STAT edge, sprite lookahead, window start or end of line.
+    /// STAT edge, sprite start, window start or end of line.
     #[inline]
     fn batchable_tiles(&self, end: u16) -> u8 {
         if self.mode != Mode::Drawing
@@ -771,8 +779,7 @@ impl Ppu {
         max_tiles = max_tiles.min(LINE_TILES - self.tiles_pushed);
         max_tiles = max_tiles.min((WIDTH as u8 - self.pixel_x) / TILE_PIXELS as u8);
         if self.next_sprite < self.sprite_count {
-            let safe_end =
-                i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET - SPRITE_LOOKAHEAD - 1;
+            let safe_end = i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET - 1;
             let room = safe_end - i16::from(self.pixel_x) + 1;
             if room < TILE_PIXELS as i16 {
                 return 0;

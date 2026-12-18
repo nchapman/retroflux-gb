@@ -3,43 +3,71 @@
 use super::*;
 
 impl Ppu {
-    /// Gambatte's getLyReg leads the line transition by four CPU ticks.
-    /// The STAT comparator uses its own timing. In double speed only, LY
-    /// stays at 153 for the first eight CPU ticks of the last line.
-    pub(crate) fn read_ly(&self, double_speed: bool) -> u8 {
-        const LAST_LINE_HOLD_DOTS: u16 = 4;
-        if self.line == LINE_COUNT - 1 {
-            return if double_speed && self.dot < LAST_LINE_HOLD_DOTS {
-                self.line
-            } else {
-                0
-            };
+    // LCDC starts the line clock at the beginning of the write cycle,
+    // the renderer at its end. A KEY1 switch changes the duration of
+    // the read cycle, not the original write. Sample at bus start.
+    fn lcd_sample(&self, double_speed: bool) -> (u8, u16) {
+        let cycle = CpuTicks::M_CYCLE.dots_ceil(double_speed).0 as u16;
+        let dot = self.dot + self.irq_lead;
+        if dot < cycle {
+            (
+                self.line.checked_sub(1).unwrap_or(LINE_COUNT - 1),
+                dot + DOTS_PER_LINE - cycle,
+            )
+        } else if dot - cycle >= DOTS_PER_LINE {
+            ((self.line + 1) % LINE_COUNT, dot - cycle - DOTS_PER_LINE)
+        } else {
+            (self.line, dot - cycle)
         }
-        let lead = CpuTicks::M_CYCLE.dots_ceil(double_speed).0 as u16;
-        self.line + u8::from(self.dot >= DOTS_PER_LINE - lead)
     }
 
-    pub fn read_stat(&self, double_speed: bool) -> u8 {
-        let mode = if !self.enabled() {
+    /// Gambatte's getLyReg leads the line transition by four CPU ticks.
+    /// In double speed LY stays at 153 for the first eight ticks of that line.
+    pub(crate) fn read_ly(&self, double_speed: bool) -> u8 {
+        if !self.enabled() {
+            return 0;
+        }
+        let (line, dot) = self.lcd_sample(double_speed);
+        if line == LINE_COUNT - 1 {
+            return if double_speed && dot < 4 { line } else { 0 };
+        }
+        let lead = CpuTicks::M_CYCLE.dots_ceil(double_speed).0 as u16;
+        line + u8::from(dot >= DOTS_PER_LINE - lead)
+    }
+
+    // STAT and CPU VRAM accesses use the same line-clock boundary.
+    // Gambatte's m2_ds_offset delays the pixel pipeline by three dots
+    // in double speed. The renderer timing was latched at LCD enable.
+    fn cgb_access_dot(&self, double_speed: bool) -> u16 {
+        let open = self.cgb_vram_open_dot() + self.irq_lead;
+        match (self.irq_lead == DOUBLE_IRQ_LEAD_DOTS, double_speed) {
+            (false, true) => open + 3,
+            (true, false) => open.saturating_sub(3),
+            _ => open,
+        }
+    }
+
+    fn lcd_mode(&self, double_speed: bool, line: u8, dot: u16) -> Mode {
+        if !self.enabled() {
             Mode::Hblank
-        } else if self.mode == Mode::Vblank && self.line == LINE_COUNT - 1 {
-            // The LCD phase dates from enable, but the read spans one
-            // M-cycle at the current speed. KEY1 need not restart the LCD.
-            let cycle = if double_speed {
-                DOUBLE_IRQ_LEAD_DOTS
-            } else {
-                NORMAL_IRQ_LEAD_DOTS
-            };
-            let end = DOTS_PER_LINE - self.irq_lead + cycle;
-            if self.dot >= end {
-                Mode::OamScan
-            } else if !double_speed && self.dot >= end - cycle {
+        } else if line >= VISIBLE_LINES {
+            if line == LINE_COUNT - 1
+                && !double_speed
+                && dot >= DOTS_PER_LINE - NORMAL_IRQ_LEAD_DOTS
+            {
                 Mode::Hblank
             } else {
                 Mode::Vblank
             }
-        } else if self.mode == Mode::OamScan && self.dot == OAM_SCAN_DOTS {
-            // STAT changes on the last scan dot, before the CGB VRAM gate.
+        } else if line != self.line {
+            if dot < OAM_SCAN_DOTS {
+                Mode::OamScan
+            } else {
+                Mode::Hblank
+            }
+        } else if self.model.is_cgb() && dot < OAM_SCAN_DOTS && !self.brief_hblank {
+            Mode::OamScan
+        } else if self.mode == Mode::OamScan && dot >= OAM_SCAN_DOTS {
             Mode::Drawing
         } else if self.model.is_cgb()
             && (self.mode == Mode::Drawing
@@ -47,21 +75,20 @@ impl Ppu {
                     && !self.brief_hblank
                     && self.dot < self.hblank_dot + HBLANK_DELAY_QUANTUM))
         {
-            // STAT follows the unrounded VRAM gate. In double speed a
-            // poll can still see mode 3 after the rounded HBlank request.
-            // A KEY1 switch without an LCD restart keeps the normal-speed
-            // line origin, but the double-speed STAT poll is one dot later.
-            let phase = u16::from(double_speed && self.irq_lead == NORMAL_IRQ_LEAD_DOTS);
-            if self.dot < self.cgb_vram_open_dot() + self.irq_lead + phase || self.window_pending()
-            {
+            if dot < self.cgb_access_dot(double_speed) || self.window_pending() {
                 Mode::Drawing
             } else {
                 Mode::Hblank
             }
         } else {
             self.bus_mode()
-        };
-        let coincidence = u8::from(self.visible_coincidence(double_speed)) << 2;
+        }
+    }
+
+    pub fn read_stat(&self, double_speed: bool) -> u8 {
+        let (line, dot) = self.lcd_sample(double_speed);
+        let mode = self.lcd_mode(double_speed, line, dot);
+        let coincidence = u8::from(self.visible_coincidence(double_speed, line, dot)) << 2;
         (self.stat & 0x78) | 0x80 | coincidence | mode.bits()
     }
 
@@ -69,20 +96,23 @@ impl Ppu {
     // Palette data reopens one M-cycle after the CPU sees mode 0, not
     // when the renderer drains or the HBlank interrupt is requested.
     fn palette_blocked(&self) -> bool {
+        let speed = self.double_speed();
+        let (line, dot) = self.lcd_sample(speed);
+        let cycle = CpuTicks::M_CYCLE.dots_ceil(speed).0 as u16;
         self.enabled()
-            && self.line < VISIBLE_LINES
-            && self.dot >= OAM_SCAN_DOTS + u16::from(self.irq_lead == DOUBLE_IRQ_LEAD_DOTS)
-            && (self.mode == Mode::OamScan
-                || self.dot < self.cgb_vram_open_dot() + 2 * self.irq_lead)
+            && line < VISIBLE_LINES
+            && dot >= OAM_SCAN_DOTS + u16::from(speed)
+            && (self.mode == Mode::OamScan && line == self.line
+                || dot < self.cgb_access_dot(speed) + cycle)
     }
 
     pub fn read(&self, address: u16) -> u8 {
         match address {
             0xFF40 => self.lcdc,
-            0xFF41 => self.read_stat(self.irq_lead == DOUBLE_IRQ_LEAD_DOTS),
+            0xFF41 => self.read_stat(self.double_speed()),
             0xFF42 => self.scy,
             0xFF43 => self.scx,
-            0xFF44 => self.read_ly(false),
+            0xFF44 => self.read_ly(self.double_speed()),
             0xFF45 => self.lyc,
             0xFF47 => self.bgp,
             0xFF48 => self.obp[0],
@@ -185,16 +215,20 @@ impl Ppu {
 
     // The coincidence source can already have raised STAT during the
     // one-cycle gap in bit 2. Line 153 compares as zero through the wrap.
-    fn visible_coincidence(&self, double_speed: bool) -> bool {
-        // In double speed there is no gap in STAT bit 2. The interrupt
-        // latch can already compare the following line during this read.
-        if double_speed && self.enabled() {
-            let line = if self.line == LINE_COUNT - 1 && self.dot >= LINE_153_LYC_RESET_DOT {
+    fn visible_coincidence(&self, double_speed: bool, line: u8, dot: u16) -> bool {
+        if self.enabled() && self.model.is_cgb() {
+            let gap = if double_speed {
                 0
             } else {
-                self.line
+                NORMAL_IRQ_LEAD_DOTS
             };
-            return self.lyc == line;
+            if line == LINE_COUNT - 1 {
+                if dot >= LINE_153_LYC_RESET_DOT {
+                    return self.lyc == 0;
+                }
+                return self.lyc == line && dot < LINE_153_LYC_RESET_DOT - gap;
+            }
+            return self.lyc == line && dot < DOTS_PER_LINE - gap;
         }
         let gap = if self.line == LINE_COUNT - 1 {
             (self.lyc_zero_dot()..LINE_153_LYC_RESET_DOT).contains(&self.dot)
@@ -205,39 +239,44 @@ impl Ppu {
     }
 
     // Mooneye lcdon_timing-GS and lcdon_write_timing-GS distinguish
-    // reads from writes during the last DMG cycle of the OAM scan.
+    // OAM reads from writes during the last DMG cycle of the scan.
     fn last_scan_cycle(&self) -> bool {
         !self.model.is_cgb()
             && self.mode == Mode::OamScan
             && (OAM_SCAN_DOTS - NORMAL_IRQ_LEAD_DOTS..OAM_SCAN_DOTS).contains(&self.dot)
     }
 
-    pub fn vram_blocked(&self) -> bool {
-        self.enabled() && self.bus_mode() == Mode::Drawing
+    pub(super) fn vram_blocked(&self, double_speed: bool) -> bool {
+        let (line, dot) = self.lcd_sample(double_speed);
+        self.lcd_mode(double_speed, line, dot) == Mode::Drawing
     }
 
     pub fn oam_blocked(&self) -> bool {
         self.enabled() && matches!(self.bus_mode(), Mode::OamScan | Mode::Drawing)
     }
 
-    pub fn read_vram(&self, address: u16) -> u8 {
-        if self.vram_blocked() || self.last_scan_cycle() {
+    pub fn read_vram(&self, address: u16, double_speed: bool) -> u8 {
+        if self.vram_blocked(double_speed) {
             return 0xFF;
         }
         self.vram[((self.vram_bank as usize) * 0x2000) | (address as usize & 0x1FFF)]
     }
 
-    pub fn write_vram(&mut self, address: u16, value: u8) {
-        if !self.vram_blocked() {
+    pub fn write_vram(&mut self, address: u16, value: u8, double_speed: bool) {
+        if !self.vram_blocked(double_speed) {
             let index = ((self.vram_bank as usize) * 0x2000) | (address as usize & 0x1FFF);
             self.vram[index] = value;
         }
     }
 
-    pub fn read_oam(&self, address: u16) -> u8 {
+    pub fn oam_read_blocked(&self) -> bool {
         let scan_pending =
             !self.model.is_cgb() && self.line < VISIBLE_LINES - 1 && self.in_line_lead();
-        if self.oam_blocked() || scan_pending {
+        self.oam_blocked() || scan_pending
+    }
+
+    pub fn read_oam(&self, address: u16) -> u8 {
+        if self.oam_read_blocked() {
             0xFF
         } else {
             self.oam[(address & 0xFF) as usize]
@@ -254,7 +293,11 @@ impl Ppu {
     }
 
     pub fn write_oam(&mut self, address: u16, value: u8) {
-        if !self.oam_blocked() || self.last_scan_cycle() {
+        // LCD::oamWritable closes one M-cycle before the next CGB scan.
+        let scan_pending = self.model.is_cgb()
+            && self.in_line_lead()
+            && (self.line < VISIBLE_LINES - 1 || self.line == LINE_COUNT - 1);
+        if !scan_pending && (!self.oam_blocked() || self.last_scan_cycle()) {
             self.write_oam_byte((address & 0xFF) as usize, value);
         }
     }
@@ -270,35 +313,40 @@ impl Ppu {
             }
     }
 
+    fn cgb_map_dot(&self, tile: u8) -> u16 {
+        // Tile::f0 precedes any object fetch at the same raw X. Only
+        // objects in earlier tiles can delay this map read.
+        let x = tile * TILE_PIXELS as u8;
+        let fine = self.latched_fine.unwrap_or(self.scx & 7);
+        self.cgb_first_map_dot()
+            + u16::from(x)
+            + self.sprite_fetch_dots_before(x.saturating_sub(fine), false)
+    }
+
     fn latch_cgb_tile(&mut self) {
-        // On the uninterrupted background grid Tile::f0 repeats every eight
-        // dots. At normal speed the next low byte can already be latched
-        // one dot before our previous tile pushes. Queue that tile now and
-        // repay the borrowed dot below, without moving pixel output.
         if self.tiles_pushed >= LINE_TILES || self.pixel_x == WIDTH as u8 {
             return;
         }
-        // After object stalls the tile count no longer gives the fetch dot.
-        // M3Start itself always precedes the first sprite.
-        if self.tiles_pushed != 0 && self.next_sprite != 0 {
-            return;
-        }
-        let mut map_dot =
-            self.cgb_first_map_dot() + u16::from(self.tiles_pushed) * TILE_PIXELS as u16;
-        if self.next_sprite == 0
-            && self.fetch_delay == 0
-            && self.fetcher.dots_to_push() == 1
-            && self.dot >= map_dot + TILE_PIXELS as u16
+        // At normal speed the next map read can precede our FIFO push
+        // by three dots. Queue the completed tile behind the remaining
+        // pixels and repay the borrowed dots before the following push.
+        let pending = self.fetcher.dots_to_push();
+        if self.tiles_pushed + 1 < LINE_TILES
+            && !self.sprite_fetcher.busy()
+            && self.fetch_delay + u16::from(pending) <= CGB_DRAW_START_DELAY
+            && usize::from(pending) <= self.bg_fifo.len() + 1
+            && self.dot >= self.cgb_map_dot(self.tiles_pushed + 1)
         {
-            self.fetch_background(false);
-            self.fetch_delay = 1;
-            map_dot += TILE_PIXELS as u16;
+            for _ in 0..pending {
+                self.fetch_background(false);
+            }
+            self.fetch_delay += u16::from(pending);
         }
+        let map_dot = self.cgb_map_dot(self.tiles_pushed);
         let Some(elapsed) = self.dot.checked_sub(map_dot) else {
             return;
         };
-        // M3Start runs before the first object fetch. Materialize even if
-        // our sprite lookahead has already paused the background fetcher.
+        // M3Start runs before the first object fetch.
         let remaining = match elapsed {
             0..=1 => 7, // map latched
             2..=3 => 4, // low plane latched
@@ -316,17 +364,23 @@ impl Ppu {
         }
     }
 
-    fn write_scy(&mut self, value: u8) {
-        if self.mode == Mode::Drawing && !self.window_active && self.scy != value {
+    fn latch_background(&mut self) {
+        if self.mode == Mode::Drawing && !self.window_active {
             if self.model.is_cgb() {
                 self.latch_cgb_tile();
-            } else if self.fetch_delay == 0 && self.fetcher.at_tile_start() {
+            } else if self.fetch_delay == 0 {
                 // DMG Tile::f0 sampled the map at the tile boundary. Only
-                // the following data-plane reads see the new scroll row.
+                // the following data-plane reads see the new registers.
                 let row = self.line.wrapping_add(self.scy) >> 3;
                 let layout = self.bg_layout();
                 self.fetcher.latch_dmg_map(&self.vram[..], layout, row);
             }
+        }
+    }
+
+    fn write_scy(&mut self, value: u8) {
+        if self.scy != value {
+            self.latch_background();
         }
         self.scy = value;
     }
@@ -397,14 +451,35 @@ impl Ppu {
                 .wrapping_add(u8::from(!self.model.is_cgb()));
         }
         self.fetch_column = map_x / TILE_PIXELS as u8;
-        if self.model.is_cgb() && self.tiles_pushed == 0 && self.dot < self.cgb_first_map_dot() {
+        // M3Start keeps comparing modulo eight. If the new comparison
+        // already passed, it repeats the map read on the next turn.
+        if self.tiles_pushed == 0
+            && (self.dot < comparison
+                || (fine.is_none() && self.dot >= comparison + u16::from(self.scx & 7)))
+        {
             self.fetcher.restart(self.fetch_column);
         }
     }
 
     pub(crate) fn write_lcdc(&mut self, value: u8, interrupts: &mut Interrupts, cycle_dots: u16) {
         let was_enabled = self.enabled();
+        let changed = self.lcdc ^ value;
+        if was_enabled
+            && value & LCDC_LCD_ENABLE != 0
+            && changed & (LCDC_BG_MAP | LCDC_BG_UNSIGNED) != 0
+        {
+            self.latch_background();
+        }
         self.lcdc = value;
+        if was_enabled
+            && self.enabled()
+            && !self.model.is_cgb()
+            && changed & value & LCDC_OBJ_ENABLE != 0
+            && self.sprite_count == 0
+            && matches!(self.mode, Mode::OamScan | Mode::Drawing)
+        {
+            self.resume_dmg_objects();
+        }
         // Gambatte clears win_draw_started on LCDC.5 falling. Preserve the
         // pixels and map address already fetched, then resume background
         // addressing. This line has already consumed its window row.
@@ -422,6 +497,7 @@ impl Ppu {
             (true, false) => self.turn_off(),
             (false, true) => {
                 self.irq_lead = cycle_dots;
+                self.speed_changed = false;
                 self.line = 0;
                 self.dot = 0;
                 self.ly = 0;
@@ -435,6 +511,27 @@ impl Ppu {
                 self.compare_lyc(interrupts);
             }
             _ => {}
+        }
+    }
+
+    // The mapper scans even with LCDC.1 clear. Recover the skipped
+    // entries before continuing the scan, or skip already missed X
+    // comparisons if the fetcher is running (plotPixelIfNoSprite).
+    fn resume_dmg_objects(&mut self) {
+        let scanned = self.dot.min(OAM_SCAN_DOTS) / OAM_ENTRY_DOTS;
+        for entry in 0..usize::from(scanned) {
+            self.scan_sprite(entry);
+            if self.sprite_count == MAX_SPRITES {
+                break;
+            }
+        }
+        if self.mode == Mode::Drawing {
+            let sprites = &mut self.sprites[..self.sprite_count];
+            sprites.sort_unstable_by_key(|s| (s.x, s.index));
+            let missed = sprites.partition_point(|s| s.x < self.pixel_x + OAM_X_OFFSET as u8);
+            sprites.copy_within(missed.., 0);
+            self.sprite_count -= missed;
+            self.hblank_dot += self.sprite_fetch_dots();
         }
     }
 

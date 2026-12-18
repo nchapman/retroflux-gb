@@ -532,3 +532,229 @@ fn cgb_wx_comparison_leads_output_and_survives_a_snapshot() {
         }
     }
 }
+
+#[test]
+fn enabling_dmg_objects_keeps_scanned_sprites_ahead_of_the_beam() {
+    for dot in [56, 132] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.oam[..8].copy_from_slice(&[18, 16, 1, 0, 18, 72, 1, 0]);
+        ppu.obp[0] = 0xe4;
+        ppu.vram[16] = 0xff;
+        ppu.advance(Dots(2 * 456 + dot), &mut irq);
+        ppu.write(0xff40, ppu.lcdc | LCDC_OBJ_ENABLE, &mut irq);
+        ppu.advance(Dots(260), &mut irq);
+        assert_eq!(ppu.frame[2][64], ppu.dmg_palette[1][1]);
+        assert_eq!(
+            ppu.frame[2][8],
+            if dot < 80 {
+                ppu.dmg_palette[1][1]
+            } else {
+                DMG_SHADES[0]
+            }
+        );
+    }
+}
+
+#[test]
+fn early_scroll_write_that_misses_both_comparisons_refetches_the_map() {
+    for (model, lead) in [(Model::Dmg, 4), (Model::Cgb, 2)] {
+        let mut ppu = Ppu::new(model);
+        let mut irq = Interrupts::default();
+        ppu.irq_lead = lead;
+        ppu.scx = 6;
+        ppu.bgp = 0xe4;
+        ppu.bg_palette.set_color(1, 0);
+        ppu.vram[0x1801] = 1;
+        ppu.vram[20] = 0xff;
+        ppu.advance(Dots(2 * 456 + 88), &mut irq);
+        ppu.write(0xff43, 8, &mut irq);
+        ppu.advance(Dots(200), &mut irq);
+        assert_eq!(
+            ppu.frame[2][0],
+            if model.is_cgb() { 0 } else { DMG_SHADES[1] }
+        );
+    }
+}
+
+#[test]
+fn lcdc_map_change_keeps_a_sampled_map_address() {
+    for (model, dot, first) in [(Model::Dmg, 100, 24), (Model::Cgb, 188, 112)] {
+        let mut ppu = Ppu::new(model);
+        let mut irq = Interrupts::default();
+        ppu.bgp = 0xe4;
+        ppu.bg_palette.set_color(1, 0);
+        ppu.vram[0x1c00..0x1c20].fill(1);
+        ppu.vram[20] = 0xff;
+        ppu.advance(Dots(2 * 456 + dot), &mut irq);
+        ppu.write(0xff40, ppu.lcdc | LCDC_BG_MAP, &mut irq);
+        ppu.advance(Dots(200), &mut irq);
+        assert_eq!(
+            ppu.frame[2].iter().position(|&p| p != ppu.frame[2][0]),
+            Some(first)
+        );
+    }
+}
+
+#[test]
+fn dmg_wx_166_leaves_the_last_background_pixel_visible() {
+    let mut ppu = Ppu::new(Model::Dmg);
+    let mut irq = Interrupts::default();
+    ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+    ppu.wx = 166;
+    ppu.bgp = 0xe4;
+    ppu.vram[0x1c00] = 1;
+    ppu.vram[16] = 0xff;
+    ppu.advance(Dots(300), &mut irq);
+    assert_eq!(ppu.frame[0][159], DMG_SHADES[0]);
+}
+
+#[test]
+fn cgb_scroll_compares_against_the_map_after_sprite_stalls() {
+    for (fine, dot, first) in [(6, 230, 106), (3, 252, 109), (3, 276, 125)] {
+        let mut ppu = Ppu::new(Model::Cgb);
+        let mut irq = Interrupts::default();
+        ppu.irq_lead = DOUBLE_IRQ_LEAD_DOTS;
+        ppu.scx = fine;
+        ppu.bg_palette.set_color(1, 0);
+        for (i, entry) in ppu.oam[..32].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            entry.copy_from_slice(&[18, 56 + 8 * i as u8, 0, 0]);
+        }
+        ppu.vram[0x1800..0x1820].fill(1);
+        ppu.vram[20] = 0xff;
+        ppu.vram[0x1800 + (first + usize::from(fine)) / 8] = 0;
+        ppu.advance(Dots(2 * 456 + dot), &mut irq);
+        ppu.write(0xff43, fine - 1, &mut irq);
+        ppu.advance(Dots(220), &mut irq);
+        assert_eq!(ppu.frame[2][first], 0, "fine {fine} dot {dot}");
+        assert_ne!(ppu.frame[2][first + 8], 0);
+    }
+}
+
+#[test]
+fn dmg_scroll_y_one_dot_after_a_sprite_delayed_map_read() {
+    let mut ppu = dmg_sprite_line(&[8, 16]);
+    let mut irq = Interrupts::default();
+    ppu.vram[0x1802] = 1;
+    ppu.vram[20] = 0xff;
+    ppu.advance(Dots(2 * 456 + 112), &mut irq);
+    ppu.write(0xff42, 8, &mut irq);
+    ppu.advance(Dots(200), &mut irq);
+    assert_eq!(ppu.frame[2][16], DMG_SHADES[1]);
+}
+
+#[test]
+fn dmg_wx_166_restart_survives_vblank_and_a_wx_write() {
+    let mut ppu = Ppu::new(Model::Dmg);
+    let mut irq = Interrupts::default();
+    ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+    ppu.wx = 166;
+    ppu.wy = 143;
+    ppu.bgp = 0xe4;
+    ppu.vram[0x1c01] = 1;
+    ppu.vram[16] = 0xff;
+    ppu.advance(Dots(145 * 456), &mut irq);
+    ppu.write(0xff4b, 7, &mut irq);
+    ppu.write(0xff4a, 0, &mut irq);
+    let mut restored = Ppu::new(Model::Dmg);
+    restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+    restored.advance(Dots(10 * 456), &mut irq);
+    assert_eq!(restored.frame[0][0], DMG_SHADES[1]);
+    assert_eq!(restored.frame[0][8], DMG_SHADES[0]);
+}
+
+#[test]
+fn cgb_oam_write_closes_on_the_last_cycle_before_a_scan() {
+    for lead in [NORMAL_IRQ_LEAD_DOTS, DOUBLE_IRQ_LEAD_DOTS] {
+        let mut ppu = Ppu::new(Model::Cgb);
+        let mut irq = Interrupts::default();
+        ppu.irq_lead = lead;
+        ppu.advance(Dots(143 * 456 - 2 * u32::from(lead)), &mut irq);
+        ppu.write_oam(0xfe06, 1);
+        ppu.advance(Dots(u32::from(lead)), &mut irq);
+        ppu.write_oam(0xfe06, 2);
+        assert_eq!(ppu.oam[6], 1);
+        ppu.advance(Dots(456), &mut irq);
+        ppu.write_oam(0xfe06, 3);
+        assert_eq!(ppu.oam[6], 3);
+    }
+}
+
+#[test]
+fn dma_can_hide_cgb_object_data_during_the_tile_wait() {
+    let mut ppu = Ppu::new(Model::Cgb);
+    let mut irq = Interrupts::default();
+    ppu.irq_lead = DOUBLE_IRQ_LEAD_DOTS;
+    ppu.lcdc |= LCDC_OBJ_ENABLE;
+    ppu.scx = 2;
+    ppu.oam[..4].copy_from_slice(&[18, 94, 1, 0]);
+    ppu.vram[16] = 0xff;
+    ppu.obj_palette.set_color(1, 0);
+    ppu.advance(Dots(2 * 456 + 186), &mut irq);
+    ppu.advance_during_oam_dma(Dots(120), &mut irq);
+    assert_eq!(ppu.frame[2][89], cgb_to_rgb565(CGB_WHITE));
+}
+
+#[test]
+fn disabling_a_clipped_cgb_window_preserves_its_fetched_tile() {
+    let mut ppu = Ppu::new(Model::Cgb);
+    let mut irq = Interrupts::default();
+    ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+    ppu.wx = 0;
+    ppu.bg_palette.set_color(1, 0);
+    ppu.vram[0x1c00..0x1c20].fill(1);
+    ppu.vram[16..32].fill(0xff);
+    ppu.bg_palette.set_color(3, 0);
+    ppu.advance(Dots(7 * 456 + 128), &mut irq);
+    ppu.write(0xff40, 0x91, &mut irq);
+    ppu.advance(Dots(200), &mut irq);
+    assert_eq!(ppu.frame[7].iter().position(|&p| p != 0), Some(41));
+}
+
+#[test]
+fn same_x_cgb_sprites_share_the_wait_and_resume_after_a_snapshot() {
+    let mut ppu = Ppu::new(Model::Cgb);
+    let mut irq = Interrupts::default();
+    ppu.lcdc |= LCDC_OBJ_ENABLE;
+    ppu.oam[..8].copy_from_slice(&[18, 72, 1, 0, 18, 72, 2, 0]);
+    ppu.vram[32] = 0xff;
+    ppu.obj_palette.set_color(1, 0);
+    ppu.advance(Dots(2 * 456 + 157), &mut irq);
+    let mut restored = Ppu::new(Model::Cgb);
+    restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+    // One five-dot wait and two six-dot fetches.
+    restored.advance(Dots(17), &mut irq);
+    assert_eq!(restored.frame[2][64], 0);
+    for _ in 0..17 {
+        ppu.tick(&mut irq);
+    }
+    assert!(snapshot(&ppu) == snapshot(&restored));
+}
+
+#[test]
+fn cgb_scroll_y_at_a_sprite_delayed_map_read() {
+    // Two aligned objects delay Tile::f0 by eleven dots apiece. The
+    // object at raw X=32 waits for that read, not the other way around.
+    for (lead, map_dot) in [(NORMAL_IRQ_LEAD_DOTS, 136), (DOUBLE_IRQ_LEAD_DOTS, 139)] {
+        for (dot, expected) in [(map_dot - 1, cgb_to_rgb565(CGB_WHITE)), (map_dot, 0)] {
+            let mut ppu = Ppu::new(Model::Cgb);
+            let mut irq = Interrupts::default();
+            ppu.irq_lead = lead;
+            ppu.lcdc |= LCDC_OBJ_ENABLE;
+            ppu.oam[..12].copy_from_slice(&[18, 16, 0, 0, 18, 24, 0, 0, 18, 32, 0, 0]);
+            ppu.bg_palette.set_color(1, 0);
+            ppu.vram[0x1804] = 1;
+            ppu.vram[20] = 0xff;
+            ppu.advance(Dots(2 * 456 + dot), &mut irq);
+            ppu.write(0xff42, 8, &mut irq);
+            let mut restored = Ppu::new(Model::Cgb);
+            restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+            restored.advance(Dots(200), &mut irq);
+            for _ in 0..200 {
+                ppu.tick(&mut irq);
+            }
+            assert!(snapshot(&ppu) == snapshot(&restored));
+            assert_eq!(ppu.frame[2][32], expected, "dot {dot}");
+        }
+    }
+}

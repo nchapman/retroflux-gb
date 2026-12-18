@@ -782,3 +782,40 @@ fn envelope_trigger_samples_the_skip_window_two_ticks_ahead() {
         assert_eq!(apu.noise.volume, expected, "{before_clock} ticks before");
     }
 }
+
+#[test]
+fn writing_nr44_after_length_expiry_keeps_the_nr43_clock_running() {
+    let mut apu = powered();
+    apu.write(NR41, 63);
+    apu.write(NR42, 0xf0);
+    apu.write(NR44, 0xc0);
+    steps(&mut apu, 1);
+    assert_eq!(apu.status(), 0);
+
+    // NR43 clocks the LFSR even though the channel has expired. A
+    // non-triggering length write is not another length expiry.
+    apu.write(NR43, 0x11);
+    ticks(&mut apu, 10);
+    apu.write(NR44, 0x40);
+    ticks(&mut apu, 14 * 16 - 10);
+    assert_eq!(apu.status(), 0);
+    assert_eq!(apu.mix(), (7680, 7680));
+}
+
+#[test]
+fn a_low_envelope_edge_stops_an_expired_noise_shifter_after_its_due_shift() {
+    let mut apu = powered();
+    apu.write(NR41, 63);
+    apu.write(NR42, 0x21);
+    apu.write(NR44, 0xc0);
+    steps(&mut apu, 1);
+    assert_eq!(apu.status(), 0);
+
+    // The envelope continues after length expiry. Restart the shifter
+    // one period before step 7 takes the volume from two to one.
+    apu.tick(7 * STEP - 8);
+    apu.write(NR43, 0);
+    ticks(&mut apu, 8);
+    assert_eq!(apu.noise.volume, 1);
+    assert_eq!(apu.noise.lfsr, 0x1fff);
+}

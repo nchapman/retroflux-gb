@@ -19,7 +19,7 @@ const IDLE: u8 = 0xFF;
 pub struct Hdma {
     /// Source in ROM, cartridge RAM or work RAM; the low nibble is ignored.
     source: u16,
-    /// Destination offset into VRAM; the low nibble is ignored.
+    /// Full destination counter. Only the VRAM write masks it to 13 bits.
     destination: u16,
     /// Blocks still to copy, less one; `$7F` when nothing is pending.
     remaining: u8,
@@ -52,8 +52,7 @@ impl Hdma {
     }
 
     pub fn write_destination_high(&mut self, value: u8) {
-        // The upper three bits are ignored: the destination is always VRAM.
-        self.destination = self.destination & 0x00F0 | (value as u16 & 0x1F) << 8;
+        self.destination = self.destination & 0x00F0 | (value as u16) << 8;
     }
 
     pub fn write_destination_low(&mut self, value: u8) {
@@ -77,7 +76,6 @@ impl Hdma {
         }
         if value & 0x80 == 0 {
             self.copy(bus, self.remaining as usize + 1);
-            self.finish();
         } else if bus.ppu.lcd_enabled() {
             self.active = true;
             if bus.ppu.in_hdma_period(bus.m_cycle_dots().0 as u16) {
@@ -87,7 +85,6 @@ impl Hdma {
             // With the LCD off there is no HBlank to wait for: one block goes
             // out now and the transfer is done.
             self.copy(bus, 1);
-            self.finish();
         }
     }
 
@@ -97,11 +94,6 @@ impl Hdma {
             return;
         }
         self.copy(bus, 1);
-        if self.remaining == 0 {
-            self.finish();
-        } else {
-            self.remaining -= 1;
-        }
     }
 
     /// The LCD was turned off: a running HBlank transfer sends one more block.
@@ -110,18 +102,9 @@ impl Hdma {
             return;
         }
         self.copy(bus, 1);
-        self.finish();
     }
 
-    fn finish(&mut self) {
-        // HDMA1-4 keep the advanced addresses. The next request may
-        // rewrite only the low bytes, including after a page carry.
-        self.active = false;
-        self.remaining = IDLE & 0x7f;
-    }
-
-    /// Copy `blocks` blocks, spending the time the hardware takes. The
-    /// transfer stops if the destination runs past the end of VRAM.
+    /// A request can wrap VRAM, but stops on carry out of the 16-bit counter.
     fn copy(&mut self, bus: &mut Bus, blocks: usize) {
         for block in 1..=blocks {
             for byte in 1..=BLOCK {
@@ -133,7 +116,16 @@ impl Hdma {
             }
             // Re-evaluate LCD access each block. Gambatte charges one
             // completion cycle per request, not per block.
-            if block == blocks || self.destination & 0x1FFF == 0 {
+            if block == blocks || self.destination == 0 {
+                // LCD-off requests discard any outstanding blocks. Otherwise
+                // FF55 retains the untransferred length even on overflow.
+                let left = if bus.ppu.lcd_enabled() {
+                    self.remaining + 1 - block as u8
+                } else {
+                    0
+                };
+                self.remaining = left.wrapping_sub(1) & 0x7F;
+                self.active = left != 0 && self.destination != 0;
                 bus.pass_dots(BLOCK_DOTS + bus.m_cycle_dots().0);
                 break;
             }
