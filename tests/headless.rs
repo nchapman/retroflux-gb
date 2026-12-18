@@ -670,9 +670,92 @@ fn battery_ram_round_trips_through_the_host() {
 }
 
 #[test]
+fn default_rtc_catches_up_before_latching_and_preserves_halted_saves() {
+    let rom = working_rom(0x10, 2, true);
+    for halt in [0, 0x40] {
+        let mut host = Host::load(Content::Bytes(&rom)).unwrap();
+        let mut saved = [0; 16];
+        saved[4] = halt;
+        let yesterday = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs()
+            - 86_400;
+        saved[10..14].copy_from_slice(&(yesterday as u32).to_le_bytes());
+        saved[15] = 0x80 | (yesterday >> 32) as u8;
+        host.restore_rtc(&saved).unwrap();
+        host.run_frames(2).unwrap();
+        let now = host.rtc().unwrap();
+        assert_eq!(now[3], u8::from(halt == 0));
+        assert_eq!(now[8], now[3], "first latch sees elapsed days");
+        assert_eq!(now[4], halt);
+        assert_ne!(&now[10..14], &saved[10..14]);
+    }
+}
+
+#[test]
+fn huc3_switches_clock_sources_without_restarting_the_live_calendar() {
+    use retroflux_gb::RTC_OPTION;
+
+    let rom = working_rom(0xfe, 2, false);
+    let mut host = Host::load(Content::Bytes(&rom)).unwrap();
+    let mut saved = host.rtc().unwrap();
+    assert_eq!(saved.len(), 264);
+    let yesterday = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        - 86_400;
+    saved[257..261].copy_from_slice(&(yesterday as u32).to_le_bytes());
+    saved[261] = 0x80 | ((yesterday >> 32) as u8) << 3;
+    host.restore_rtc(&saved).unwrap();
+    host.run_frames(1).unwrap();
+    let live = host.rtc().unwrap();
+    assert_eq!(live[0x13], 1, "live day counter");
+    assert_eq!(live[0x03], 0, "latch unchanged");
+    host.session().set_option(RTC_OPTION, "Emulated").unwrap();
+    assert!(host.session().set_option(RTC_OPTION, "invalid").is_err());
+    host.run_frames(65).unwrap();
+    let emulated = host.rtc().unwrap();
+    assert_eq!(emulated[261] & 0x80, 0);
+    assert_eq!(emulated[256], (live[256] + 1) % 60);
+    host.session().set_option(RTC_OPTION, "Real time").unwrap();
+    host.run_frames(1).unwrap();
+    let resumed = host.rtc().unwrap();
+    assert_ne!(resumed[261] & 0x80, 0);
+    assert_eq!(&resumed[..257], &emulated[..257]);
+}
+
+#[test]
+fn real_time_does_not_add_emulated_seconds_or_rewind_host_saves() {
+    let rom = working_rom(0x10, 2, false);
+    let mut host = Host::load(Content::Bytes(&rom)).unwrap();
+    host.run_frames(1).unwrap();
+    let checkpoint = host.capture_state().unwrap();
+    let mut clock = host.rtc().unwrap();
+    let stamp = |bytes: &[u8]| {
+        u64::from(u32::from_le_bytes(bytes[10..14].try_into().unwrap()))
+            | (u64::from(bytes[15] & 0x7f) << 32)
+    };
+    clock[3] = 7;
+    host.restore_rtc(&clock).unwrap();
+    host.restore_state(&checkpoint).unwrap();
+    assert_eq!(host.rtc().unwrap(), clock);
+    host.reset().unwrap();
+    host.run_frames(125).unwrap();
+    let after = host.rtc().unwrap();
+    assert_eq!(after[3], 7);
+    assert_eq!(u64::from(after[0]), (stamp(&after) - stamp(&clock)) % 60);
+}
+
+#[test]
 fn the_mbc3_clock_round_trips_through_the_host() {
     let rom = working_rom(0x10, 2, true);
     let mut first = Host::load(Content::Bytes(&rom)).unwrap();
+    first
+        .session()
+        .set_option(retroflux_gb::RTC_OPTION, "Emulated")
+        .unwrap();
     assert_eq!(first.session().rtc().len(), 16);
     first.run_frames(75).unwrap();
     let saved = first.rtc().unwrap();
@@ -686,6 +769,10 @@ fn the_mbc3_clock_round_trips_through_the_host() {
 
     // A new session continues from the stored time instead of restarting.
     let mut resumed = Host::load(Content::Bytes(&rom)).unwrap();
+    resumed
+        .session()
+        .set_option(retroflux_gb::RTC_OPTION, "Emulated")
+        .unwrap();
     assert_eq!(resumed.rtc().unwrap()[0], 0);
     resumed.restore_rtc(&saved).unwrap();
     resumed.run_frames(1).unwrap();

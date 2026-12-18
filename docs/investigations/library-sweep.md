@@ -14,7 +14,7 @@ The separate fixed-dot smoke test now passes **1,972 of 1,974** supported images
 
 ### Remaining clock differences
 
-The first differences occurred at steps 60 and 61. Both guests selected register `$08` and read seconds through `$A000`. In a separate diagnostic, pausing the host for two seconds before step 58 changed the reference observation from 0 to 2. The port returned 1 with or without the pause. Gambatte's `mem/rtc.cpp` samples `std::time(0)`; [MBC3](../../src/cartridge/mbc3.rs) counts emulated dots. No button sequence, save or comparison setting changed for the sweep. A full parity claim needs a common, controlled clock, not a host-time dependency in the port.
+At GB `5ff0b06`, the first differences occurred at steps 60 and 61. Both guests selected register `$08` and read seconds through `$A000`. In a separate diagnostic, pausing the host for two seconds before step 58 changed the reference observation from 0 to 2. The port returned 1 with or without the pause. Gambatte's `mem/rtc.cpp` samples `std::time(0)`; the port then counted emulated dots. No button sequence, save or comparison setting changed for the sweep. Playback now defaults to [real time](../save-states.md#cartridge-clocks). Both probes now read 0 without the pause and 2 after it on the port too. Two new strict live sweeps matched 1,973/1,974 (one MBC3 WRAM difference at step 547) and 1,974/1,974. Independent live runs can still cross a second boundary at different steps. A deterministic parity claim needs a common, controlled clock.
 
 ## Baseline
 

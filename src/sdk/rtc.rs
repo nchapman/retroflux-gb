@@ -1,0 +1,125 @@
+//! The SDK supplies battery cells but no clock callback. Sample host time
+//! here, never in the mapper or the deterministic instruction runner.
+
+use crate::cartridge::Cartridge;
+use retroflux_sdk::CoreError;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub(super) fn unix_seconds() -> Result<u64, CoreError> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+// Real-time saves reuse the four-byte dot phase for Unix seconds. Tag
+// them in formerly cleared bits, so a legacy phase is never an epoch.
+// MBC3 has a spare byte; HuC3 uses only three bits of its command byte.
+const REAL_TIME: u8 = 0x80;
+struct Layout {
+    phase: usize,
+    tag: usize,
+    shift: u32,
+}
+
+fn layout(bytes: &[u8]) -> Option<Layout> {
+    match bytes.len() {
+        16 => Some(Layout {
+            phase: 10,
+            tag: 15,
+            shift: 0,
+        }),
+        264 => Some(Layout {
+            phase: 257,
+            tag: 261,
+            shift: 3,
+        }),
+        _ => None,
+    }
+}
+
+pub(super) fn stamp(bytes: &mut [u8], now: u64) {
+    let Some(layout) = layout(bytes) else { return };
+    bytes[layout.phase..layout.phase + 4].copy_from_slice(&(now as u32).to_le_bytes());
+    bytes[layout.tag] |= REAL_TIME | (((now >> 32) as u8) << layout.shift);
+}
+
+fn take_timestamp(bytes: &mut [u8]) -> Option<u64> {
+    let layout = layout(bytes)?;
+    let tag = bytes[layout.tag];
+    if tag & REAL_TIME == 0 {
+        return None;
+    }
+    let phase = &mut bytes[layout.phase..layout.phase + 4];
+    let low = u32::from_le_bytes(phase.try_into().ok()?);
+    phase.fill(0);
+    bytes[layout.tag] &= (1 << layout.shift) - 1;
+    let high = (tag & !REAL_TIME) >> layout.shift;
+    Some((u64::from(high) << 32) | u64::from(low))
+}
+
+pub(super) fn restore(cart: &mut Cartridge, bytes: &mut [u8], now: Option<u64>) {
+    let saved = take_timestamp(bytes);
+    cart.restore_clock(bytes);
+    // Fresh and legacy saves start from the supplied registers. Switching
+    // to emulated time discards the anchor without applying offline time.
+    let Some((now, saved)) = now.zip(saved) else {
+        return;
+    };
+    // A host clock correction must not rewind the cartridge. The next
+    // successful frame publishes the new anchor, even when halted.
+    let seconds = now.saturating_sub(saved);
+    if let Some(rtc) = cart.rtc_mut() {
+        rtc.advance_seconds(seconds);
+    } else if let Some(huc3) = cart.huc3_mut() {
+        huc3.advance_seconds(seconds);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cartridge(kind: u8) -> Cartridge {
+        let mut rom = [0; 0x8000];
+        rom[0x147] = kind;
+        rom[0x14d] = 0u8.wrapping_sub(25).wrapping_sub(kind);
+        Cartridge::parse(&rom).unwrap()
+    }
+
+    #[test]
+    fn legacy_phase_is_not_a_timestamp_and_switching_modes_keeps_registers() {
+        for kind in [0x10, 0xfe] {
+            let mut cart = cartridge(kind);
+            let mut legacy = cart.clock_bytes().unwrap();
+            let layout = layout(&legacy).unwrap();
+            legacy[layout.phase] = 42;
+            if kind == 0xfe {
+                legacy[layout.tag] = 7;
+            }
+            let now = (1 << 33) + 123;
+            restore(&mut cart, &mut legacy, Some(now));
+            assert_eq!(cart.clock_bytes().unwrap(), legacy);
+            let mut wall = legacy.clone();
+            stamp(&mut wall, now);
+            assert_eq!(take_timestamp(&mut wall.clone()), Some(now));
+            restore(&mut cart, &mut wall, None);
+            legacy[layout.phase] = 0;
+            assert_eq!(cart.clock_bytes().unwrap(), legacy);
+        }
+    }
+
+    #[test]
+    fn advancing_depends_on_elapsed_seconds_not_frames_or_clock_reversals() {
+        for kind in [0x10, 0xfe] {
+            let mut cart = cartridge(kind);
+            let mut saved = cart.clock_bytes().unwrap();
+            for (previous, now, expected) in
+                [(100, 100, 0), (100, 99, 0), (99, 112, 13), (112, 112, 13)]
+            {
+                stamp(&mut saved, previous);
+                restore(&mut cart, &mut saved, Some(now));
+                saved = cart.clock_bytes().unwrap();
+                let seconds = if kind == 0xfe { 256 } else { 0 };
+                assert_eq!(saved[seconds], expected);
+            }
+        }
+    }
+}

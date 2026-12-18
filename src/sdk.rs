@@ -18,6 +18,13 @@ use retroflux_sdk::{
     InputDescriptor, Joypad, Pixels, Step,
 };
 
+mod rtc;
+
+/// Cartridge clock policy for SDK playback: "Real time" (default) or "Emulated".
+pub const RTC_OPTION: &str = "retroflux_gb_rtc";
+const REAL_TIME: &str = "Real time";
+const EMULATED: &str = "Emulated";
+
 /// Choose a manual or title-specific palette for DMG games.
 pub const COLORIZATION_OPTION: &str = "retroflux_gb_colorization";
 /// Manual palette and fallback for unrecognized titles in Auto mode.
@@ -37,7 +44,7 @@ impl GameBoy {
     }
 
     /// Import the host's current bytes, including changes since a restore.
-    fn pull_persistence(&mut self, frame: &FrameContext<'_>) {
+    fn pull_persistence(&mut self, frame: &FrameContext<'_>, now: Option<u64>) {
         for (cell, byte) in frame
             .save_ram()
             .iter()
@@ -45,15 +52,18 @@ impl GameBoy {
         {
             *byte = cell.get();
         }
-        let clock: Vec<u8> = frame.rtc().iter().map(|cell| cell.get()).collect();
-        self.bus.cartridge.restore_clock(&clock);
+        let mut clock: Vec<u8> = frame.rtc().iter().map(|cell| cell.get()).collect();
+        rtc::restore(&mut self.bus.cartridge, &mut clock, now);
     }
 
-    fn push_persistence(&self, frame: &FrameContext<'_>) {
+    fn push_persistence(&self, frame: &FrameContext<'_>, now: Option<u64>) {
         for (cell, byte) in frame.save_ram().iter().zip(self.bus.cartridge.ram.iter()) {
             cell.set(*byte);
         }
-        if let Some(clock) = self.bus.cartridge.clock_bytes() {
+        if let Some(mut clock) = self.bus.cartridge.clock_bytes() {
+            if let Some(seconds) = now {
+                rtc::stamp(&mut clock, seconds);
+            }
             for (cell, byte) in frame.rtc().iter().zip(clock) {
                 cell.set(byte);
             }
@@ -88,6 +98,12 @@ impl Emulator for GameBoy {
             default: palette::NAMES[0],
             values: &palette::NAMES,
         },
+        retroflux_sdk::CoreOption {
+            key: RTC_OPTION,
+            description: "Cartridge clock",
+            default: REAL_TIME,
+            values: &[REAL_TIME, EMULATED],
+        },
     ];
 
     const OPTION_METADATA: &'static [retroflux_sdk::OptionMetadata] = &[
@@ -106,6 +122,12 @@ impl Emulator for GameBoy {
         retroflux_sdk::OptionMetadata {
             key: PALETTE_OPTION,
             info: "Palette for Manual mode and for games without a title match in Auto mode.",
+            category: "",
+            labels: &[],
+        },
+        retroflux_sdk::OptionMetadata {
+            key: RTC_OPTION,
+            info: "Real time includes pauses and time away. Emulated follows game speed and is reproducible for replays.",
             category: "",
             labels: &[],
         },
@@ -174,8 +196,17 @@ impl Emulator for GameBoy {
     }
 
     fn run_frame(&mut self, frame: &mut FrameContext<'_>) -> Result<Step, CoreError> {
-        self.pull_persistence(frame);
+        // One sample for both ends of the frame. Only SDK playback
+        // substitutes host seconds for the cartridge's dot clock.
+        let now = if !self.emulated_rtc && self.bus.cartridge.has_clock() {
+            Some(rtc::unix_seconds()?)
+        } else {
+            None
+        };
+        self.pull_persistence(frame, now);
+        self.bus.external_rtc = now.is_some();
         let prefix = self.advance_frame(frame.joypad(0).into());
+        self.bus.external_rtc = false;
         // Redraw even for a duplicate: the host's last image may belong
         // to a different timeline after restoring a snapshot.
         frame.present(Pixels::Rgb565(self.frame()));
@@ -188,7 +219,7 @@ impl Emulator for GameBoy {
         };
         self.bus.clear_audio_samples();
         audio_result?;
-        self.push_persistence(frame);
+        self.push_persistence(frame, now);
         Ok(Step::Continue)
     }
 
@@ -240,6 +271,13 @@ impl Emulator for GameBoy {
         let invalid = || format!("{value:?} is not a {key} choice");
         match key {
             MODEL_OPTION => self.select_model(ModelPreference::parse(value).ok_or_else(invalid)?),
+            RTC_OPTION => {
+                self.emulated_rtc = match value {
+                    REAL_TIME => false,
+                    EMULATED => true,
+                    _ => return Err(invalid().into()),
+                };
+            }
             COLORIZATION_OPTION => {
                 self.colorization = palette::Colorization::parse(value).ok_or_else(invalid)?;
                 self.update_palette();

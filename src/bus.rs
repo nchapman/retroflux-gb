@@ -98,6 +98,8 @@ pub struct Bus {
     joypad: Joypad,
     pub(crate) ppu: Ppu,
     pub(crate) cartridge: Cartridge,
+    /// The SDK has already supplied elapsed seconds for this frame.
+    pub(crate) external_rtc: bool,
     dma: OamDma,
     hdma: Hdma,
     // Transient: save states are only captured between instructions.
@@ -145,6 +147,7 @@ impl Bus {
             joypad: Joypad::default(),
             ppu: Ppu::post_boot(model),
             cartridge,
+            external_rtc: false,
             dma: OamDma::post_boot(model),
             hdma: Hdma::default(),
             defer_hdma: false,

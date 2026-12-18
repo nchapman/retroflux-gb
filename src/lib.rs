@@ -35,8 +35,9 @@
 //!
 //! A nominal frame is [`DOTS_PER_FRAME`] base-clock dots. Running that budget
 //! is **not** a frontend step: presentation follows LCD events and carries
-//! timing differences across steps. For exact replay, pair the machine
-//! snapshot with the host's save RAM and clock data from the same step.
+//! timing differences across steps. For exact replay, set [`RTC_OPTION`] to
+//! `Emulated` from the start and pair the machine snapshot with the host's
+//! save RAM and clock data from the same step.
 //!
 //! To exercise the SDK boundary in a test, use the workspace's
 //! `retroflux-test-host` development dependency:
@@ -96,7 +97,7 @@ pub use joypad::Buttons;
 pub use machine::{CpuState, GameBoy};
 pub use model::{Model, ModelPreference};
 pub use ppu::{DMG_SHADES, HEIGHT, WIDTH};
-pub use sdk::{COLORIZATION_OPTION, MODEL_OPTION, PALETTE_OPTION};
+pub use sdk::{COLORIZATION_OPTION, MODEL_OPTION, PALETTE_OPTION, RTC_OPTION};
 pub use state::StateError;
 
 /// Base-clock dots per second, independent of CGB CPU speed.

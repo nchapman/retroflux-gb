@@ -97,7 +97,7 @@ An absolute timestamp such as `write_dot` or `Window::deadline` is a `u64`
 on the base-dot timeline. A duration handed to a device is [`Dots` or
 `CpuTicks`](../src/clock.rs). In particular, four CPU ticks are one M-cycle,
 **not** always four dots. Only the divider/timer, serial port and CPU trace
-receive CPU ticks from the bus. Cartridge clocks, LCD and audio receive dots.
+receive CPU ticks from the bus. LCD and audio receive dots. Cartridge clocks also receive dots in raw execution and Emulated mode. By default, [SDK playback](save-states.md#cartridge-clocks) advances them from host seconds instead.
 One APU tick is two dots at either CPU speed. `GameBoy::run_cycles` takes a
 budget in dots despite its historical name.
 

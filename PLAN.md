@@ -131,7 +131,9 @@ visible even when a performance change preserves every native digest.
 The generated `mbc3_rollover_and_replay` guest latches 00:00:59, waits for
 00:01:00 and reports through WRAM. Native and exported playback compare
 each step, retain newer RTC bytes on state load and replay from the saved
-clock phase. The port counts emulated dots, with no offline catch-up.
+clock phase. This test explicitly selects Emulated. The default is now
+[Real time](docs/save-states.md#cartridge-clocks); a second test imports
+a backdated RTC on both hosts and checks elapsed seconds independently.
 This is not [clock parity](https://github.com/nchapman/retroflux/blob/main/docs/rtc-verification.md)
 with an uncontrolled reference. In the sibling checkout, `mise run saves:check`
 tests frontend disk recovery with diagnostic cores, not in-game GB resume.

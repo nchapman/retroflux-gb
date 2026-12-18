@@ -238,11 +238,12 @@ impl Bus {
         // request must survive acknowledgement of that older flag too.
         self.repeated_irqs |= self.interrupts.flagged & requests.flagged;
         self.interrupts.request(requests.flagged);
-        if let Some(rtc) = self.cartridge.rtc_mut() {
-            rtc.advance(elapsed);
-        }
-        if let Some(huc3) = self.cartridge.huc3_mut() {
-            huc3.advance(elapsed);
+        if !self.external_rtc {
+            if let Some(rtc) = self.cartridge.rtc_mut() {
+                rtc.advance(elapsed);
+            } else if let Some(huc3) = self.cartridge.huc3_mut() {
+                huc3.advance(elapsed);
+            }
         }
         if let Some((source, index)) = self.dma.step() {
             // CGB excludes the WRAM echo. Only DMG page $FF has a zero

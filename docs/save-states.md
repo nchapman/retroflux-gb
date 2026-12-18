@@ -50,10 +50,21 @@ a nonstandard high-bit flag, force DMG before loading it.
 
 The body includes the CPU, bus and device state (including the model), pending work and frame timing. The reader requires the exact size, magic, current version, ROM identity and model. It stages decoding and device validation on a copy; a returned `StateError` leaves the machine unchanged. A different-sized older image can fail the size check before the version is read. The digest identifies the cartridge, **not** the state payload. Some byte changes still describe valid states. Validation is not authentication or detection of every corruption.
 
+## Cartridge clocks
+
+SDK and libretro playback offer **Cartridge clock** (`retroflux_gb_rtc`):
+
+- **Real time** (default): the GB adapter samples Unix seconds once per frame. It advances live registers before guest execution, without changing the game's latched reading. The next frame after a pause or restart includes the time away, provided the frontend kept the RTC bytes. Fast-forward doesn't speed up this clock. The MBC3 halt bit stops elapsed time, including offline. Moving the host clock backward adds nothing and establishes a new baseline.
+- **Emulated**: count Game Boy dots, not seconds on the host. Pauses and offline intervals don't advance the clock. Use `--set-option retroflux_gb_rtc=Emulated` for both recording and replay. Input recordings don't select the option automatically. Raw `GameBoy::run_cycles` and instruction traces always use dots.
+
+The option belongs to the session, not a machine snapshot. Old battery files start from the saved registers without guessing how long the game was closed. Changing modes keeps register values; entering emulated mode ignores any offline interval and starts a fresh fractional second when importing a real-time save.
+
+The battery buffers stay 16 bytes (MBC3) and 264 bytes (HuC3). Real-time saves reuse the dot phase for the low 32 bits of the timestamp, little-endian. The high bit of byte 15 (MBC3) or 261 (HuC3) marks this format. The upper seconds bits use bits 6–0 or 6–3 respectively; HuC3 keeps the command in bits 2–0. Older builds cannot apply offline time and may interpret the timestamp as a fractional second. The v8 snapshot layout is unchanged.
+
 ## Checkpoint versus persistent save
 
 - **Load a snapshot without rolling back a game save:** leave host save RAM and RTC storage alone. Cartridge RAM is not in the image. Headless restore does restore the mapper's working clock, but the SDK imports current host RAM and clock data before running the next frame. `run_cycles` does not perform that synchronization.
-- **Reproduce a checkpoint:** capture machine state and any host save RAM and RTC data at the same boundary. Restore the corresponding persistent data first, then the machine image. Use the same options, subsequent inputs and stepping schedule. Do this in separate storage if newer saves must be retained. [Tetris DX](investigations/cgb-parity.md#tetris-dx-what-does-restore-include) illustrates the difference.
+- **Reproduce a checkpoint:** select Emulated from the start for clocked cartridges. Capture machine state and any host save RAM and RTC data at the same boundary. Restore the corresponding persistent data first, then the machine image. Use the same options, subsequent inputs and stepping schedule. Do this in separate storage if newer saves must be retained. [Tetris DX](investigations/cgb-parity.md#tetris-dx-what-does-restore-include) illustrates the difference.
 
 A snapshot is not a host session archive. For example, host option selections and the diagnostic serial history are not rewound.
 

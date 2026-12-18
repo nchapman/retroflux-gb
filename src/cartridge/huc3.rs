@@ -51,19 +51,6 @@ pub struct Huc3Clock {
     sub_second_dots: u32,
 }
 
-impl Huc3Clock {
-    /// Advance by base-clock dots; returns the number of minute boundaries
-    /// crossed so the register file can be updated.
-    fn tick(&mut self, dots: u32) -> u32 {
-        let accumulated_dots = u64::from(self.sub_second_dots) + u64::from(dots);
-        self.sub_second_dots = (accumulated_dots % u64::from(Dots::PER_SECOND)) as u32;
-        let seconds =
-            u32::from(self.seconds) + (accumulated_dots / u64::from(Dots::PER_SECOND)) as u32;
-        self.seconds = (seconds % 60) as u8;
-        seconds / 60
-    }
-}
-
 /// Infrared register as read with no light on the receiver.
 const IR_DARK: u8 = 0xC0;
 
@@ -147,17 +134,29 @@ impl Huc3 {
 
     /// Advance the clock, bumping the live counters at each minute.
     pub fn advance(&mut self, Dots(dots): Dots) {
-        for _ in 0..self.clock.tick(dots) {
-            let mut minutes = self.read_12bit(LIVE);
-            let mut days = self.read_12bit(LIVE + 3);
-            minutes += 1;
-            if minutes >= 1440 {
-                minutes = 0;
-                days = (days + 1) & 0xFFF;
-            }
-            self.write_12bit(LIVE, minutes);
-            self.write_12bit(LIVE + 3, days);
+        let accumulated_dots = u64::from(self.clock.sub_second_dots) + u64::from(dots);
+        self.clock.sub_second_dots = (accumulated_dots % u64::from(Dots::PER_SECOND)) as u32;
+        self.advance_seconds(accumulated_dots / u64::from(Dots::PER_SECOND));
+    }
+
+    /// Advance live time without changing the latch, event or sub-second phase.
+    pub(crate) fn advance_seconds(&mut self, seconds: u64) {
+        if seconds == 0 {
+            return;
         }
+        // Split before adding so even u64::MAX can carry into minutes.
+        let seconds_in_minute = u64::from(self.clock.seconds) + seconds % 60;
+        self.clock.seconds = (seconds_in_minute % 60) as u8;
+        let elapsed_minutes = seconds / 60 + seconds_in_minute / 60;
+        if elapsed_minutes == 0 {
+            return;
+        }
+
+        // An out-of-range register write rolls to midnight on the next tick.
+        let minutes = u64::from(self.read_12bit(LIVE).min(1439)) + elapsed_minutes;
+        let days = u64::from(self.read_12bit(LIVE + 3)) + minutes / 1440;
+        self.write_12bit(LIVE, (minutes % 1440) as u16);
+        self.write_12bit(LIVE + 3, (days & 0xFFF) as u16);
     }
 
     /// The latched clock: minutes of the day and day number.
@@ -402,5 +401,36 @@ mod tests {
         let mut restored = Huc3::default();
         restored.restore(&huc3.to_bytes());
         assert_eq!(restored.to_bytes(), huc3.to_bytes());
+    }
+
+    #[test]
+    fn elapsed_seconds_wrap_only_live_time_at_the_next_minute() {
+        for minutes in [1439, 1440, 0xFFF] {
+            let mut huc3 = Huc3::default();
+            huc3.write_12bit(LIVE, minutes);
+            huc3.write_12bit(LIVE + 3, 0xFFF);
+            huc3.write_12bit(EVENT, 123);
+            huc3.latch_live_clock();
+            huc3.advance(Dots(Dots::PER_SECOND - 1));
+            huc3.advance_seconds(59);
+            assert_eq!(huc3.read_12bit(LIVE), minutes);
+            huc3.advance_seconds(1);
+            assert_eq!(huc3.read_12bit(LIVE), 0);
+            assert_eq!(huc3.read_12bit(LIVE + 3), 0);
+            assert_eq!(huc3.latched_time(), (minutes, 0xFFF));
+            assert_eq!(huc3.read_12bit(EVENT), 123);
+            huc3.advance(Dots(1));
+            assert_eq!(huc3.clock.seconds, 1);
+        }
+    }
+
+    #[test]
+    fn elapsed_seconds_can_span_many_day_counter_cycles() {
+        let mut huc3 = Huc3::default();
+        huc3.advance(Dots(59 * Dots::PER_SECOND));
+        huc3.advance_seconds(u64::MAX);
+        huc3.latch_live_clock();
+        assert_eq!(huc3.latched_time(), (421, 649));
+        assert_eq!(huc3.clock.seconds, 14);
     }
 }

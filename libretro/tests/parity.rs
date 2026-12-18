@@ -4,7 +4,7 @@
 
 mod support;
 
-use std::{fs, process::Command};
+use std::{fs, process::Command, time::SystemTime};
 
 use retroflux_audio::AudioRecorder;
 use retroflux_core::{Button, Control, Device, Host, Rtc, SaveRam, SaveState, Step};
@@ -245,25 +245,36 @@ fn rollover_rom() -> Vec<u8> {
     rom
 }
 
-#[test]
-fn mbc3_rollover_and_replay() {
-    // The loader admits only one plugin per process, even after unloading.
+// The loader admits only one plugin per process, even after unloading.
+fn rtc_child(test: &str, run: impl FnOnce()) {
     const CHILD: &str = "RETROFLUX_GB_RTC_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "mbc3_rollover_and_replay", "--nocapture"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout).contains("RTC replay matched"),
-            "{output:?}"
-        );
+    if std::env::var_os(CHILD).is_some() {
+        run();
+        println!("RTC matched: {test}");
         return;
     }
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test, "--nocapture"])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains(&format!("RTC matched: {test}")),
+        "{output:?}"
+    );
+}
 
+#[test]
+fn mbc3_rollover_and_replay() {
+    rtc_child("mbc3_rollover_and_replay", rollover_and_replay);
+}
+
+fn rollover_and_replay() {
     let mut pair = Pair::open(&rollover_rom(), "parity-rtc");
+    let key = "retroflux_gb_rtc";
+    pair.native.session().set_option(key, "Emulated").unwrap();
+    pair.session.set_option(key, "Emulated").unwrap();
     pair.run(30);
     assert_eq!(pair.native.session().system_ram()[0], 59);
     let state = pair.native.capture_state().unwrap();
@@ -298,7 +309,64 @@ fn mbc3_rollover_and_replay() {
         .read_rtc(&mut pair.exported.host(), &mut exported)
         .unwrap();
     assert_eq!(exported, newer);
-    println!("RTC replay matched");
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[test]
+fn mbc3_default_offline_catch_up() {
+    rtc_child("mbc3_default_offline_catch_up", || {
+        // Timer + RAM + battery. This guest exercises RAM without touching the clock.
+        let mut pair = Pair::open(&support::working_rom(0x10, 3), "parity-offline");
+        let mut clock = [0_u8; 16];
+        let before = unix_seconds();
+        let saved = before - 3_723; // 01:02:03 offline
+        let bytes = saved.to_le_bytes();
+        clock[10..14].copy_from_slice(&bytes[..4]);
+        clock[15] = 0x80 | (bytes[4] & 0x7f);
+        pair.native.restore_rtc(&clock).unwrap();
+        pair.session
+            .restore_rtc(&mut pair.exported.host(), &clock)
+            .unwrap();
+
+        // The second frame must not charge the offline interval again.
+        for _ in 0..2 {
+            pair.step();
+            let native = pair.native.rtc().unwrap();
+            let mut exported = [0; 16];
+            pair.session
+                .read_rtc(&mut pair.exported.host(), &mut exported)
+                .unwrap();
+            let after = unix_seconds();
+            // The two hosts may sample different seconds. Each clock must
+            // have advanced exactly to its own newly persisted timestamp.
+            for (host, rtc) in [("native", native.as_slice()), ("export", &exported)] {
+                assert_ne!(rtc[15] & 0x80, 0, "{host}: missing timestamp");
+                let low = u32::from_le_bytes(rtc[10..14].try_into().unwrap());
+                let stamp = u64::from(low) | (u64::from(rtc[15] & 0x7f) << 32);
+                assert!(
+                    (before..=after).contains(&stamp),
+                    "{host}: {stamp} outside {before}..={after}"
+                );
+                let elapsed = stamp - saved;
+                assert_eq!(
+                    &rtc[..3],
+                    &[
+                        (elapsed % 60) as u8,
+                        (elapsed / 60 % 60) as u8,
+                        (elapsed / 3600) as u8
+                    ],
+                    "{host}: offline catch-up at frame {}",
+                    pair.frame
+                );
+            }
+        }
+    });
 }
 
 #[test]

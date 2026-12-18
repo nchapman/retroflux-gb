@@ -1,8 +1,7 @@
 //! MBC3: up to 2 MiB ROM, up to 32 KiB RAM and an optional real-time clock.
 //! RAM bank numbers $08-$0C map the clock's registers into `$A000-$BFFF`.
 //!
-//! The clock advances by emulated time, which keeps tests deterministic. It
-//! does not catch up on wall-clock time spent with the console off.
+//! The caller supplies emulated dots or elapsed whole seconds.
 
 use crate::clock::Dots;
 
@@ -39,30 +38,28 @@ impl Rtc {
         }
         let accumulated_dots = u64::from(self.sub_second_dots) + u64::from(dots);
         self.sub_second_dots = (accumulated_dots % u64::from(Dots::PER_SECOND)) as u32;
-        for _ in 0..accumulated_dots / u64::from(Dots::PER_SECOND) {
-            self.tick_second();
-        }
+        self.advance_seconds(accumulated_dots / u64::from(Dots::PER_SECOND));
     }
 
-    fn tick_second(&mut self) {
+    /// Advance live time without changing the latch or sub-second phase.
+    pub(crate) fn advance_seconds(&mut self, seconds: u64) {
+        if seconds == 0 || self.halted() {
+            return;
+        }
         let regs = &mut self.live;
-        let mut days = u32::from(regs[3]) | (u32::from(regs[4] & 1) << 8);
-        let mut hours = u32::from(regs[2]);
-        let mut minutes = u32::from(regs[1]);
-        let mut seconds = u32::from(regs[0]) + 1;
-        minutes += seconds / 60;
-        seconds %= 60;
-        hours += minutes / 60;
-        minutes %= 60;
+        // Split before adding so even u64::MAX can carry into minutes.
+        let seconds_in_minute = u64::from(regs[0]) + seconds % 60;
+        let minutes = u64::from(regs[1]) + seconds / 60 + seconds_in_minute / 60;
+        let hours = u64::from(regs[2]) + minutes / 60;
+        let mut days = u64::from(regs[3]) | (u64::from(regs[4] & 1) << 8);
         days += hours / 24;
-        hours %= 24;
         if days > 0x1FF {
             regs[4] |= 0x80;
             days &= 0x1FF;
         }
-        regs[0] = seconds as u8;
-        regs[1] = minutes as u8;
-        regs[2] = hours as u8;
+        regs[0] = (seconds_in_minute % 60) as u8;
+        regs[1] = (minutes % 60) as u8;
+        regs[2] = (hours % 24) as u8;
         regs[3] = days as u8;
         regs[4] = (regs[4] & !1) | ((days >> 8) as u8 & 1);
     }
@@ -226,5 +223,52 @@ impl Mbc3 {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_seconds_wrap_days_without_changing_phase_or_latch() {
+        let mut rtc = Rtc {
+            live: [59, 59, 23, 255, 0x21],
+            ..Rtc::default()
+        };
+        rtc.advance(Dots(Dots::PER_SECOND - 1));
+        rtc.write_latch(1);
+        rtc.advance_seconds(1);
+        assert_eq!(rtc.live, [0, 0, 0, 0, 0xA0]);
+        rtc.advance(Dots(1));
+        assert_eq!(rtc.live, [1, 0, 0, 0, 0xA0]);
+        rtc.write_latch(1);
+        assert_eq!(rtc.read_register(8), Some(59));
+        rtc.write_latch(0);
+        rtc.write_latch(1);
+        assert_eq!(rtc.read_register(8), Some(1));
+    }
+
+    #[test]
+    fn elapsed_seconds_respect_halt_and_raw_register_writes() {
+        let mut rtc = Rtc {
+            live: [60, 60, 24, 0, 0x40],
+            ..Rtc::default()
+        };
+        rtc.advance_seconds(u64::MAX);
+        assert_eq!(rtc.live, [60, 60, 24, 0, 0x40]);
+        rtc.write_register(0x0C, 0);
+        rtc.advance_seconds(0);
+        assert_eq!(rtc.live, [60, 60, 24, 0, 0]);
+        rtc.advance_seconds(1);
+        assert_eq!(rtc.live, [1, 1, 1, 1, 0]);
+    }
+
+    #[test]
+    fn elapsed_seconds_can_span_many_day_counter_cycles() {
+        let mut rtc = Rtc::default();
+        rtc.write_register(8, 59);
+        rtc.advance_seconds(u64::MAX);
+        assert_eq!(rtc.live, [14, 1, 7, 137, 0x80]);
     }
 }

@@ -26,7 +26,9 @@ The benchmark prints four rows of frame timings and output digests, including a 
 cargo build --locked --release -p retroflux-gb-libretro
 ```
 
-**Save states and battery saves are separate.** Loading an older snapshot preserves the host’s current battery RAM and real-time clock data. To reproduce a checkpoint exactly, restore its persistent data before loading machine state. [Tetris DX shows why this matters](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include).
+**Cartridge clocks follow real time by default.** MBC3 and HuC3 clocks keep time across pauses and closed sessions when the frontend saves RTC data. Fast-forward doesn't accelerate them. For deterministic recordings, set `--set-option retroflux_gb_rtc=Emulated` on **both** recording and replay. [Clock modes and existing saves](docs/save-states.md#cartridge-clocks).
+
+**Save states and battery saves are separate.** Loading an older snapshot preserves the host’s current battery RAM and real-time clock data. For exact checkpoint replay, use emulated time from the start and restore persistent data before loading machine state. [Tetris DX shows why this matters](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include).
 
 ## What’s verified
 

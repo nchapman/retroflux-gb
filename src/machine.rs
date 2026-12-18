@@ -58,6 +58,7 @@ pub struct GameBoy {
     pub(crate) cpu: Cpu,
     pub(crate) bus: Bus,
     // Host choices, not snapshot state. The PPU holds the resolved colors.
+    pub(crate) emulated_rtc: bool,
     pub(crate) colorization: Colorization,
     pub(crate) manual_palette: palette::Palette,
     model: Model,
@@ -168,6 +169,7 @@ impl GameBoy {
         Ok(Self {
             cpu: Cpu::post_boot(model),
             bus: Bus::new(cartridge, model),
+            emulated_rtc: false,
             colorization: Colorization::Manual,
             manual_palette: palette::DEFAULT,
             model,
