@@ -1,6 +1,6 @@
 //! `mise run bench` runs synthetic cartridges. To measure local games instead:
 //! `mise run bench -- game.gb game.gbc` (uncompressed, auto model, no input).
-//! `mise run bench:gameplay` measures complete v1 routes from power-on.
+//! `mise run bench:gameplay` measures complete frozen routes from power-on.
 //! Only SDK frame execution including host A/V recording is timed. Compare
 //! digests before comparing timings on the same machine and build profile.
 
@@ -156,7 +156,7 @@ fn read_inputs(rom: &[u8], movie: &Path, checksum: &str) -> Result<Vec<Joypad>, 
             .as_bytes(),
     )?;
     if replay.checksum != *blake3::Hash::from_hex(checksum)?.as_bytes() {
-        return Err("movie does not match the v1 lock".into());
+        return Err("movie does not match the gameplay lock".into());
     }
     let mut inputs = Vec::new();
     for _ in 0..replay.frames {

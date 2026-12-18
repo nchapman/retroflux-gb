@@ -60,7 +60,7 @@ Cargo fetches the Retroflux crates from the Git revision pinned in the
 [workspace](Cargo.toml). Neither `check` nor `bench` needs a sibling checkout.
 For `verify`, use `../retroflux` to provision the [oracle and CLIs](#pin-the-experiment)
 and the [local sample](#regression-gates). The [gameplay
-setup](suites/gameplay/README.md#install-the-private-corpus) is separate.
+setup](suites/gameplay/setup.md) is separate.
 
 ```sh
 mise trust
@@ -68,20 +68,23 @@ mise install
 mise run doctor    # check tool availability; release inputs optional
 mise run check     # Rust and Python checks; no ROMs
 mise run bench     # release SDK timing and digests; synthetic workloads, no ROMs
-mise run bench:gameplay # release SDK with the six pinned v1 movies; needs jq
+mise run bench:gameplay # release SDK with the six pinned v1 movies
 mise run stats     # untimed hardware work counts; needs local 15-game sample
 mise run verify    # check, oracle probes, local sample and native/export parity
 mise run compare   # generated DMG, CGB and battery probes; no private games
-mise run suite:fast # two reviewed gameplay movies; requires private corpus
-mise run suite:full # all six DMG routes by default
-GB_SUITE=cgb-v1 mise run suite:full        # five Color gameplay routes
-mise run suite:recordings # separate v2 diagnostics: 19 DMG and 31 Color recordings
-# Run both lifecycle gates with each lock, separately from gameplay.
+mise run suite:fast       # four acceptance routes with GB_SUITE unset
+mise run suite:acceptance # both full v1 locks (six DMG and five Color)
+# Run both lifecycle gates with each acceptance lock, separately from gameplay.
 for suite in v1 cgb-v1; do
     GB_SUITE=$suite mise run suite:transitions || exit 1
     GB_SUITE=$suite mise run suite:saves || exit 1
 done
 ```
+
+For broader coverage, `mise run suite:compatibility` runs 48 frozen recordings
+and `mise run suite:rtc` compares Gold and Crystal live with uncontrolled clocks.
+`mise run suite:all` combines those groups with acceptance playback. These
+[additional results](suites/gameplay/results.md) don't change the release gates.
 
 The native machine in `src/` runs DMG and CGB software. `libretro/` exports the
 same Rust implementation. Neither depends on C++ or a frontend device.
@@ -103,9 +106,9 @@ games have no battery RAM. With newer saves, the diagnostic state-only
 differs in WRAM at step 1,793 and video at 1,794.
 
 The [integration gates](#regression-gates) include short oracle comparisons,
-not the private gameplay suites. Both full locks must match for acceptance.
+not the private gameplay suites. Both v1 locks must match in full.
 The [Color benchmark](docs/timing.md#color-results) measures throughput, not
-equivalent output. Keep [first differences](suites/gameplay/README.md#cgb-baseline)
+equivalent output. Keep [first differences](suites/gameplay/history.md#cgb-baseline)
 visible even when a performance change preserves every native digest.
 
 ### Regression gates
@@ -159,7 +162,9 @@ For [frame comparison](https://github.com/nchapman/retroflux/blob/main/docs/diff
 `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
 Set `RETROFLUX_CLI` to select an isolated playback executable for `compare` and
 `verify` (default `../retroflux/target/debug/retroflux`), and `RETROFLUX_LAB`
-for Lab `diff` and `suite` commands (default `../retroflux/target/debug/retroflux-lab`).
+for Lab `diff` and acceptance playback at `7025ff9`. Compatibility and RTC
+use `RETROFLUX_RECORDING_LAB` at local-only `2c936b8`. Both Lab paths default
+to `../retroflux/target/debug/retroflux-lab`; [keep separate builds](suites/gameplay/setup.md#choose-a-lab-build).
 Model Auto, no firmware,
 `gambatte_gb_colorization=internal`, `gambatte_gb_internal_palette=GB - DMG`,
 `gambatte_gbc_color_correction=disabled`, `gambatte_audio_resampler=sinc`,
@@ -191,13 +196,13 @@ AV metadata and system RAM, plus save RAM on the battery workload. Memory is
 checked at load (frame 0) and after each step.
 
 For the [reviewed gameplay suite](suites/gameplay/README.md), use
-`mise run suite:fast` during development, `mise run suite:full` for the
-whole lock or `mise run suite:case -- super-mario-land` for one route.
+`mise run suite:fast` during development, `mise run suite:acceptance` for
+both release locks or `mise run suite:case -- super-mario-land` for one route.
 The first run caught five mismatches despite the shorter probes matching.
-The [v1 results](suites/gameplay/README.md#matching-baseline) cover 18,848
+The [DMG v1 results](suites/gameplay/history.md#matching-baseline) cover 18,848
 recorded frames with exact video, stereo audio, WRAM and AV metadata. These
-comparisons run separately from `check` and `verify`. Both full locks are
-required for acceptance.
+comparisons run separately from `check` and `verify`. A fast or single-case
+run cannot substitute for either full v1 lock.
 
 For additional interactive coverage, record a [movie](https://github.com/nchapman/retroflux/blob/main/docs/movies.md)
 without `--headless` on a game you can use. Replay the same file on both sides
@@ -241,7 +246,7 @@ is a different, text-only diagnostic.
 
 ```sh
 cargo build --locked --release --features trace --example rft
-lab=../retroflux/target/debug/retroflux-lab
+lab=${RETROFLUX_LAB:-../retroflux/target/debug/retroflux-lab}
 dir=target/comparison.XXXXXXXX  # replace with this run's directory
 rom="$dir/dmg.gb"
 set -- --model dmg --instructions 50000 --replay-input "$rom.rfm" "$rom"
@@ -278,7 +283,7 @@ own export, not as part of the upstream comparison.
 
 ## Regression policy
 
-After each isolated fix, rerun the affected cases, both full locks and
+After each isolated fix, rerun the affected cases, both full acceptance locks and
 integration gates. Never drop a failing channel or change a lock to hide a
 mismatch. Track release work in the [roadmap](ROADMAP.md) and record
 diagnoses with their [reproduction steps](docs/investigations/cgb-parity.md).

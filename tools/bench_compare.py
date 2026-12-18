@@ -1,7 +1,6 @@
 """Run the same native SDK benchmark against a trusted commit and the worktree."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -10,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 from typing import NamedTuple
+
+from bench_gameplay import replay_args
 
 
 class Sample(NamedTuple):
@@ -67,23 +68,6 @@ def report(pairs, windows):
     return '\n'.join(lines)
 
 
-def gameplay(suite):
-    if not suite:
-        return []
-    if suite not in ('v1', 'cgb-v1'):
-        raise ValueError('expected GB_SUITE=v1 or cgb-v1')
-    subprocess.run(['shasum', '-a', '256', '-c', f'suites/gameplay/{suite}.sha256'],
-                   check=True, stdout=sys.stderr)
-    directory = Path('.retroflux/gameplay') / suite
-    lock = json.loads((directory / 'lock.json').read_text())
-    args = ['--replay']
-    for case in lock['plan']['cases']:
-        name = case['id']
-        args.extend([name, directory / case['content'], directory / case['movie'],
-                     lock['expected'][name]['movie_checksum']])
-    return args
-
-
 def build(source, target):
     subprocess.run(['cargo', 'build', '--locked', '--release', '--example', 'bench',
                     '--target-dir', target, '--quiet'], cwd=source, check=True)
@@ -94,7 +78,9 @@ def compare(args, tmp):
     commit = subprocess.check_output(['git', 'rev-parse', '--verify', '--end-of-options',
                                       args.ref + '^{commit}'], text=True).strip()
     suite = os.getenv('GB_SUITE')
-    flags = ['--trial-windows' if args.windows else '--trial', *gameplay(suite)]
+    flags = ['--trial-windows' if args.windows else '--trial']
+    if suite:
+        flags.extend(replay_args(suite, tmp))
     print(f'Base {commit} vs worktree | {suite or "synthetic"} | release | '
           f'{subprocess.check_output(["rustc", "-V"], text=True).strip()}', flush=True)
     source = tmp / 'base'

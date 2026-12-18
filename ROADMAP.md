@@ -1,8 +1,8 @@
 # Retroflux GB roadmap
 
-**L4 — equivalent on the frozen gameplay corpus.** All 11 routes match Gambatte across 37,792 steps. The next milestone is L5: show that the core holds up across more games, longer sessions and the weakest supported handheld.
+**L4 — equivalent on the acceptance routes.** All 11 routes match Gambatte across 37,792 steps. The next milestone is L5: show that the core holds up across more games, longer sessions and the weakest supported handheld.
 
-**v1.0 means a trustworthy replacement for the pinned Gambatte configuration within a reviewed scope.** It does not mean perfect hardware simulation. `v1` and `cgb-v1` are input suite versions, not releases. See [the handoff](PLAN.md) for setup and pins, [gameplay](suites/gameplay/README.md) for first differences, [timing](docs/timing.md) for measurement methods and [the retrospective](docs/porting.md) for lessons to carry into other ports.
+**v1.0 means a trustworthy replacement for the pinned Gambatte configuration within a reviewed scope.** It does not mean perfect hardware simulation. `v1`, `cgb-v1`, `v2` and `cgb-v2` are private suite names, not releases. See [the handoff](PLAN.md) for setup and pins, [gameplay history](suites/gameplay/history.md) for first differences, [timing](docs/timing.md) for measurement methods and [the retrospective](docs/porting.md) for lessons to carry into other ports.
 
 ## Milestones for this and future ports
 
@@ -12,14 +12,14 @@
 | L1 · Booting | Execute synthetic programs and boot representative software. | Done |
 | L2 · Playable | Real games respond to input with video and audio. | Done |
 | L3 · Integrated | Automate oracle probes, persistence and native/export comparisons. | Done; coverage is bounded |
-| L4 · Equivalent | Match both full frozen gameplay suites on all agreed channels. | Done for both frozen suites |
+| L4 · Equivalent | Match both full acceptance suites on all agreed channels. | Done for the 11 acceptance routes |
 | L5 · Production-ready | Close lifecycle, compatibility, target-device and release review gates below. | v1.0 finish line |
 
 **Gambatte defines guest-visible correctness.** Match the pinned emulator's deterministic guest-visible behavior, quirks included. When in doubt, read the pinned implementation and confirm with a trace. Choose our own architecture and optimizations. Host safety, save integrity and the SDK contract remain our responsibility. A faster run or a different hardware interpretation never waives a mismatch. Missing evidence is **blocked**, not passed.
 
 ## What we've demonstrated
 
-The [recorded results](PLAN.md#where-it-stands) are from macOS ARM64. They establish agreement on these inputs, not compatibility with every game or device.
+The [acceptance results](PLAN.md#where-it-stands) are from macOS ARM64. They establish agreement on these inputs, not compatibility with every game or device.
 
 | Check | Result | What it establishes |
 | --- | --- | --- |
@@ -39,16 +39,17 @@ The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory c
 ### P0 · Preserve the matching baseline
 
 - [x] Match [CGB speed-switch timing](docs/investigations/cgb-parity.md#resumable-switch-results), including waits that cross presentation and save/load boundaries.
-- [x] Resolve all five [original Color differences](suites/gameplay/README.md#cgb-baseline) and replay both frozen suites to their endpoints without relaxing comparisons.
+- [x] Resolve all five [original Color differences](suites/gameplay/history.md#cgb-baseline) and replay both acceptance suites to their endpoints without relaxing comparisons.
 - [x] Separate save ownership from deterministic checkpoint replay. Cover the difference with a [synthetic guest](tests/headless.rs) and frozen gameplay.
-- [ ] Reproduce the baseline from a clean checkout with Git-pinned dependencies. Run `mise run verify`, then `suite:full`, `suite:transitions` and `suite:saves` for both locks. Record revisions, hashes, results and skips.
+- [ ] Reproduce the baseline from a clean checkout with Git-pinned dependencies. Run `mise run verify` and `mise run suite:acceptance`, then `suite:transitions` and `suite:saves` for each acceptance lock. Record revisions, hashes, results and skips.
 - [x] Automate the ROM-free `mise run check` in [Linux CI](.github/workflows/ci.yml). Keep private inputs out of CI and the repository.
 
 ### P1 · Broaden compatibility and exercise real sessions
 
 - [ ] Smoke-test the available lawful collection for load failures, hangs, crashes and blank output. Publish aggregate counts by model and mapper, including unsupported and blocked cases. Keep ROMs, saves, movies and individual reports private.
-- [ ] Keep the four fast routes for iteration and both frozen locks unchanged for acceptance. Add a separate reviewed set targeting 25–50 games across engines, mappers, model selection, speed changes, raster effects, sound and saves. Record events actually reached.
-- [ ] Investigate [HuC3 behavior](docs/architecture.md#cartridges) and [HDMA edge cases](docs/architecture.md#step-boundaries-and-interrupts) against pinned Gambatte. For each confirmed mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and both locks after the fix.
+- [x] Acquire and review [50 recordings](suites/gameplay/history.md#selection-of-the-50-recordings). Freeze 19 DMG and 29 Color routes for compatibility checks. Keep Gold and Crystal as live RTC diagnostics because the reference observations changed.
+- [ ] Triage the [compatibility results](suites/gameplay/results.md) and review coverage across engines, mappers, model selection, speed changes, raster effects, sound and saves before considering promotion. The four fast routes and both acceptance locks remain unchanged.
+- [ ] Investigate [HuC3 behavior](docs/architecture.md#cartridges) and [HDMA edge cases](docs/architecture.md#step-boundaries-and-interrupts) against pinned Gambatte. For each confirmed mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and both acceptance locks after the fix.
 - [ ] Run longer sessions on 5–10 representative games across both models. Exercise repeated reset and capture/restore at multiple checkpoints, native/export cross-restore, rejection without mutation and preservation of newer saves.
 - [x] Verify emulated MBC3 minute rollover, RTC ownership and checkpoint continuation in the native core and export with a [generated guest](libretro/tests/parity.rs).
 - [ ] Test fresh-process disk saves, interrupted writes and in-game resume with GB content. Verify clock-sensitive routes only with documented clock control on both sides.

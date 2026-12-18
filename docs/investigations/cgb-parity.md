@@ -17,7 +17,7 @@ Start from `128ab81` on macOS ARM64. Build each variant independently with `carg
 
 - **APU:** expose the test-only [two-dot clock](../../src/apu/differential.rs) to its parent and call `reference_tick` once per tick in `Apu::tick` after collecting pending ticks, instead of the optimized loop. Leave deferred synchronization, the mixer and filter shared.
 
-The sibling source checkout was dirty at `88ade7d`; the existing release Lab binary's SHA-256 was `1d4ae2e020cfe0916c610071a295a211cf9dd53a994f1c8ab5fced33852147d0`. Use the [pinned oracle](../../PLAN.md#pin-the-experiment) and [private inputs](../../suites/gameplay/README.md#install-the-private-corpus). Lab reported these candidate BLAKE3 hashes:
+The sibling source checkout was dirty at `88ade7d`; the existing release Lab binary's SHA-256 was `1d4ae2e020cfe0916c610071a295a211cf9dd53a994f1c8ab5fced33852147d0`. Use the [pinned oracle](../../PLAN.md#pin-the-experiment) and [private inputs](../../suites/gameplay/setup.md). Lab reported these candidate BLAKE3 hashes:
 
 ```text
 base  da0aedeada915e4986b41b032b05be1d087d10dd1de437d549c99a6d81647e8a
@@ -28,7 +28,7 @@ cycle a1e274d6c82ce4aa76e177b09387f8ff770449d38687b00bbc9590095d44c3ab
 
 ## Same output, different cost
 
-For each route, Lab `diff` compared each variant with base from power-on through the end of the movie. All three comparisons matched **18,944/18,944 frames** for `video,audio,av,system,vram,save`. These are port-to-port comparisons, not snapshot or bus trace comparisons. The strict cycle vs Gambatte run still failed all five cases at the [same first differences](../../suites/gameplay/README.md#cgb-baseline).
+For each route, Lab `diff` compared each variant with base from power-on through the end of the movie. All three comparisons matched **18,944/18,944 frames** for `video,audio,av,system,vram,save`. These are port-to-port comparisons, not snapshot or bus trace comparisons. The strict cycle vs Gambatte run still failed all five cases at the [same first differences](../../suites/gameplay/history.md#cgb-baseline).
 
 Separate `suite bench` runs paired each build with Gambatte for three trials (56,832 frames per core per run). Values are pooled µs/frame. The ratios are descriptive, not a controlled estimate of tiny differences; baseline and experiments were timed in separate runs.
 
@@ -79,7 +79,7 @@ From the repository root, after preparing the three builds above:
 lab=../retroflux/target/release/retroflux-lab
 ref=../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
 dir=.retroflux/gameplay/cgb-v1
-shasum -a 256 -c suites/gameplay/cgb-v1.sha256
+shasum -a 256 -c suites/gameplay/acceptance/cgb.sha256
 # Run once for each variant. The state-only failure makes transitions exit 1.
 for v in base dot; do
   "$lab" suite transitions "$dir/lock.json" --reference "$ref" \
@@ -137,7 +137,7 @@ In a disposable build from `94e6375`, arm a deadline after STOP (65,536 dots int
 | Mario Deluxe audio | 9 | 98 |
 | Zelda DX audio | 2 | 15 |
 
-All other first channel outcomes stayed as in the [frozen baseline](../../suites/gameplay/README.md#cgb-baseline), including exact Zelda DX video and WRAM across 5,120 steps. Use **all four** `reference_options` from `cgb-v1.json` for `diff --first-per-channel`; default color correction changes the first pixel. Strict result still **0/5**. Three paired Color trials measured 52.48 vs 63.16 µs/frame (control rerun 61.68 vs 62.98). Different guest execution means this is not a speedup claim. Experimental BLAKE3: `46c3d44d4801810dfeb40d9cc2661e1a24ab398f7905c32911779cea177e7075`.
+All other first channel outcomes stayed as in the [frozen baseline](../../suites/gameplay/history.md#cgb-baseline), including exact Zelda DX video and WRAM across 5,120 steps. Use **all four** `reference_options` from the [Color acceptance plan](../../suites/gameplay/acceptance/cgb.json) for `diff --first-per-channel`; default color correction changes the first pixel. Strict result still **0/5**. Three paired Color trials measured 52.48 vs 63.16 µs/frame (control rerun 61.68 vs 62.98). Different guest execution means this is not a speedup claim. Experimental BLAKE3: `46c3d44d4801810dfeb40d9cc2661e1a24ab398f7905c32911779cea177e7075`.
 
 ### Reproduce without a game
 
@@ -254,7 +254,7 @@ is at dot 304, not 300. With no window or sprites, it is at 252. A
 separate probe switches speed without restarting the LCD: STAT goes
 directly from mode 1 to 2 instead of reporting a cycle of mode 0.
 
-All 3,072 Pinball steps now match. Together the two frozen gameplay locks
+All 3,072 Pinball steps now match. Together the two acceptance locks
 cover 37,792 steps on all four channels. Candidate BLAKE3 on macOS ARM64:
 `22c374c3003c2cd3a4f1c1c49372367ad65782ff632ef2b755bba8aa8e01a0a3`.
 The separate [Tetris DX state-only replay](#tetris-dx-what-does-restore-include)

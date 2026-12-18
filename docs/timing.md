@@ -207,12 +207,15 @@ When changing a deadline or adding a peripheral:
   benchmark times SDK frame execution and A/V recording, not loading or
   hashing. Its digest covers final state, last picture and recorded audio;
   it does not replace a frame-by-frame differential or measure host pacing.
-- With the [private corpora](../suites/gameplay/README.md) and `jq`, run
-  `mise run bench:gameplay` or `GB_SUITE=cgb-v1 mise run bench:gameplay`. The benchmark checks the pinned plan and lock,
+- With the [private inputs](../suites/gameplay/setup.md), run `mise run bench:gameplay`
+  (defaults to `v1`) or select `cgb-v1`, `v2` or `cgb-v2` with `GB_SUITE`.
+  For example, `GB_SUITE=cgb-v2 mise run bench:gameplay` uses the recording Lab
+  to [convert recordings to temporary movies](benchmarks.md) before timing.
+  The benchmark checks the pinned plan and lock,
   movie checksums and cartridge identities. It queues player one's inputs
   before timing each replay from power-on. The overall time is the sum of
   five-run medians per route, divided by the total frame count for µs/frame.
-  Run `mise run suite:full` separately for exact export parity.
+  Run `mise run suite:full` with the same `GB_SUITE` separately for exact export parity.
 
 ### First v1 performance comparison
 
@@ -293,7 +296,7 @@ candidate hash in both reports. A comparison failure is still a failure;
 `suite bench` times the complete inputs even when the cores diverge.
 
 At `780b833`, three paired release trials on macOS ARM64 used the
-[same export as the strict rerun](../suites/gameplay/README.md). Times below
+[same export as the strict rerun](../suites/gameplay/history.md#cgb-baseline). Times below
 are pooled µs/frame over 56,832 steps per core, not averages of route means.
 
 | Route | Port | Gambatte |
@@ -306,7 +309,7 @@ are pooled µs/frame over 56,832 steps per core, not averages of route means.
 | **Frame-weighted mean** | **64.56** | **66.58** |
 
 The port took less time on average but more at p95 (132.71 vs 101.62 µs).
-Mario Golf is the largest remaining cost. The [five Color differences at the time](../suites/gameplay/README.md#cgb-baseline)
+Mario Golf is the largest remaining cost. The [five Color differences at the time](../suites/gameplay/history.md#cgb-baseline)
 mean this historical run did not compare identical output. Separately, native SDK
 five-replay medians weighted by route length gave 61.72 µs/frame for Color
 and 41.95 for DMG. Don't compare those numbers directly with libretro trials.

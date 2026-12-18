@@ -47,12 +47,15 @@ sample() {
     done < tests/smoke-games.txt
 }
 check 'Smoke sample archives' sample
-for suite in v1 cgb-v1; do
-    check "$suite plan and lock hashes" shasum -a 256 -c "suites/gameplay/$suite.sha256"
+for model in dmg cgb; do
+    check "$model acceptance hashes" shasum -a 256 -c "suites/gameplay/acceptance/$model.sha256"
 done
 required=no
 echo 'Other developer tools'
-check 'jq (bench:gameplay)' command -v jq
+check 'Recording Lab (compatibility and RTC)' test -x "${RETROFLUX_RECORDING_LAB:-../retroflux/target/debug/retroflux-lab}"
+for group in compatibility/dmg compatibility/cgb diagnostics/rtc; do
+    check "$group hashes" shasum -a 256 -c "suites/gameplay/$group.sha256"
+done
 check 'tar (bench:compare)' command -v tar
 check 'actionlint (CI workflow)' command -v actionlint
 exit "$failed"
