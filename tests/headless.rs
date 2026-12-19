@@ -678,6 +678,58 @@ fn battery_ram_round_trips_through_the_host() {
     );
 }
 
+/// Halt the RTC, latch 17 seconds, then report each register immediately
+/// after writing it and again after a fresh latch. No elapsed-time input.
+fn mbc3_readback_rom(model_flag: u8) -> Vec<u8> {
+    let mut image = rom(0);
+    image[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 1]);
+    image[0x143] = model_flag;
+    image[0x147] = 0x10;
+    image[0x149] = 2;
+    fix_header_checksum(&mut image);
+
+    let store = |page, value| [0x3e, value, 0xea, 0, page];
+    let report = |offset| [0xfa, 0, 0xa0, 0xea, offset, 0xc0];
+    let latch = [store(0x60, 0), store(0x60, 1)].concat();
+    let mut code = store(0, 10).to_vec(); // enable RAM and RTC
+    code.extend(store(0x40, 12));
+    code.extend(store(0xa0, 0x40)); // halt
+    code.extend(store(0x40, 8));
+    code.extend(store(0xa0, 17));
+    code.extend(&latch);
+    code.extend(report(0));
+    for (index, value) in (0..5).zip([37, 42, 13, 200, 0x41]) {
+        code.extend(store(0x40, 8 + index));
+        code.extend(store(0xa0, value));
+        code.extend(report(1 + index));
+    }
+    code.extend(&latch);
+    for index in 0..5 {
+        code.extend(store(0x40, 8 + index));
+        code.extend(report(6 + index));
+    }
+    code.push(0x76);
+    image[0x150..0x150 + code.len()].copy_from_slice(&code);
+    image
+}
+
+#[test]
+fn mbc3_register_writes_are_visible_before_relatching() {
+    for flag in [0, 0xc0] {
+        let image = mbc3_readback_rom(flag);
+        let mut host = Host::load(Content::Bytes(&image)).unwrap();
+        host.session()
+            .set_option(retroflux_gb::RTC_OPTION, "Emulated")
+            .unwrap();
+        host.run_frames(1).unwrap();
+        // Pinned Gambatte, DMG and CGB, $C000..=$C00A.
+        assert_eq!(
+            &host.session().system_ram()[..11],
+            &[17, 37, 42, 13, 200, 65, 37, 42, 13, 200, 65]
+        );
+    }
+}
+
 #[test]
 fn default_rtc_catches_up_before_latching_and_preserves_halted_saves() {
     let rom = working_rom(0x10, 2, true);
@@ -755,6 +807,32 @@ fn real_time_does_not_add_emulated_seconds_or_rewind_host_saves() {
     let after = host.rtc().unwrap();
     assert_eq!(after[3], 7);
     assert_eq!(u64::from(after[0]), (stamp(&after) - stamp(&clock)) % 60);
+}
+
+#[test]
+fn mbc3_state_only_restore_uses_both_newer_host_buffers_on_the_next_frame() {
+    let image = working_rom(0x10, 2, true);
+    let mut host = Host::load(Content::Bytes(&image)).unwrap();
+    host.session()
+        .set_option(retroflux_gb::RTC_OPTION, "Emulated")
+        .unwrap();
+    host.run_frames(1).unwrap(); // past the guest's only RAM write and latch
+    let checkpoint = host.capture_state().unwrap();
+    let mut ram = host.save_ram().unwrap();
+    ram[0] = 0x42;
+    let mut clock = host.rtc().unwrap();
+    clock[0] = 37;
+    clock[4] = 0x40; // halted: even the fractional phase must survive
+    clock[5] = 17;
+    host.restore_save_ram(&ram).unwrap();
+    host.restore_rtc(&clock).unwrap();
+    host.restore_state(&checkpoint).unwrap();
+    assert_eq!(host.rtc().unwrap(), clock);
+    assert_eq!(host.save_ram().unwrap(), ram);
+    host.run_frames(1).unwrap();
+    assert_eq!(host.rtc().unwrap(), clock);
+    assert_eq!(host.save_ram().unwrap(), ram);
+    assert_eq!(host.session().video_ram()[1], 0x42, "guest read newer RAM");
 }
 
 #[test]

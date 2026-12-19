@@ -128,6 +128,37 @@ mod tests {
     }
 
     #[test]
+    fn mbc3_offline_rollover_preserves_the_read_window_across_restarts() {
+        let mut saved = [0; 16];
+        saved[0] = 59;
+        saved[5] = 59;
+        saved[14] = 1; // already latched
+        let anchor = u64::from(u32::MAX);
+        stamp(&mut saved, anchor);
+        let mut cart = cartridge(0x10);
+        restore(&mut cart, &mut saved, Some(anchor + 2));
+        assert_eq!(&cart.clock_bytes().unwrap()[..2], &[1, 1]);
+
+        // Editing minutes must not expose the new live seconds.
+        cart.write_rom(0, 0x0a);
+        cart.write_rom(0x4000, 9);
+        cart.write_ram(0xa000, 42);
+        let mut published = cart.clock_bytes().unwrap();
+        stamp(&mut published, anchor + 2);
+        let mut resumed = cartridge(0x10);
+        restore(&mut resumed, &mut published, Some(anchor + 2));
+        resumed.write_rom(0, 0x0a);
+        resumed.write_rom(0x4000, 9);
+        assert_eq!(resumed.read_ram(0xa000), 42);
+        resumed.write_rom(0x4000, 8);
+        resumed.write_rom(0x6000, 1);
+        assert_eq!(resumed.read_ram(0xa000), 59, "repeated 1 is not a latch");
+        resumed.write_rom(0x6000, 0);
+        resumed.write_rom(0x6000, 1);
+        assert_eq!(resumed.read_ram(0xa000), 1, "elapsed time applied once");
+    }
+
+    #[test]
     fn a_timestamp_for_the_other_clock_cannot_advance_the_live_mapper() {
         for (kind, other) in [(0x10, 0xfe), (0xfe, 0x10)] {
             let mut cart = cartridge(kind);

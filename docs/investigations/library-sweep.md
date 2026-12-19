@@ -16,6 +16,53 @@ The separate fixed-dot smoke test now passes **1,972 of 1,974** supported images
 
 At GB `5ff0b06`, the first differences occurred at steps 60 and 61. Both guests selected register `$08` and read seconds through `$A000`. In a separate diagnostic, pausing the host for two seconds before step 58 changed the reference observation from 0 to 2. The port returned 1 with or without the pause. Gambatte's `mem/rtc.cpp` samples `std::time(0)`; the port then counted emulated dots. No button sequence, save or comparison setting changed for the sweep. Playback now defaults to [real time](../save-states.md#cartridge-clocks). Both probes now read 0 without the pause and 2 after it on the port too. Two new strict live sweeps matched 1,973/1,974 (one MBC3 WRAM difference at step 547) and 1,974/1,974. Independent live runs can still cross a second boundary at different steps. A deterministic parity claim needs a common, controlled clock.
 
+#### Synthetic MBC3 follow-up (GB `6b77cd2` plus readback fix)
+
+These are new 32 KiB type `$10` guests, **not** reruns of the two library
+images. The macOS ARM64 probe checked the [pinned `c0d68b5` binary SHA-256](../../PLAN.md#pin-the-experiment)
+before loading Gambatte. Auto model, no firmware, preset options, no input, fresh
+storage. The two experiments answer different questions.
+
+**Running clock (uncontrolled).** Enable the RTC, select `$08`, then loop:
+write 0 and 1 to `$6000`, copy `$A000` to `$C000`, repeat. Sample that
+byte after each indicated libretro step in fresh processes. The pause was a
+two-second wait between calls, not a clock override. Values below are decimal
+seconds at steps **57 / 58 / 60 / 61**; they are observations, not assertions.
+
+| Core and model | Continuous | Pause before 58 |
+| --- | --- | --- |
+| Gambatte DMG, twice | 0 / 0 / 0 / 0 both | 1 / 3 / 3 / 3 then 0 / 2 / 2 / 2 |
+| Gambatte CGB, twice | 0 / 0 / 0 / 0 both | 0 / 2 / 2 / 2 both |
+| GB Real time, each model | 0 / 0 / 0 / 0 | 0 / 2 / 2 / 2 |
+| GB Emulated, each model | 0 / 0 / 1 / 1 | 0 / 0 / 1 / 1 |
+
+The first paused DMG reference run crossed a Unix second boundary between
+steps 1 and 57, before the wait. Even reference vs reference can differ.
+This supports the clock-source explanation but does not establish identical
+sampling times, resolve either historical difference or change the sweep counts.
+
+**Halted clock (register readback).** The [generated readback guest](../../tests/headless.rs)
+`mbc3_readback_rom` halts the RTC, latches 17 seconds, writes registers
+`$08–$0C` and reads each immediately. It then latches again and rereads all
+five. At step 1 on both reference models, `$C000–$C00A` held decimal
+`17 | 37 42 13 200 65 | 37 42 13 200 65`. Before the fix the native test
+failed on DMG with `17 | 17 0 0 0 64 | 37 42 13 200 65`. Only the immediate
+reads differed. A write now updates the selected readable byte as well as
+live time. In a separate **live** control on each reference model, latching
+17, waiting two seconds and writing minutes gave 42 minutes and still 17
+seconds; relatching gave 19 seconds. A write isn't a full latch.
+
+After the fix, Lab `5d6e7f2` matched all 61 frames on both models for the
+halted guest (`diff --frames 61 --compare video,audio,av,system --first-per-channel`).
+Reference self-comparison, debug export self-comparison and cross-comparison
+all passed. This did not compare persistent formats.
+
+Run `cargo test --locked --offline --lib --test headless mbc3` for the native
+readback, [explicit timestamp rollover and restart](../../src/sdk/rtc.rs),
+and state-only restore with newer RAM and RTC.
+These tests require neither sleeps nor a reference clock; they do not exercise
+disk recovery.
+
 ## Baseline
 
 At GB `3f533d3` on macOS ARM64, **1,974 of 1,979** distinct cartridge images passed the native smoke test. **1,753 of those 1,974** also matched Gambatte for 600 frontend steps on all four channels. The other **221** had reproducible differences. These are no-input boot runs, not a gameplay compatibility percentage. They do not replace the [frozen routes](../../suites/gameplay/results.md).

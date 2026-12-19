@@ -79,6 +79,9 @@ impl Rtc {
             0x08..=0x0C => {
                 let index = (bank - 8) as usize;
                 self.live[index] = value;
+                // Unlike elapsed time, a guest write is immediately readable
+                // without refreshing the other four latched registers.
+                self.latched[index] = value;
                 if index == SECONDS {
                     self.sub_second_dots = 0;
                 }
