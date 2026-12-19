@@ -1,0 +1,12 @@
+# Release identity. Lab reads version and extensions from the compiled core.
+id = "retroflux_gb"
+expected_name = "Retroflux GB"
+display_name = "Nintendo - Game Boy / Color (Retroflux GB)"
+manufacturer = "Nintendo"
+systemname = "Game Boy / Color"
+systemid = "game_boy"
+database = ["Nintendo - Game Boy", "Nintendo - Game Boy Color"]
+authors = ["Retroflux contributors"]
+license = "GPL-2.0-only"
+supports_no_game = false
+savestate = true

@@ -55,6 +55,9 @@ These results cover the recorded inputs, not every game, hardware revision or pe
 - **Changing GB behavior?** Start with the [source and test map](docs/architecture.md), [timing model](docs/timing.md) and [trace workflow](PLAN.md#narrow-a-mismatch).
 - **Planning a release?** The [roadmap](ROADMAP.md) separates demonstrated results from remaining checks.
 
+See [v0.1 release preparation](RELEASE.md) for the original test cartridge,
+export checks, RetroArch metadata and remaining distribution gates.
+
 ## License
 
 [GPL-2.0-only](LICENSE), following Gambatte. See the [upstream notes](PLAN.md#upstream-gambatte) for provenance and attribution.

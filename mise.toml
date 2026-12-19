@@ -28,6 +28,10 @@ run = "sh tools/release-check.sh"
 [tasks.build]
 run = "cargo build --locked --workspace"
 
+[tasks.conformance]
+description = "Exercise the trusted host export and generate RetroArch metadata (set RETROFLUX_LAB)"
+run = "python3 -B tools/conformance.py"
+
 [tasks.test]
 run = "cargo test --locked --workspace"
 
@@ -76,6 +80,7 @@ run = [
     "RUSTDOCFLAGS='-D warnings -D missing-docs' cargo doc --locked --workspace --all-features --no-deps",
     { task = "build" },
     { task = "test" },
+    "cargo test --locked --example conformance",
     "python3 -B -m unittest discover -s tools -p 'test_*.py'",
     "cargo test --locked --all-features --lib",
     "cargo test --locked --example bench",
