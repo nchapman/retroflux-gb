@@ -4,6 +4,19 @@
 
 **v1.0 means a trustworthy replacement for the pinned Gambatte configuration within a reviewed scope.** It does not mean perfect hardware simulation. `v1`, `cgb-v1`, `v2` and `cgb-v2` are private suite names, not releases. See [the handoff](PLAN.md) for setup and pins, [gameplay history](suites/gameplay/history.md) for first differences, [timing](docs/timing.md) for measurement methods and [the retrospective](docs/porting.md) for lessons to carry into other ports.
 
+## Next steps when accuracy work resumes
+
+**Paused at L4.** [Register coverage](docs/registers.md) is available for
+all 11 acceptance and 48 compatibility routes. The five CGB acceptance
+routes wrote HDMA control (`$FF55`) 8,979 times without reading it. The
+compatibility routes read it over 1.7 million times.
+
+- Start with an original CGB probe that reads `$FF55` during and after a
+  transfer. Check the destination bytes separately against pinned Gambatte:
+  control writes alone don't establish completion.
+- Keep the [two live-clock differences](docs/investigations/library-sweep.md#remaining-clock-differences)
+  separate until both cores can share a controlled time source.
+
 ## Milestones for this and future ports
 
 | Level | Exit evidence | GB status |
