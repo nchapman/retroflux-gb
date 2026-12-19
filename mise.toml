@@ -44,8 +44,12 @@ description = "Count emulation work over the pinned local game sample (requires 
 run = "cargo test --locked --release --features stats --test smoke -- --ignored --exact execution_work --nocapture"
 
 [tasks.coverage]
-description = "Measure native line and region coverage without ROMs (requires cargo-llvm-cov)"
-run = "cargo llvm-cov --locked -p retroflux-gb --all-features --lib --tests"
+description = "Require 90% native line coverage without ROMs (requires cargo-llvm-cov)"
+run = "cargo llvm-cov --locked --fail-under-lines 90 -p retroflux-gb --all-features --lib --tests"
+
+[tasks."coverage:registers"]
+description = "Report native CPU register accesses for acceptance or --group compatibility (private)"
+run = "bash tools/register-coverage.sh"
 
 [tasks.lint]
 description = "Require the shared emulator lints on all targets and features"
@@ -75,6 +79,7 @@ run = [
     "python3 -B -m unittest discover -s tools -p 'test_*.py'",
     "cargo test --locked --all-features --lib",
     "cargo test --locked --example bench",
+    "cargo test --locked --features trace --example registers",
 ]
 
 [tasks.compare]

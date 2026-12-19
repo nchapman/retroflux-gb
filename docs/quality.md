@@ -10,11 +10,17 @@ From the repository root, review [mise.toml](../mise.toml), then run `mise trust
 | --- | --- |
 | `mise run doctor:public` | Install the pinned Lab on first use and validate public plans and pins without core paths, private inputs or a candidate build. |
 | `mise run check` | Formatting, [required lints](linting.md), public Rustdoc, workspace build and tests, tool tests and feature-enabled native tests. Ignored integration tests do **not** run. |
-| `mise run coverage` | Native library and integration test coverage with all features. Install `cargo-llvm-cov` and `rustup component add llvm-tools-preview` first. Inline test code contributes to totals; inspect uncovered branches rather than using the percentage as a parity score. |
+| `mise run coverage` | Require at least 90% total native line coverage from library and integration tests with all features. Install `cargo-llvm-cov` and `rustup component add llvm-tools-preview` first. Inline test code contributes to totals; inspect uncovered branches rather than using the percentage as a parity score. |
 | `mise run audit` | [Dependency review](dependencies.md), including license exceptions. Needs Python 3.11+, cargo-deny and advisory data. |
 | `mise run bench:compare -- HEAD` | [Paired timings](benchmarks.md) against a trusted revision, with full digest checks. Use an idle machine. |
 
 [Linux CI](../.github/workflows/ci.yml) installs Lab at the Cargo pin and runs `doctor --public` (public plans and pin structure), the ordinary check, a release build and coverage on pushes and pull requests. It needs neither a sibling checkout nor private files. A workflow change can be linted locally with `actionlint`. The generated [snapshot tests](save-states.md) and device differential tests run without a reference binary; they are not independent hardware validation.
+
+## Inspect existing gameplay
+
+With private suites installed, [register coverage](registers.md) reports which
+CPU register values the native candidate encountered. It does not contribute
+to the Rust line coverage gate or replace reference replay.
 
 ## Local release rehearsal
 

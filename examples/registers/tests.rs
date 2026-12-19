@@ -1,0 +1,201 @@
+use super::*;
+use retroflux_trace::recording::{Frame, Recording, content_id};
+use zip::{ZipWriter, write::SimpleFileOptions};
+
+fn fixture(dir: &Path) -> Value {
+    group_fixture(dir, "acceptance", PLANS)
+}
+
+fn group_fixture(dir: &Path, group: &str, plans: [(&str, &str, &str); 2]) -> Value {
+    let mut cases = Vec::new();
+    for (suite, mode, plan) in plans {
+        let color = mode == "cgb";
+        let mut rom = vec![0; 32768];
+        let program = [
+            0x3e,
+            if color { 0x81 } else { 1 },
+            0xe0,
+            0xff, // write IE
+            0x3e,
+            0x10,
+            0xe0,
+            0, // select actions
+            0xf0,
+            0,
+            0x18,
+            0xfc, // sample JOYP forever
+        ];
+        rom[0x100..0x100 + program.len()].copy_from_slice(&program);
+        rom[0x143] = if color { 0xc0 } else { 0 };
+        rom[0x14d] = 0xe7 - rom[0x143];
+        let content = dir.join(if color { "test.zip" } else { "test.gb" });
+        if color {
+            let mut zip = ZipWriter::new(File::create(&content).unwrap());
+            zip.start_file("test.gbc", SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&rom).unwrap();
+            zip.finish().unwrap();
+        } else {
+            fs::write(&content, &rom).unwrap();
+        }
+        let id = content_id(Some(&rom[..])).unwrap();
+        let recording = dir.join(if color { "cgb.rfr" } else { "dmg.rfm" });
+        let mut movie = Recording::create(&recording, id).unwrap();
+        // Hold X: Turbo A is pressed twice then released. B only on the last step.
+        for pad in [0x200u16, 0x200, 0x201] {
+            let mut frame = Frame::default();
+            frame.0[..2].copy_from_slice(&pad.to_le_bytes());
+            movie.push(frame).unwrap();
+        }
+        movie.publish(3, |_| Ok(())).unwrap();
+        let movie = Replay::open(&recording).unwrap();
+        let checksum = blake3::Hash::from(movie.checksum);
+        let plan: Value = serde_json::from_str(plan).unwrap();
+        for case in plan["cases"].as_array().unwrap() {
+            cases.push(json!({
+                "suite":suite,"group":group,"mode":mode,"id":case["id"],
+                "content":content,"zip_member":color.then_some("test.gbc"),
+                "content_id":blake3::Hash::from(id).to_string(),"recording":recording,
+                "encoding":movie.encoding(),"recording_checksum":checksum.to_string(),
+                "frames":3,"candidate_options":[]
+            }));
+        }
+    }
+    json!({"schema":"retroflux.workload.v1","project":"retroflux-gb","cases":cases})
+}
+
+#[test]
+fn complete_report_combines_every_route_and_replays_turbo_through_last_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = fixture(dir.path()).to_string();
+    let mut bytes = Vec::new();
+    report(data.as_bytes(), &mut bytes).unwrap();
+    let mut again = Vec::new();
+    report(data.as_bytes(), &mut again).unwrap();
+    assert_eq!(bytes, again);
+    let result: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(!result.to_string().contains(dir.path().to_str().unwrap()));
+    assert_eq!(result["source"], "candidate-only");
+    let routes = result["routes"].as_array().unwrap();
+    assert_eq!(routes.len(), 11);
+    let mut reads = 0;
+    for route in routes {
+        let rows = route["registers"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["address"], 0xff00);
+        // JOYP returned both DE (A) and DD (B), including the turbo release.
+        assert_eq!(rows[0]["reads"]["seen_one"], 0xdf);
+        assert_eq!(rows[0]["reads"]["seen_zero"], 0x23);
+        reads += rows[0]["reads"]["count"].as_u64().unwrap();
+        assert_eq!(rows[1]["address"], 0xffff);
+        assert_eq!(
+            rows[1]["reads"],
+            json!({"count":0,"seen_zero":0,"seen_one":0})
+        );
+        assert_eq!(
+            rows[1]["writes"]["seen_one"],
+            if route["model"] == "cgb" { 129 } else { 1 }
+        );
+    }
+    let rows = &result["io"]["registers"];
+    assert_eq!(rows[0]["reads"]["count"], reads);
+    assert_eq!(
+        rows[1]["writes"],
+        json!({"count":11,"seen_zero":254,"seen_one":129})
+    );
+}
+
+#[test]
+fn compatibility_requires_its_own_complete_roster() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = group_fixture(dir.path(), "compatibility", COMPATIBILITY);
+    let mut bytes = Vec::new();
+    report(data.to_string().as_bytes(), &mut bytes).unwrap();
+    let result: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(result["group"], "compatibility");
+    assert_eq!(result["routes"].as_array().unwrap().len(), 48);
+    data["cases"][1]["group"] = json!("acceptance");
+    rejects(data.to_string().as_bytes());
+    data["cases"][1]["group"] = json!("compatibility");
+    data["cases"].as_array_mut().unwrap().pop();
+    rejects(data.to_string().as_bytes());
+}
+
+fn rejects(input: &[u8]) {
+    let mut out = Vec::new();
+    assert!(report(input, &mut out).is_err());
+    assert!(out.is_empty());
+}
+
+#[test]
+fn rejects_malformed_filtered_duplicate_and_over_budget_exports() {
+    rejects(b"{");
+    let dir = tempfile::tempdir().unwrap();
+    let data = fixture(dir.path());
+    let mut oversized = data.to_string();
+    oversized.extend(std::iter::repeat_n(' ', MAX_JSON as usize));
+    rejects(oversized.as_bytes());
+    for (key, value) in [
+        ("id", json!("super-mario-land")),
+        ("mode", json!("cgb")),
+        ("group", json!("compatibility")),
+        ("candidate_options", json!(["model=dmg"])),
+        ("frames", json!(0)),
+        ("frames", json!(MAX_FRAMES)),
+    ] {
+        let mut bad = data.clone();
+        bad["cases"][0][key] = value;
+        rejects(bad.to_string().as_bytes());
+    }
+    let mut missing = data;
+    missing["cases"].as_array_mut().unwrap().pop();
+    rejects(missing.to_string().as_bytes());
+}
+
+#[test]
+fn rejects_changed_inputs_and_late_errors_without_partial_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = fixture(dir.path());
+    for (key, value) in [
+        ("content_id", json!("0".repeat(64))),
+        ("recording_checksum", json!("0".repeat(64))),
+        ("frames", json!(2)),
+        ("encoding", json!("raw")),
+        ("zip_member", json!("missing.gbc")),
+    ] {
+        let mut bad = data.clone();
+        bad["cases"][10][key] = value;
+        rejects(bad.to_string().as_bytes());
+    }
+    let mut wrong = data.clone();
+    wrong["cases"][0]["content"] = data["cases"][10]["content"].clone();
+    wrong["cases"][0]["zip_member"] = json!("test.gbc");
+    rejects(wrong.to_string().as_bytes());
+    fs::write(dir.path().join("cgb.rfr"), b"truncated").unwrap();
+    rejects(data.to_string().as_bytes());
+    fs::remove_file(dir.path().join("cgb.rfr")).unwrap();
+    rejects(data.to_string().as_bytes());
+}
+
+#[test]
+fn rejects_partly_consumed_movies_and_oversized_extracted_roms() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = fixture(dir.path());
+    let routes = workload(data.to_string().as_bytes()).unwrap();
+    let mut movie = Replay::open(&routes[0].recording).unwrap();
+    movie.read_frame().unwrap();
+    assert!(registers::replay(&cartridge(&routes[0]).unwrap(), movie).is_err());
+
+    let color = routes.last().unwrap();
+    let mut zip = ZipWriter::new(File::create(&color.content).unwrap());
+    zip.start_file("test.gbc", SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(&vec![0; MAX_ROM as usize + 1]).unwrap();
+    zip.finish().unwrap();
+    assert!(
+        cartridge(color)
+            .unwrap_err()
+            .to_string()
+            .contains("exceeds")
+    );
+}

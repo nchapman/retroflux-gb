@@ -10,6 +10,8 @@
 //! A movie adds one-based frontend step numbers. Starting the trace late
 //! does not rebase time or bypass earlier input.
 
+pub mod registers;
+
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
@@ -32,6 +34,7 @@ pub(crate) struct Probe {
     pub ticks: u64,
     pub fetch: bool,
     events: Vec<Event>,
+    registers: Option<registers::Rows>,
 }
 
 impl Probe {
@@ -41,7 +44,7 @@ impl Probe {
         } else {
             Kind::Read
         };
-        self.events.push(Event {
+        self.observe(Event {
             ticks,
             address,
             data,
@@ -50,12 +53,20 @@ impl Probe {
     }
 
     pub fn write(&mut self, address: u16, data: u8) {
-        self.events.push(Event {
+        self.observe(Event {
             ticks: self.ticks,
             address,
             data,
             kind: Kind::Write,
         });
+    }
+
+    fn observe(&mut self, event: Event) {
+        if let Some(rows) = &mut self.registers {
+            registers::observe(rows, event);
+        } else {
+            self.events.push(event);
+        }
     }
 
     fn emit(
