@@ -96,7 +96,7 @@ After the [Pokémon Pinball STAT fixes](docs/investigations/cgb-parity.md#pokém
 | `suite transitions` (DMG + CGB) | 11/11 cases pass | Reset and midpoint replay including WRAM and VRAM |
 | `suite saves` (DMG + CGB) | 6/6 battery routes exercised | Ownership, cold transfer and complete replay including save RAM |
 
-Use Lab `5d6e7f2` for the [two lifecycle gates](suites/gameplay/README.md#lifecycle-coverage).
+Use Lab `e8c98aa` for the [two lifecycle gates](suites/gameplay/README.md#lifecycle-coverage).
 Midpoints catch gameplay drift but miss four early save changes. Five other
 games have no battery RAM. With newer saves, the diagnostic state-only
 [Tetris DX replay](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include)
@@ -161,7 +161,7 @@ For [frame comparison](https://github.com/nchapman/retroflux/blob/main/docs/diff
 `fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1`.
 Set `RETROFLUX_CLI` to select an isolated playback executable for `compare` and
 `verify` (default `../retroflux/target/release/retroflux`). The launcher pins
-Lab `diff` and all [project suites](retroflux.toml) to `5d6e7f2` unless
+Lab `diff` and all [project suites](retroflux.toml) to `e8c98aa` unless
 `RETROFLUX_LAB` explicitly overrides it. See [setup](suites/gameplay/setup.md#choose-a-lab-build).
 Model Auto, no firmware,
 `gambatte_gb_colorization=internal`, `gambatte_gb_internal_palette=GB - DMG`,
@@ -179,7 +179,7 @@ first mismatches with each run. Reproduce on a clean build before marking a
 matching revision.
 
 ```sh
-# Use a trusted Retroflux checkout at 5d6e7f2.
+# Use a trusted Retroflux checkout at e8c98aa.
 (cd ../retroflux && mise exec -- cargo build --locked --release --target-dir target -p retroflux && mise run gambatte:fetch)
 # For trace capture only: (cd ../retroflux && mise run gambatte:trace)
 mise run compare

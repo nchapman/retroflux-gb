@@ -31,6 +31,7 @@ jobs:
         run: mise run lab -- doctor --public
 
       - run: mise run check
+      - run: mise run conformance
 
       - name: Build release workspace
         run: mise exec -- cargo build --locked --release --workspace

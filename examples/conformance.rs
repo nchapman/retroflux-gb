@@ -61,6 +61,19 @@ fn cartridge() -> Vec<u8> {
 }
 
 #[test]
+fn snapshots_reject_bad_magic_and_keep_newer_battery_data() {
+    use retroflux_gb::GameBoy;
+    use retroflux_sdk::Content;
+    use retroflux_test_host::conformance::{Checks, Frame};
+
+    let rom = cartridge();
+    let frames = [Frame::default(); 20];
+    let checks = Checks::<GameBoy>::new(Content::Bytes(&rom), &frames).with_state();
+    checks.rejects_corruption(5, |bytes| bytes[0] ^= 1).unwrap();
+    checks.restore_with_newer_persistence(5, 15).unwrap();
+}
+
+#[test]
 fn default_session_scrolls_plays_audio_and_updates_battery_ram() {
     use retroflux_gb::GameBoy;
     use retroflux_sdk::Content;

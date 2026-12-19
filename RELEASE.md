@@ -7,12 +7,12 @@ is v8, independent of the product version and libretro API v1.
 
 ## Check the actual export
 
-Use an absolute path to a trusted development Lab with `conformance` and
-`core-info`. The current public Lab pin predates those commands. They execute
-native code in process. Run from the project root:
+On macOS and Linux the launcher installs the pinned Lab on first use.
+On Windows set `RETROFLUX_LAB` to the absolute path of the corresponding
+trusted executable. These commands execute native code in process.
+Run from the project root:
 
 ```sh
-export RETROFLUX_LAB=/absolute/path/to/retroflux-lab
 mise run conformance
 # Or inspect a specific trusted host-native release artifact:
 python3 -B tools/conformance.py --core /absolute/path/to/retroflux_gb_libretro.dylib
