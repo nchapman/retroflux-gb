@@ -7,7 +7,7 @@ rf=${RETROFLUX_CLI:-../retroflux/target/release/retroflux}
 lab=$(sh tools/lab.sh --path) || exit 2
 ref=../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
 port=target/release/libretroflux_gb_libretro.dylib
-pin=89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7
+pin=fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1
 if ! test -x "$rf" || ! test -x "$lab" || ! printf '%s  %s\n' "$pin" "$ref" | shasum -a 256 -c -; then
     echo 'Build Retroflux and run mise run gambatte:fetch in ../retroflux first' >&2
     exit 2

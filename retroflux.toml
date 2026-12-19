@@ -7,8 +7,8 @@ workspace = ".retroflux"
 
 [reference]
 name = "Gambatte"
-revision = "c29be25df4e65241cb91830f138e2ef93a4cbdbd"
-sha256 = "89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7"
+revision = "c0d68b5558324305da54bd5d1a31af66c4b0bf5a"
+sha256 = "fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1"
 
 [modes.dmg]
 content = "Nintendo - Game Boy"

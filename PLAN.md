@@ -157,8 +157,8 @@ deadlines and batching preserve observable behavior.
 ### Pin the experiment
 
 For [frame comparison](https://github.com/nchapman/retroflux/blob/main/docs/diff.md) use the macOS ARM64
-**libretro** oracle at the revision below, SHA-256
-`89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
+**libretro** oracle at [c0d68b5](https://github.com/libretro/gambatte-libretro/commit/c0d68b5558324305da54bd5d1a31af66c4b0bf5a), SHA-256
+`fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1`.
 Set `RETROFLUX_CLI` to select an isolated playback executable for `compare` and
 `verify` (default `../retroflux/target/release/retroflux`). The launcher pins
 Lab `diff` and all [project suites](retroflux.toml) to `5d6e7f2` unless
@@ -298,10 +298,11 @@ diagnoses with their [reproduction steps](docs/investigations/cgb-parity.md).
 
 ## Upstream: Gambatte
 
-The specification is
+The source baseline for the port and the trace adapter is
 [libretro/gambatte-libretro](https://github.com/libretro/gambatte-libretro/tree/c29be25df4e65241cb91830f138e2ef93a4cbdbd)
-at `c29be25df4e65241cb91830f138e2ef93a4cbdbd`. Keep the pin until a deliberate
-update, and record the move in the commit that makes it. The checkout's
+at `c29be25df4e65241cb91830f138e2ef93a4cbdbd`. The playback oracle moved to its
+translation-only successor `c0d68b5`; see [the pin migration](suites/gameplay/setup.md#december-19-oracle-update).
+Keep source attributions and the playback binary identity separate. The checkout's
 `test/link/` exercises link scenarios, not a general CPU, timer or PPU
 regression suite.
 

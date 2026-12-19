@@ -71,6 +71,22 @@ overwrite an existing review or lock. Freeze publishes a restored lock only
 if its bytes match the approved digest, including legacy movie layouts.
 If restoration fails, recover the original artifacts. Do not change the pin.
 
+## December 19 oracle update
+
+The macOS ARM64 playback reference moved from `c29be25` to `c0d68b5`
+after the older nightly became unavailable. The [upstream change](https://github.com/libretro/gambatte-libretro/commit/c0d68b5558324305da54bd5d1a31af66c4b0bf5a)
+updates translations. Lab inspected and froze all eight suites against the
+new build using the same 68 recordings (532,990 steps). All reviewed case
+fingerprints matched. Comparing the old and new locks, only the reference
+digest, lock checksums and the legacy `movie` / `movie_checksum` field names
+changed. Plans, inputs, options and every observation stayed the same.
+
+If upgrading an existing corpus, keep the old locks and review reports as
+backups outside the active suite directories. Install the new approved locks
+or follow [Recreate a missing lock](#recreate-a-missing-lock) with the new
+binary and fresh inspection reports. The old reviews identify a different
+binary. Use the published SHA-256 pins; do not replace them with local hashes.
+
 ## Prepare new routes separately
 
 Lab writes new trials under `.retroflux/trials/<name>/`. Use a fresh name
