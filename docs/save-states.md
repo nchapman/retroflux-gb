@@ -38,6 +38,13 @@ speed and LCD origin together determine the restored LCD sampling phase.
 Older readers may reject high destination bits, a DMG STOP wait or a
 presentation lead beyond the former four-frame limit.
 
+During pixel output, each started object fetch accounts for one complete
+8-pixel tile in the object queue or the single fetch still in progress.
+The reader checks these counts together: even an individually valid full
+queue cannot accept another pending tile. The queue clears at LCD off and
+after the last pixel. Restarting the LCD cancels any interrupted fetch;
+older v8 images carrying an orphaned fetch into the new line can be rejected.
+
 MBC2 bank byte zero retains the legacy startup mapping (bank 1).
 An explicit selection of bank 0 now uses byte 16, which older readers
 reject. This does not change the persistent RAM format.
@@ -66,7 +73,7 @@ SDK and libretro playback offer **Cartridge clock** (`retroflux_gb_rtc`):
 
 The option belongs to the session, not a machine snapshot. Old battery files start from the saved registers without guessing how long the game was closed. Changing modes keeps register values; entering emulated mode ignores any offline interval and starts a fresh fractional second when importing a real-time save.
 
-The battery buffers stay 16 bytes (MBC3) and 264 bytes (HuC3). Real-time saves reuse the dot phase for the low 32 bits of the timestamp, little-endian. The high bit of byte 15 (MBC3) or 261 (HuC3) marks this format. The upper seconds bits use bits 6–0 or 6–3 respectively; HuC3 keeps the command in bits 2–0. Older builds cannot apply offline time and may interpret the timestamp as a fractional second. The v8 snapshot layout is unchanged.
+The battery buffers stay 16 bytes (MBC3) and 264 bytes (HuC3). The adapter applies elapsed time only if the mapper accepted the clock image. Unlike snapshots, these buffers do not identify an individual ROM; the host must keep saves separate. Real-time saves reuse the dot phase for the low 32 bits of the timestamp, little-endian. The high bit of byte 15 (MBC3) or 261 (HuC3) marks this format. The upper seconds bits use bits 6–0 or 6–3 respectively; HuC3 keeps the command in bits 2–0. Older builds cannot apply offline time and may interpret the timestamp as a fractional second. The v8 snapshot layout is unchanged.
 
 ## Checkpoint versus persistent save
 
@@ -80,6 +87,12 @@ A snapshot is not a host session archive. For example, host option selections an
 Run `cargo test --locked --test state_properties` without game files. The [generated guest](../tests/state_properties.rs) checks irregular cycle partitions with instruction overshoot, repeated fresh-machine restore on both models, and rejection late in decoding followed by continued execution. Its CGB SDK checkpoint after three frames is pinned by a whole-image BLAKE3 digest from the `8819eab` core. The test re-encodes it through the native API and resumes in a fresh SDK host. This detects byte drift for that fixture; it does not preserve an independent historical file. The v7 rejection case changes a tag, not a real v7 image.
 
 For historical evidence, `version_eight_restores_overlapping_dma_during_timer_reload` in the [machine tests](../src/machine/tests.rs) reconstructs one v8 image checked against a digest from `840d258` and tests continuation. That one case does not qualify every v8 writer or old readers loading new states. See also the [host persistence tests](../tests/headless.rs) and [native/export checks](../libretro/tests/parity.rs).
+
+The [clocked rejection test](../tests/headless.rs) checks the SDK adapter
+directly with a different ROM and a malformed final field. It compares RAM,
+re-encoded state and subsequent execution. Atomicity here is a property of
+`GameBoy`, not a promise that the host will allow further calls: the pinned
+`TestHost` marks the session failed after a rejected restore.
 
 ## Proposed release policy (not a current guarantee)
 

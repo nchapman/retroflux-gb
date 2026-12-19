@@ -1298,3 +1298,117 @@ fn cgb_mode_zero_request_precedes_the_readable_mode() {
         }
     }
 }
+
+#[track_caller]
+fn compare_dot_span(actual: &mut Ppu, reference: &mut Ppu, dots: u16) {
+    let mut expected = Interrupts::default();
+    let mut got = Interrupts::default();
+    for _ in 0..dots {
+        reference.tick(&mut expected);
+    }
+    actual.advance(Dots(u32::from(dots)), &mut got);
+    assert_eq!(got, expected);
+    assert_eq!(
+        snapshot(actual)
+            .iter()
+            .zip(snapshot(reference))
+            .position(|(a, b)| *a != b),
+        None,
+        "{:?} line {} dot {} after {dots} dots",
+        actual.model,
+        actual.line,
+        actual.dot
+    );
+    assert!(actual.frame() == reference.frame());
+}
+
+#[test]
+fn vblank_line_skip_preserves_the_wy_latch_until_frame_wrap() {
+    for model in [Model::Dmg, Model::Cgb] {
+        let mut reference = Ppu::new(model);
+        reference.lcdc |= LCDC_WIN_ENABLE;
+        reference.wy = VISIBLE_LINES;
+        reference.advance(
+            Dots(u32::from(DOTS_PER_LINE) * u32::from(VISIBLE_LINES)),
+            &mut Interrupts::default(),
+        );
+        let mut actual = reference.clone();
+        compare_dot_span(&mut actual, &mut reference, DOTS_PER_LINE);
+        assert!(actual.window_triggered);
+        compare_dot_span(
+            &mut actual,
+            &mut reference,
+            DOTS_PER_LINE * u16::from(LINE_COUNT - VISIBLE_LINES - 1),
+        );
+        assert!(!actual.window_triggered);
+    }
+}
+
+#[test]
+fn cgb_prefix_crosses_the_final_object_only_after_its_stall() {
+    // At SCX=3, X=72 costs eight dots. Prefix rendering starts at
+    // dot 166 but cannot include this object until column 64 leaves
+    // the FIFO at dot 168. Hidden objects still cost the same fetch.
+    for visible in [false, true] {
+        let mut base = Ppu::new(Model::Cgb);
+        base.irq_lead = DOUBLE_IRQ_LEAD_DOTS;
+        base.stat = STAT_HBLANK_INT;
+        base.scx = 3;
+        if visible {
+            base.lcdc |= LCDC_OBJ_ENABLE;
+        }
+        base.oam[..4].copy_from_slice(&[16, 72, 1, 0]);
+        base.obj_palette.set_color(1, 0x1f);
+        base.vram[16] = 0xff;
+        for stop in 165..=169 {
+            let mut reference = base.clone();
+            let mut actual = base.clone();
+            compare_dot_span(&mut actual, &mut reference, stop);
+            let saved = snapshot(&actual);
+            actual = Ppu::new(Model::Cgb);
+            actual.load(&mut Reader::new(&saved)).unwrap();
+            for ppu in [&mut actual, &mut reference] {
+                // Reveal any remaining pixels, rebuilding the object cache.
+                ppu.write(0xff40, 0x93, &mut Interrupts::default());
+            }
+            for end in [170, 260, 261, 262, 263, 264] {
+                let span = end - reference.dot;
+                compare_dot_span(&mut actual, &mut reference, span);
+            }
+            assert_eq!(actual.frame[0][71], cgb_to_rgb565(0x1f));
+        }
+    }
+}
+
+#[test]
+fn dmg_whole_line_respects_the_deferred_last_window_match() {
+    for wx in [LAST_WX - 1, LAST_WX, LAST_WX + 1] {
+        let mut reference = Ppu::new(Model::Dmg);
+        reference.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+        reference.scx = 3;
+        reference.wx = wx;
+        reference.vram[0x1c00..0x1c20].fill(1);
+        reference.vram[16..32].fill(0xff);
+        let mut actual = reference.clone();
+        // Move WX off screen after a complete line. Only a match at
+        // WX=166 must carry into drawing on the next line.
+        for line in 0..2 {
+            let mut got = Interrupts::default();
+            let mut expected = Interrupts::default();
+            actual.advance(Dots(u32::from(DOTS_PER_LINE)), &mut got);
+            for _ in 0..DOTS_PER_LINE {
+                reference.tick(&mut expected);
+            }
+            assert_eq!(got, expected);
+            assert_eq!(
+                actual.frame[line], reference.frame[line],
+                "wx={wx} line={line}"
+            );
+            assert_eq!(actual.window_line, reference.window_line);
+            assert_eq!(actual.window_active, reference.window_active);
+            assert_eq!(actual.take_hdma_request(), reference.take_hdma_request());
+            actual.write(0xff4b, 255, &mut got);
+            reference.write(0xff4b, 255, &mut expected);
+        }
+    }
+}

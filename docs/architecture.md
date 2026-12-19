@@ -47,7 +47,7 @@ Use these case-sensitive keys with `--set-option 'key=value'`. The same
 
 | Key | Default | Other choices and behavior |
 | --- | --- | --- |
-| `retroflux_gb_model` | Auto | DMG or CGB forces a model. GBA follows the header and starts Color games with B=1 to unlock Advance extras. It doesn't emulate GBA cartridges. Changing the resolved hardware or signature restarts the game. |
+| `retroflux_gb_model` | Auto | DMG or CGB forces a model. GBA follows the header and starts Color games with B=1 to unlock Advance extras. It doesn't emulate GBA cartridges. Changing the resolved hardware or signature restarts the game, resetting mapper banking but keeping cartridge RAM and clock registers. |
 | `retroflux_gb_colorization` | Manual | Auto, GBC, SGB (see above), or Disabled for plain grayscale. |
 | `retroflux_gb_palette` | GB - DMG | The [51 presets](../src/ppu/palette.rs). |
 | `retroflux_gb_color_correction` | Disabled | GBC only (Color games and GBC palettes) or Always. Unlike Gambatte's GBC only default, raw colors remain the comparison baseline. |
@@ -62,7 +62,7 @@ Use these case-sensitive keys with `--set-option 'key=value'`. The same
 
 For old recordings that relied on raw input, disable turbo and enable
 opposing directions. Direct `GameBoy::set_buttons` still takes the two raw
-button rows. Color correction, darkening and blending affect only presented
+button rows and ignores bits above the low nibble of each. Color correction, darkening and blending affect only presented
 frames, not `GameBoy::frame()` or emulated memory. For exact video replay
 from checkpoints, disable blending: display history clears on reset and
 restore. See [snapshot policy](save-states.md).

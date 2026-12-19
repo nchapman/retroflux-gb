@@ -144,8 +144,17 @@ fn rejects_absent_empty_truncated_and_oversized_content() {
 
 #[test]
 fn rejects_unsupported_mappers_rom_sizes_and_bad_checksums() {
-    // MBC4 (never released), a 8 MiB ROM size, and a stale checksum.
-    for (field, value) in [(0x147, 0x20), (0x148, 0x09), (0x14D, 0)] {
+    // Unsupported cartridge types (including RAM-only and MBC4),
+    // unknown ROM size codes and a stale checksum.
+    for (field, value) in [
+        (0x147, 0x08),
+        (0x147, 0x09),
+        (0x147, 0x20),
+        (0x147, 0xea),
+        (0x148, 0x09),
+        (0x148, 0x55),
+        (0x14D, 0),
+    ] {
         let mut rom = rom(0);
         rom[field] = value;
         if field != 0x14D {
@@ -826,4 +835,40 @@ fn double_speed_runs_the_cpu_twice_per_base_clock_dot() {
         switched.abs_diff(2 * normal) < 200,
         "double speed retired {switched} instructions per frame, normal {normal}"
     );
+}
+
+#[test]
+fn rejected_clocked_snapshots_preserve_mapper_ram_and_continuation() {
+    use retroflux_sdk::Emulator;
+
+    // Exercise the adapter directly: TestHost makes a failed restore
+    // terminal, even though the underlying GameBoy remains usable.
+    let snapshot = |gb: &GameBoy| {
+        let mut bytes = vec![0; gb.state_bytes()];
+        gb.serialize(&mut bytes).unwrap();
+        bytes
+    };
+    for kind in [0x10, 0xfe] {
+        let rom = working_rom(kind, 2, false);
+        let mut live = native(&rom, Model::Dmg);
+        live.run_cycles(1024);
+        assert_eq!(live.peek_raw(0xa000), 0xab);
+        let before = snapshot(&live);
+        let mut control = live.clone();
+
+        let mut other = rom.clone();
+        *other.last_mut().unwrap() ^= 1;
+        let foreign = snapshot(&native(&other, Model::Dmg));
+        let mut malformed = snapshot(&native(&rom, Model::Dmg));
+        let lead = malformed.len() - 8;
+        malformed[lead..].copy_from_slice(&i64::MAX.to_le_bytes());
+        for image in [&foreign, &malformed] {
+            assert!(live.unserialize(image).is_err());
+            assert!(snapshot(&live) == before);
+            assert_eq!(live.peek_raw(0xa000), 0xab);
+        }
+        live.run_cycles(DOTS_PER_FRAME as u32);
+        control.run_cycles(DOTS_PER_FRAME as u32);
+        assert!(snapshot(&live) == snapshot(&control));
+    }
 }

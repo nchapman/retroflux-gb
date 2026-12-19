@@ -317,7 +317,8 @@ impl GameBoy {
 
     /// Rebuild the machine for a different model, keeping the cartridge.
     fn rebuild(&mut self, model: Model) {
-        let cartridge = self.bus.cartridge.clone();
+        let mut cartridge = self.bus.cartridge.clone();
+        cartridge.reset_mapper();
         self.model = model;
         self.cpu = Self::startup_cpu(model, self.gba_signature);
         let palette = self.bus.ppu.dmg_palette();

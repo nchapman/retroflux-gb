@@ -349,11 +349,7 @@ impl Ppu {
     /// into `frame` and `dmg_pixels` without running the dot pipeline.
     pub(super) fn render_full_dmg_line(&mut self, interrupts: &mut Interrupts) {
         let line = self.line;
-        self.ly = line;
-        let win_enabled = self.lcdc & LCDC_WIN_ENABLE != 0;
-        if win_enabled && self.wy == line {
-            self.window_triggered = true;
-        }
+        self.latch_line();
         let obj_8x16 = self.lcdc & LCDC_OBJ_8X16 != 0;
         self.scan_line_sprites(line, obj_8x16, true);
         self.render_dmg_line_pixels(line, obj_8x16);
@@ -592,11 +588,7 @@ impl Ppu {
     /// into `frame` without running the dot pipeline.
     pub(super) fn render_full_cgb_line(&mut self, interrupts: &mut Interrupts) {
         let line = self.line;
-        self.ly = line;
-        let win_enabled = self.lcdc & LCDC_WIN_ENABLE != 0;
-        if win_enabled && self.wy == line {
-            self.window_triggered = true;
-        }
+        self.latch_line();
 
         let obj_8x16 = self.lcdc & LCDC_OBJ_8X16 != 0;
         // CGB sprite priority is strictly OAM index order, so no X-sort needed.

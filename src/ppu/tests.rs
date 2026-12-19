@@ -699,3 +699,46 @@ fn turning_the_lcd_off_clears_the_frame_and_parks_ly() {
     assert_eq!(ppu.frame[10][10], DMG_SHADES[0]);
     assert_eq!(ppu.read(0xFF41) & 0x03, 0);
 }
+
+#[test]
+fn lcd_restart_cancels_the_interrupted_object_fetch() {
+    for model in [Model::Dmg, Model::Cgb] {
+        let mut ppu = Ppu::new(model);
+        let mut irq = Interrupts::default();
+        ppu.lcdc |= LCDC_OBJ_ENABLE;
+        ppu.oam[..4].copy_from_slice(&[16, 8, 0, 0]);
+        ppu.advance(Dots(94), &mut irq);
+        assert!(ppu.sprite_fetcher.busy());
+        ppu.write(0xff40, 0, &mut irq);
+        ppu.write(0xff40, 0x93, &mut irq);
+        // The first scan after enable skips OAM entirely.
+        ppu.advance(Dots(120), &mut irq);
+        assert_eq!(ppu.sprite_count, 0);
+        assert!(ppu.obj_fifo.is_empty(), "{model:?}");
+    }
+}
+
+#[test]
+fn reject_an_object_fetch_without_space_for_its_tile() {
+    let mut ppu = Ppu::new(Model::Cgb);
+    ppu.lcdc |= LCDC_OBJ_ENABLE;
+    for entry in &mut ppu.oam.as_chunks_mut::<4>().0[..MAX_SPRITES] {
+        *entry = [16, 8, 0, 0];
+    }
+    // The tenth object can be pending with nine complete tiles, but not
+    // with a partial tile or a full queue (which would index sprite 10).
+    ppu.advance(Dots(152), &mut Interrupts::default());
+    assert_eq!(ppu.next_sprite, MAX_SPRITES);
+    assert!(ppu.sprite_fetcher.busy());
+    let mut restored = Ppu::new(Model::Cgb);
+    restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+    restored.advance(Dots(20), &mut Interrupts::default());
+    assert_eq!(restored.obj_fifo.len(), MAX_SPRITES * TILE_PIXELS);
+    for _ in 0..TILE_PIXELS {
+        ppu.obj_fifo.push(SpritePixel::default());
+        assert_eq!(
+            restored.load(&mut Reader::new(&snapshot(&ppu))),
+            Err(StateError::Corrupt)
+        );
+    }
+}

@@ -17,7 +17,7 @@ pub const UP: u8 = 1 << 2;
 pub const DOWN: u8 = 1 << 3;
 
 /// Two active-high masks. Bits 0 through 3 in each row follow the order
-/// listed on that field. Leave the upper four bits clear. Unlike the
+/// listed on that field. The upper four bits are ignored. Unlike the
 /// active-low guest register, a set bit here means pressed.
 ///
 /// ```
@@ -93,7 +93,10 @@ impl Joypad {
     /// Present a new button state, requesting the interrupt on a press.
     pub fn set_buttons(&mut self, buttons: Buttons, interrupts: &mut Interrupts) {
         let old = self.read();
-        self.buttons = buttons;
+        self.buttons = Buttons {
+            actions: buttons.actions & 0x0f,
+            directions: buttons.directions & 0x0f,
+        };
         self.check_press(old, interrupts);
     }
 

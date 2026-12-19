@@ -445,7 +445,7 @@ impl Ppu {
                     continue;
                 }
                 if self.line >= VISIBLE_LINES && self.line < LINE_COUNT - 1 {
-                    self.ly = self.line;
+                    self.latch_line();
                     self.lyc_match = self.lyc == self.line + 1;
                     self.evaluate_line_as(Mode::Vblank, interrupts);
                     self.line += 1;
@@ -462,10 +462,7 @@ impl Ppu {
                 && !self.brief_hblank
             {
                 self.advance_scan(LY_UPDATE_DOT);
-                self.ly = self.line;
-                if self.lcdc & LCDC_WIN_ENABLE != 0 && self.wy == self.ly {
-                    self.window_triggered = true;
-                }
+                self.latch_line();
                 dots -= u32::from(LY_UPDATE_DOT);
                 continue;
             }

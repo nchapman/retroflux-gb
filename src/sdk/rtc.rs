@@ -57,7 +57,11 @@ fn take_timestamp(bytes: &mut [u8]) -> Option<u64> {
 
 pub(super) fn restore(cart: &mut Cartridge, bytes: &mut [u8], now: Option<u64>) {
     let saved = take_timestamp(bytes);
-    cart.restore_clock(bytes);
+    // A recognized timestamp is not enough: the register file must
+    // also belong to the active mapper before we apply elapsed time.
+    if !cart.restore_clock(bytes) {
+        return;
+    }
     // Fresh and legacy saves start from the supplied registers. Switching
     // to emulated time discards the anchor without applying offline time.
     let Some((now, saved)) = now.zip(saved) else {
@@ -120,6 +124,18 @@ mod tests {
                 let seconds = if kind == 0xfe { 256 } else { 0 };
                 assert_eq!(saved[seconds], expected);
             }
+        }
+    }
+
+    #[test]
+    fn a_timestamp_for_the_other_clock_cannot_advance_the_live_mapper() {
+        for (kind, other) in [(0x10, 0xfe), (0xfe, 0x10)] {
+            let mut cart = cartridge(kind);
+            let original = cart.clock_bytes();
+            let mut foreign = cartridge(other).clock_bytes().unwrap();
+            stamp(&mut foreign, 1);
+            restore(&mut cart, &mut foreign, Some(91));
+            assert_eq!(cart.clock_bytes(), original);
         }
     }
 }

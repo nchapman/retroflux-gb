@@ -215,6 +215,7 @@ impl Ppu {
             || self.window_line > VISIBLE_LINES
             || sprite_count > MAX_SPRITES
             || next_sprite > sprite_count
+            || !self.valid_object_pipeline(next_sprite)
             || self.fetch_column >= MAP_COLUMNS
             || self.tiles_pushed > LINE_TILES
             || self.pixel_x as usize > WIDTH
@@ -228,6 +229,20 @@ impl Ppu {
         self.sprite_count = sprite_count;
         self.next_sprite = next_sprite;
         Ok(())
+    }
+
+    fn valid_object_pipeline(&self, next_sprite: usize) -> bool {
+        // The queue is cleared at LCD off and after the last pixel, not
+        // consumed piecemeal. While drawing, each started fetch owns one
+        // tile, including the slot reserved for a fetch still in progress.
+        if !self.enabled() || self.pixel_x == WIDTH as u8 {
+            return self.obj_fifo.is_empty();
+        }
+        if (self.mode == Mode::OamScan || self.brief_hblank) && next_sprite != 0 {
+            return false;
+        }
+        self.obj_fifo.len() + usize::from(self.sprite_fetcher.busy()) * TILE_PIXELS
+            == next_sprite * TILE_PIXELS
     }
 }
 

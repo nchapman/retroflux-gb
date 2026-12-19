@@ -390,17 +390,12 @@ impl Cartridge {
         }
     }
 
-    /// Reload a clock stored by [`Self::clock_bytes`]; a buffer of another
-    /// size is ignored.
-    pub fn restore_clock(&mut self, bytes: &[u8]) {
+    /// Return whether the active clock accepted the entire persistent image.
+    pub fn restore_clock(&mut self, bytes: &[u8]) -> bool {
         match &mut self.mapper {
-            Mapper::Mbc3(mbc) => {
-                if let Some(rtc) = &mut mbc.rtc {
-                    rtc.restore(bytes);
-                }
-            }
+            Mapper::Mbc3(mbc) => mbc.rtc.as_mut().is_some_and(|rtc| rtc.restore(bytes)),
             Mapper::HuC3(huc3) => huc3.restore(bytes),
-            _ => {}
+            _ => false,
         }
     }
 

@@ -568,6 +568,8 @@ impl Ppu {
         self.cgb_obj_synced = 0;
         self.sprite_count = 0;
         self.next_sprite = 0;
+        // LCD restart can interrupt a fetch. Its tile belongs to the old queue.
+        self.sprite_fetcher.dots = 0;
         self.fetch_delay = 0;
         self.tiles_pushed = 0;
         self.pixel_x = 0;
@@ -618,6 +620,15 @@ impl Ppu {
         }
     }
 
+    // Dot 4 samples WY even on a skipped VBlank line. The latch is
+    // visible to snapshots until frame wrap resets it.
+    fn latch_line(&mut self) {
+        self.ly = self.line;
+        if self.lcdc & LCDC_WIN_ENABLE != 0 && self.wy == self.ly {
+            self.window_triggered = true;
+        }
+    }
+
     /// Advance one dot.
     pub fn tick(&mut self, interrupts: &mut Interrupts) {
         if !self.enabled() {
@@ -625,10 +636,7 @@ impl Ppu {
         }
         self.dot += 1;
         if self.dot == LY_UPDATE_DOT {
-            self.ly = self.line;
-            if self.lcdc & LCDC_WIN_ENABLE != 0 && self.wy == self.ly {
-                self.window_triggered = true;
-            }
+            self.latch_line();
         }
         if self.line == LINE_COUNT - 1 && self.dot == self.lyc_zero_dot() {
             self.compare_lyc(interrupts);

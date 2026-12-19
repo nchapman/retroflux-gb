@@ -109,12 +109,13 @@ impl Rtc {
         bytes
     }
 
-    pub fn restore(&mut self, bytes: &[u8]) {
+    pub fn restore(&mut self, bytes: &[u8]) -> bool {
         if bytes.len() != 16 {
-            return;
+            return false;
         }
         self.decode(bytes);
         self.sub_second_dots %= Dots::PER_SECOND;
+        true
     }
 
     fn decode(&mut self, bytes: &[u8]) {

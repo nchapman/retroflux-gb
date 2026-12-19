@@ -704,3 +704,32 @@ fn cgb_halt_with_a_pending_request_charges_the_wake_cycle() {
         }
     }
 }
+
+#[test]
+fn model_restarts_reset_banking_but_keep_ram_and_clock() {
+    let mut image = vec![0; 4 * 0x4000];
+    image[0x143] = 0x80;
+    image[0x147..=0x149].copy_from_slice(&[0x10, 1, 2]); // MBC3, four ROM banks, 8 KiB RAM
+    image[0x14d] = image[0x134..=0x14c]
+        .iter()
+        .fold(0u8, |sum, byte| sum.wrapping_sub(*byte).wrapping_sub(1));
+    image[0x4000] = 1;
+    image[0x8000] = 2;
+    let mut gb = GameBoy::new(&image, ModelPreference::Auto).unwrap();
+    for preference in [ModelPreference::Gba, ModelPreference::Force(Model::Dmg)] {
+        gb.bus.write(0x2000, 2);
+        gb.bus.write(0, 0x0a);
+        gb.bus.write(0x4000, 0);
+        gb.bus.write(0xa000, 0xa5);
+        gb.bus.write(0x4000, 8);
+        gb.bus.write(0xa000, 59);
+        let clock = gb.bus.cartridge.clock_bytes().unwrap();
+        assert_eq!(gb.peek(0x4000), 2);
+        gb.select_model(preference);
+        assert_eq!(gb.peek(0x4000), 1);
+        assert_eq!(gb.peek(0xa000), 0xff);
+        assert_eq!(gb.bus.cartridge.clock_bytes().unwrap(), clock);
+        gb.bus.write(0, 0x0a);
+        assert_eq!(gb.peek(0xa000), 0xa5);
+    }
+}

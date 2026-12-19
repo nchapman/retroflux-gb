@@ -247,9 +247,9 @@ impl Huc3 {
     }
 
     /// Restore from [`Self::to_bytes`], ignoring a buffer of the wrong size.
-    pub fn restore(&mut self, bytes: &[u8]) {
+    pub fn restore(&mut self, bytes: &[u8]) -> bool {
         if bytes.len() != 0x100 + 8 {
-            return;
+            return false;
         }
         self.registers.copy_from_slice(&bytes[0..0x100]);
         for register in &mut self.registers {
@@ -264,6 +264,7 @@ impl Huc3 {
         self.command = bytes[0x105] & 7;
         self.data = bytes[0x106] & 0x0F;
         self.address = bytes[0x107];
+        true
     }
 }
 

@@ -162,3 +162,15 @@ fn invalid_ram_codes_and_model_options_are_not_silently_defaulted() {
         assert!(snapshot(&gb) == before);
     }
 }
+
+#[test]
+fn raw_button_bits_outside_the_rows_cannot_clear_p1_control_bits() {
+    let mut gb = GameBoy::new(&cartridge(0), ModelPreference::Auto).unwrap();
+    gb.set_buttons(Buttons {
+        actions: 0xf1,
+        directions: 0xf4,
+    });
+    assert_eq!(gb.peek(0xff00), 0xca);
+    gb.restore_state(&snapshot(&gb)).unwrap();
+    assert_eq!(gb.peek(0xff00), 0xca);
+}

@@ -195,8 +195,10 @@ The [LCD scheduler](../src/ppu/timing.rs) chooses the largest safe span:
 
 - **Whole line:** start at dot zero with a full line left in the budget.
   The visible-line shortcut excludes LCD startup, the last visible line and
-  enabled HBlank STAT. It still accounts for the window, coincidence and
-  next line. Never redraw an observed prefix from end-of-line registers.
+  enabled HBlank STAT. DMG also excludes WX=166 and a carried window start.
+  All paths sample LY and the WY match at dot 4, even on skipped VBlank
+  lines: the window latch is serialized until frame wrap. Never redraw an
+  observed prefix from end-of-line registers.
 - **Drawing only:** render a long CGB background prefix directly if the
   window cannot start. At double speed, include object stalls only when
   the prefix passes every selected object. Rebuild both FIFO halves and
