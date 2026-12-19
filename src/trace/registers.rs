@@ -1,6 +1,7 @@
 //! Streaming candidate CPU bus observations. No instruction or event history.
 
-use std::collections::BTreeMap;
+use retroflux_trace::registers;
+pub use retroflux_trace::registers::{Access, Register};
 
 use retroflux_sdk::{Content, CoreError, Emulator, Joypad};
 use retroflux_trace::recording::{Replay, content_id};
@@ -8,41 +9,18 @@ use retroflux_trace::recording::{Replay, content_id};
 use super::{Event, Kind, Probe};
 use crate::{GameBoy, Model};
 
-/// One bit in either mask means that value occurred at least once.
-#[derive(Clone, Debug, Default)]
-pub struct Access {
-    /// Bus accesses, including repeated values.
-    pub count: u64,
-    /// Bit positions observed clear at least once.
-    pub seen_zero: u8,
-    /// Bit positions observed set at least once.
-    pub seen_one: u8,
-}
-
-/// Data accesses at one logical CPU address, excluding opcode fetches.
-#[derive(Clone, Debug, Default)]
-pub struct Register {
-    /// Values returned to the CPU.
-    pub reads: Access,
-    /// Values driven by the CPU, even if the device ignored the write.
-    pub writes: Access,
-}
-
 /// Logical addresses, omitting registers without observations.
-pub type Rows = BTreeMap<u16, Register>;
+pub type Rows = registers::Rows<u16>;
 
 pub(super) fn observe(rows: &mut Rows, event: Event) {
     if !matches!(event.address, 0xff00..=0xff7f | 0xffff) {
         return;
     }
-    let access = match event.kind {
-        Kind::Read => &mut rows.entry(event.address).or_default().reads,
-        Kind::Write => &mut rows.entry(event.address).or_default().writes,
-        Kind::Fetch => return,
-    };
-    access.count += 1;
-    access.seen_zero |= !event.data;
-    access.seen_one |= event.data;
+    match event.kind {
+        Kind::Read => registers::read(rows, event.address, event.data),
+        Kind::Write => registers::write(rows, event.address, event.data),
+        Kind::Fetch => (),
+    }
 }
 
 /// Start at power-on with the SDK defaults. Consume every frontend step,

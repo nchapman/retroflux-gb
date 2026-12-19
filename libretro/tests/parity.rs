@@ -622,3 +622,55 @@ fn exported_core_matches_native_on_one_game() {
     pair.run(FRAMES);
     println!("parity: {name} matches for {FRAMES} frames");
 }
+
+#[test]
+fn host_battery_survives_cross_restore_and_reset() {
+    isolated_child("host_battery_survives_cross_restore_and_reset", || {
+        use retroflux_compare::{
+            Channel,
+            parity::{Parity, buttons},
+        };
+        use retroflux_sdk::NativeSession;
+
+        let temp = TestDir::new("battery-parity");
+        let content = temp.0.join("game.gb");
+        let rom = support::working_rom(0x13, 3);
+        fs::write(&content, &rom).unwrap();
+        let directories = Directories {
+            system: temp.0.join("system"),
+            save: temp.0.join("save"),
+        };
+        let native = NativeSession::<retroflux_gb::GameBoy>::load(Content::Bytes(&rom)).unwrap();
+        #[expect(unsafe_code, reason = "Library loading requires an unsafe FFI call")]
+        // SAFETY: This child loads only the workspace's freshly built export.
+        let core = unsafe { LibretroCore::open(support::core_library()) }.unwrap();
+        let mut pair =
+            Parity::start(native, |host| core.start(host, Some(&content), directories)).unwrap();
+        pair.step(buttons(&[])).unwrap();
+        let checkpoint = pair.checkpoint().unwrap();
+        let mut save = pair.battery().unwrap();
+        assert_eq!(save[2 * 8192], 0xab);
+        save[8192] = 0x6d; // sampled into VRAM by the guest, not a dead save byte
+        pair.restore_battery(&save).unwrap();
+        let input = buttons(&[(0, Button::A)]);
+        pair.step(input).unwrap();
+        let expected = pair.checkpoint().unwrap();
+        let after_press = pair.battery().unwrap();
+        assert_eq!(&after_press[8192..8197], &[0x6d, 0xde, 0xef, 0xce, 0xff]);
+        pair.restore(&checkpoint).unwrap();
+        assert_eq!(pair.battery().unwrap(), after_press);
+        pair.step(input).unwrap();
+        assert_eq!(pair.checkpoint().unwrap(), expected);
+        let vram = pair
+            .memory(Channel::Vram, |s, h| {
+                s.read_memory(h, MemoryRegion::VideoRam)
+            })
+            .unwrap();
+        assert_eq!(vram[1], 0x6d);
+        pair.reset(|s, h| s.reset(h)).unwrap();
+        assert_eq!(pair.battery().unwrap(), after_press);
+        pair.step(buttons(&[])).unwrap();
+        assert_eq!(pair.battery().unwrap(), save);
+        pair.close(|s, h| s.close(h)).unwrap();
+    });
+}

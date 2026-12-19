@@ -250,6 +250,12 @@ impl Cpu {
         // Gambatte dispatches HBlank DMA between instructions. Finish all
         // bus accesses before borrowing the bus, then arbitrate interrupts.
         bus.begin_instruction();
+        // Scope attribution to dispatch. Interrupt-entry pushes outside this
+        // boundary have no writer instruction; CB's second fetch is not a new PC.
+        #[cfg(feature = "trace")]
+        {
+            bus.instruction_pc = Some(self.pc);
+        }
         self.instructions += 1;
         let opcode = self.fetch_opcode(bus);
         if self.halt_bug {
@@ -258,6 +264,10 @@ impl Cpu {
             self.halt_bug = false;
         }
         self.dispatch(opcode, bus);
+        #[cfg(feature = "trace")]
+        {
+            bus.instruction_pc = None;
+        }
         bus.finish_instruction();
     }
 

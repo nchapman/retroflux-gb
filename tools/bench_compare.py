@@ -1,6 +1,8 @@
-"""Run the same native SDK benchmark against a trusted commit and the worktree."""
+# SPDX-License-Identifier: MIT
+"""Compare native SDK frame times against a trusted Git revision, alternating AB/BA."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -8,119 +10,183 @@ from statistics import median
 import subprocess
 import sys
 import tempfile
-from typing import NamedTuple
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
-class Sample(NamedTuple):
-    frames: int
-    ns: int
-    digest: str
-    slowest_ns: int
+def build(root, target):
+    subprocess.run(['cargo', 'build', '--release', '--locked', '--example', 'bench',
+                    '--target-dir', target, '--quiet'], cwd=root, check=True)
+    return target / 'release/examples' / ('bench.exe' if os.name == 'nt' else 'bench')
 
 
-def parse(output):
-    rows = {}
-    for line in output.splitlines():
-        name, frames, ns, digest, slowest = line.split('\t')
-        sample = Sample(int(frames), int(ns), digest, int(slowest))
-        if not name or name in rows or sample.frames <= 0 or sample.ns <= 0:
-            raise ValueError(f'invalid or duplicate benchmark row: {line}')
-        if not re.fullmatch('[0-9a-f]{64}', digest):
-            raise ValueError(f'{name}: expected a full BLAKE3 digest')
-        rows[name] = sample
-    if not rows:
-        raise ValueError('no benchmark rows')
-    return rows
+def build_base(commit, tmp):
+    base = tmp / 'base'
+    base.mkdir()
+    archive = tmp / 'base.tar'
+    subprocess.run(['git', 'archive', '--format=tar', '--output', archive, commit], cwd=ROOT, check=True)
+    subprocess.run(['tar', '-xf', archive, '-C', base], check=True)
+    for harness in map(Path, ['examples/bench.rs', 'examples/support/workload.rs']):
+        (base / harness).parent.mkdir(parents=True, exist_ok=True)
+        (base / harness).write_bytes((ROOT / harness).read_bytes())
+    try:
+        return build(base, tmp / 'a')
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f'Cannot build {commit} with the current examples/bench.rs. '
+                         'Check Cargo diagnostics above; choose a base with a compatible '
+                         'SDK benchmark API and committed Cargo.lock.') from error
 
 
-def validate(expected, actual):
-    if list(actual) != list(expected):
-        raise ValueError(f'workloads changed: {list(expected)} vs {list(actual)}')
-    for name, row in actual.items():
-        if row.frames != expected[name].frames:
-            raise ValueError(f'{name}: frame count changed')
-        if row.digest != expected[name].digest:
-            raise ValueError(f'{name}: digest mismatch: {expected[name].digest} vs {row.digest}')
+def parse_results(output):
+    results = {}
+    for number, line in enumerate(output.splitlines(), 1):
+        try:
+            row = json.loads(line)
+        except ValueError as error:
+            raise ValueError(f'Expected benchmark JSON on line {number}; check SDK harness version') from error
+        if not isinstance(row, dict):
+            raise ValueError(f'Expected benchmark object on line {number}')
+        name = row.get('name')
+        if not isinstance(name, str) or not name.strip() or name in results:
+            raise ValueError(f'Missing or duplicate case name on line {number}')
+        digest = row.get('digest')
+        if not isinstance(digest, str) or not re.fullmatch('[0-9a-fA-F]{64}', digest):
+            raise ValueError(f'Invalid digest on line {number}')
+        for key in ('frames', 'elapsed_ns', 'p50_ns', 'p95_ns', 'p99_ns', 'slowest_start', 'slowest_ns'):
+            minimum = 0 if key in ('p50_ns', 'p95_ns', 'p99_ns') else 1
+            if type(row.get(key)) is not int or row[key] < minimum:
+                raise ValueError(f'Invalid {key} on line {number}')
+        if not (row['p50_ns'] <= row['p95_ns'] <= row['p99_ns'] <= row['elapsed_ns']
+                and row['slowest_start'] <= row['frames'] and row['slowest_ns'] <= row['elapsed_ns']):
+            raise ValueError(f'Inconsistent benchmark timings or window on line {number}')
+        results[name] = row
+    if not results:
+        raise ValueError('No benchmark cases returned')
+    return results
 
 
-def report(pairs, windows):
-    first = pairs[0][0]
-    lines = ['Median us/frame; delta = median paired change (negative is faster)',
-             f'{"workload":24} {"frames":>7} {"base":>10} {"current":>10} {"delta":>8}']
+def trial(binary, workload, timeout, windows=False):
+    # A CPU regression can stop the guest from ever reaching VBlank.
+    command = [binary] if workload is None else [binary, '--workload']
     if windows:
-        lines[-1] += '   slowest 30 frames (us/frame, base -> current)'
-
-    # Sum elapsed time within each trial *before* computing paired changes.
-    for name in [*first, None]:
-        keys = [name] if name else first.keys()
-        frames = sum(first[k].frames for k in keys)
-        times = [(sum(a[k].ns for k in keys), sum(b[k].ns for k in keys)) for a, b in pairs]
-        base, current = (median(side) / frames / 1000 for side in zip(*times))
-        delta = median(b / a - 1 for a, b in times)
-        line = f'{name or "weighted total":24} {frames:7} {base:10.2f} {current:10.2f} {delta:+8.2%}'
-        if windows and name and frames >= 30:
-            slow = [median(run[name].slowest_ns for run in side) / 30000 for side in zip(*pairs)]
-            line += f'   {slow[0]:.2f} -> {slow[1]:.2f}'
-        lines.append(line)
-    lines.append(f'Full digests match across all {len(pairs)} pairs.')
-    return '\n'.join(lines)
+        command.insert(1, '--windows')
+    output = subprocess.check_output(command, input=workload or b'', timeout=timeout)
+    cases = parse_results(output)
+    if windows:
+        for row in cases.values():
+            minimum = 1 if row['frames'] >= 30 else 0
+            if type(row.get('block_ns')) is not int or row['block_ns'] < minimum:
+                raise ValueError('Invalid 30-frame window')
+    return cases
 
 
-def build(source, target):
-    subprocess.run(['cargo', 'build', '--locked', '--release', '--example', 'bench',
-                    '--target-dir', target, '--quiet'], cwd=source, check=True)
-    return target / 'release/examples/bench'
+def summarize(rows):
+    worst = max(range(len(rows)), key=lambda i: rows[i]['slowest_ns'])
+    return {
+        'ns_per_frame': median(r['elapsed_ns'] / r['frames'] for r in rows),
+        'p50_ns': median(r['p50_ns'] for r in rows),
+        'p95_ns': median(r['p95_ns'] for r in rows),
+        'p99_ns': median(r['p99_ns'] for r in rows),
+        'slowest_pair': worst + 1,
+        'slowest_start': rows[worst]['slowest_start'],
+        'slowest_ns': rows[worst]['slowest_ns'],
+    }
+
+
+def measure(binaries, pairs, workload, timeout, windows=False):
+    runs = [[], []]
+    for pair in range(pairs):
+        for side in (0, 1) if pair % 2 == 0 else (1, 0):
+            label = 'worktree' if side else 'base'
+            try:
+                cases = trial(binaries[side], workload, timeout, windows)
+            except (ValueError, subprocess.SubprocessError) as error:
+                raise ValueError(f'{label}, pair {pair + 1}: {error}') from error
+            if runs[0]:
+                expected = runs[0][0]
+                if list(cases) != list(expected):
+                    raise ValueError(f'{label}, pair {pair + 1}: benchmark case names or order changed')
+                for name, row in cases.items():
+                    if any(row[key] != expected[name][key] for key in ('frames', 'digest')):
+                        raise ValueError(f'{label}, pair {pair + 1}: {name} frame count or digest changed')
+            runs[side].append(cases)
+
+    reports = []
+    for name, first in runs[0][0].items():
+        before, after = ([run[name] for run in side] for side in runs)
+        delta = median(b['elapsed_ns'] / a['elapsed_ns'] - 1 for a, b in zip(before, after))
+        reports.append({'name': name, 'frames': first['frames'], 'digest': first['digest'],
+                        'base': summarize(before), 'worktree': summarize(after),
+                        'paired_change_percent': delta * 100})
+        if windows and first['frames'] >= 30:
+            for key, rows in [('base', before), ('worktree', after)]:
+                reports[-1][key]['block_ns'] = median(row['block_ns'] for row in rows)
+    frames = sum(case['frames'] for case in reports)
+    totals = [[sum(row['elapsed_ns'] for row in run.values()) for run in side] for side in runs]
+    weighted = {'frames': frames, 'base_ns_per_frame': median(totals[0]) / frames,
+                'worktree_ns_per_frame': median(totals[1]) / frames,
+                'paired_change_percent': 100 * median(b / a - 1 for a, b in zip(*totals))}
+    return reports, weighted
 
 
 def compare(args, tmp):
+    workload = None
+    if args.workload is not None:
+        limit = 4 * 1024 * 1024
+        if args.workload == '-':
+            workload = sys.stdin.buffer.read(limit + 1)
+        else:
+            with Path(args.workload).open('rb') as source:
+                workload = source.read(limit + 1)
+        if len(workload) > limit:
+            raise ValueError('Workload exceeds 4 MiB')
+        if not workload.strip():
+            raise ValueError('Empty workload')
     commit = subprocess.check_output(['git', 'rev-parse', '--verify', '--end-of-options',
-                                      args.ref + '^{commit}'], text=True).strip()
-    flags = ['--trial-windows' if args.windows else '--trial']
-    # Reuse the exact private Lab export across both builds and every trial.
-    inputs = None
-    if args.workload:
-        inputs = sys.stdin.buffer.read()
-        if not inputs:
-            raise ValueError('expected Lab workload JSON on stdin')
-        flags.append('--workload')
-    workload = 'Lab replay' if args.workload else 'synthetic'
-    print(f'Base {commit} vs worktree | {workload} | release | '
-          f'{subprocess.check_output(["rustc", "-V"], text=True).strip()}', flush=True)
-    source = tmp / 'base'
-    source.mkdir()
-    archive = subprocess.check_output(['git', 'archive', '--format=tar', commit])
-    subprocess.run(['tar', '-xf', '-', '-C', source], input=archive, check=True)
-    harness = Path('examples/bench.rs')
-    (source / harness).write_bytes(harness.read_bytes())
-    binaries = [build(source, tmp / 'a'), build('.', tmp / 'b')]
-    pairs = []
-    expected = None
-    for i in range(args.pairs):
-        order = (0, 1) if i % 2 == 0 else (1, 0)
-        print(f'Pair {i + 1}/{args.pairs}: {"AB" if not i % 2 else "BA"}', file=sys.stderr)
-        runs = {}
-        for side in order:
-            rows = parse(subprocess.check_output([binaries[side], *flags], input=inputs).decode())
-            if expected is None:
-                expected = rows
-            validate(expected, rows)
-            runs[side] = rows
-        pairs.append((runs[0], runs[1]))
-    print(report(pairs, args.windows))
+                                      args.base + '^{commit}'], cwd=ROOT, text=True).strip()
+    rustc = subprocess.check_output(['rustc', '-V'], cwd=ROOT, text=True).strip()
+    binaries = [build_base(commit, tmp), build(ROOT, tmp / 'b')]
+    cases, weighted = measure(binaries, args.pairs, workload, args.timeout, args.windows)
+    if args.json:
+        print(json.dumps({'base': commit, 'rustc': rustc, 'pairs': args.pairs, 'cases': cases, 'weighted': weighted}))
+        return
+    print(f'{commit} vs worktree | release | {rustc} | {args.pairs} pairs')
+    for case in cases:
+        a, b = case['base'], case['worktree']
+        print(f"{case['name']}: {case['frames']} measured frames, matching digest {case['digest']}")
+        print(f"  Median us/frame {a['ns_per_frame']/1000:.2f} -> {b['ns_per_frame']/1000:.2f}; "
+              f"paired change {case['paired_change_percent']:+.2f}%")
+        for key in ('p50_ns', 'p95_ns', 'p99_ns'):
+            print(f'  Median {key[:-3]} us {a[key]/1000:.2f} -> {b[key]/1000:.2f}')
+        for label, row in [('base', a), ('worktree', b)]:
+            print(f"  Slowest {label} window {row['slowest_ns']/1e6:.3f} ms "
+                  f"at frame {row['slowest_start']} (pair {row['slowest_pair']})")
+        if 'block_ns' in a:
+            print(f"  Median slowest 30-frame block us/frame {a['block_ns']/30000:.2f} -> "
+                  f"{b['block_ns']/30000:.2f}")
+    print(f"Weighted total: {weighted['frames']} frames, median us/frame "
+          f"{weighted['base_ns_per_frame']/1000:.2f} -> {weighted['worktree_ns_per_frame']/1000:.2f}; "
+          f"paired change {weighted['paired_change_percent']:+.2f}%")
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('ref', help='trusted local Git revision')
+    revision = parser.add_mutually_exclusive_group(required=True)
+    revision.add_argument('ref', nargs='?', help='trusted Git revision (executes native code)')
+    revision.add_argument('--base', help='trusted Git revision instead of positional ref')
     parser.add_argument('--pairs', type=int, default=4)
+    parser.add_argument('--timeout', type=int, default=120, help='seconds per process (default: 120)')
+    parser.add_argument('--workload', nargs='?', const='-', metavar='FILE',
+                        help='private workload JSON; omit FILE or use - to read stdin')
     parser.add_argument('--windows', action='store_true', help='also time blocks of 30 frames')
-    parser.add_argument('--workload', action='store_true', help='read Lab suite workload JSON from stdin')
+    parser.add_argument('--json', action='store_true', help='print one JSON report')
     args = parser.parse_args()
-    if args.pairs < 1:
-        parser.error('--pairs must be positive')
-    os.chdir(Path(__file__).resolve().parents[1])
+    if args.base is None:
+        args.base = args.ref
+    if args.pairs < 1 or args.timeout < 1:
+        parser.error('--pairs and --timeout must be positive')
     try:
         with tempfile.TemporaryDirectory() as directory:
-            compare(args, Path(directory))
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            compare(args, Path(directory).resolve())
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
         sys.exit(str(error))

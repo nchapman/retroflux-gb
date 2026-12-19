@@ -11,6 +11,7 @@
 //! does not rebase time or bypass earlier input.
 
 pub mod registers;
+mod watch;
 
 use std::io::{self, Write};
 use std::time::{Duration, Instant};

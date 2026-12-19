@@ -1,5 +1,11 @@
 use super::*;
+use retroflux_trace::recording::Replay;
 use retroflux_trace::recording::{Frame, Recording, content_id};
+use serde_json::Value;
+use std::{
+    fs::{self, File},
+    path::Path,
+};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 fn fixture(dir: &Path) -> Value {
@@ -57,7 +63,7 @@ fn group_fixture(dir: &Path, group: &str, plans: [(&str, &str, &str); 2]) -> Val
                 "content":content,"zip_member":color.then_some("test.gbc"),
                 "content_id":blake3::Hash::from(id).to_string(),"recording":recording,
                 "encoding":movie.encoding(),"recording_checksum":checksum.to_string(),
-                "frames":3,"candidate_options":[]
+                "frames":3,"candidate_options":[],"reference_options":{}
             }));
         }
     }
@@ -133,7 +139,7 @@ fn rejects_malformed_filtered_duplicate_and_over_budget_exports() {
     let dir = tempfile::tempdir().unwrap();
     let data = fixture(dir.path());
     let mut oversized = data.to_string();
-    oversized.extend(std::iter::repeat_n(' ', MAX_JSON as usize));
+    oversized.extend(std::iter::repeat_n(' ', inputs::LIMITS.max_json as usize));
     rejects(oversized.as_bytes());
     for (key, value) in [
         ("id", json!("super-mario-land")),
@@ -182,20 +188,24 @@ fn rejects_partly_consumed_movies_and_oversized_extracted_roms() {
     let dir = tempfile::tempdir().unwrap();
     let data = fixture(dir.path());
     let routes = workload(data.to_string().as_bytes()).unwrap();
-    let mut movie = Replay::open(&routes[0].recording).unwrap();
+    let (rom, mut movie) = routes[0]
+        .open(inputs::resolve_zip(&routes[0].content_id))
+        .unwrap();
     movie.read_frame().unwrap();
-    assert!(registers::replay(&cartridge(&routes[0]).unwrap(), movie).is_err());
+    assert!(registers::replay(&rom, movie).is_err());
 
     let color = routes.last().unwrap();
-    let mut zip = ZipWriter::new(File::create(&color.content).unwrap());
+    let mut zip = ZipWriter::new(File::create(dir.path().join("test.zip")).unwrap());
     zip.start_file("test.gbc", SimpleFileOptions::default())
         .unwrap();
-    zip.write_all(&vec![0; MAX_ROM as usize + 1]).unwrap();
+    zip.write_all(&vec![0; inputs::LIMITS.max_content as usize + 1])
+        .unwrap();
     zip.finish().unwrap();
     assert!(
-        cartridge(color)
+        inputs::resolve_zip(&color.content_id)(&dir.path().join("test.zip"))
             .unwrap_err()
             .to_string()
             .contains("exceeds")
     );
+    assert!(color.open(inputs::resolve_zip(&color.content_id)).is_err());
 }

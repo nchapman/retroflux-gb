@@ -128,6 +128,10 @@ pub struct Bus {
     pub(crate) apu: Apu,
     #[cfg(feature = "trace")]
     pub(crate) probe: Option<crate::trace::Probe>,
+    #[cfg(feature = "trace")]
+    pub(crate) watch: Option<retroflux_trace::watch::Watch>,
+    #[cfg(feature = "trace")]
+    pub(crate) instruction_pc: Option<u16>,
     /// Base-clock dots since power-on; four per M-cycle, two at double speed.
     dots: u64,
     /// Base-clock dots already deferred into `self.apu`.
@@ -167,6 +171,10 @@ impl Bus {
             apu: Apu::new(model),
             #[cfg(feature = "trace")]
             probe: None,
+            #[cfg(feature = "trace")]
+            watch: None,
+            #[cfg(feature = "trace")]
+            instruction_pc: None,
             dots: 0,
             apu_through: 0,
             window: Window::closed(0),
@@ -403,8 +411,7 @@ impl Bus {
                 let write_dot = self.dots - u64::from(self.m_cycle_dots().0);
                 self.poke_at(address, value, write_dot);
             } else {
-                let offset = self.wram_offset(address);
-                self.wram[offset] = value;
+                self.commit_wram(address, value);
             }
         } else if (0xFF80..=0xFFFE).contains(&address) {
             self.cpu_cycle_no_barrier();
@@ -493,8 +500,7 @@ impl Bus {
             0x8000..=0x9FFF => self.ppu.write_vram(address, value, self.double_speed),
             0xA000..=0xBFFF => self.cartridge.write_ram(address, value),
             0xC000..=0xFDFF => {
-                let offset = self.wram_offset(address);
-                self.wram[offset] = value;
+                self.commit_wram(address, value);
             }
             0xFE00..=0xFE9F => {
                 self.ppu.write_oam(address, value);
@@ -518,7 +524,29 @@ impl Bus {
         &self.wram[..banks * WRAM_BANK_SIZE]
     }
 
-    fn wram_offset(&self, address: u16) -> usize {
+    // Both the fast write and the post-DMA arbitration path land here.
+    #[inline(always)]
+    fn commit_wram(&mut self, address: u16, value: u8) {
+        let offset = self.wram_offset(address);
+        #[cfg(feature = "trace")]
+        let before = self.wram[offset];
+        self.wram[offset] = value;
+        #[cfg(feature = "trace")]
+        if let Some(watch) = &mut self.watch {
+            watch.store(
+                retroflux_sdk::Location {
+                    region: "wram",
+                    offset: offset as u64,
+                },
+                address.into(),
+                self.instruction_pc.map(u64::from),
+                before,
+                value,
+            );
+        }
+    }
+
+    pub(crate) fn wram_offset(&self, address: u16) -> usize {
         let bank = if address & 0x1000 == 0 {
             0
         } else {

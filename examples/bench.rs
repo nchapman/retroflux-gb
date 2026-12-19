@@ -1,21 +1,25 @@
 //! `mise run bench` runs synthetic cartridges. To measure local games instead:
 //! `mise run bench -- game.gb game.gbc` (uncompressed, auto model, no input).
 //! `mise run lab:workload | mise run bench -- --workload` replays frozen inputs.
-//! Only SDK frame execution including host A/V recording is timed. Compare
-//! digests before comparing timings on the same machine and build profile.
+//! One native SDK JSON trial by default. Use --median for five checked runs.
 
+#[path = "support/workload.rs"]
+mod inputs;
+
+use inputs::read as read_workload;
+use retroflux_core::{Host, Session};
+use retroflux_gb::GameBoy;
+use retroflux_sdk::{Content, CoreError, Emulator, NativeSession, Step};
+use retroflux_test_host::{
+    AudioCount, LatestAv, VideoCount,
+    bench::{self, Inputs},
+};
+use retroflux_trace::recording::Frame;
 use std::{
     env, fs,
-    io::Read,
     path::{Path, PathBuf},
     time::Instant,
 };
-
-use retroflux_gb::GameBoy;
-use retroflux_sdk::{Button, Content, CoreError, Joypad, Step};
-use retroflux_test_host::TestHost;
-use retroflux_trace::recording::{Replay, content_id};
-use serde::Deserialize;
 
 const WARMUP: usize = 12;
 const FRAMES: usize = 120;
@@ -24,6 +28,8 @@ const WINDOW: usize = 30;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
+    Json,
+    JsonWindows,
     Median,
     Trial,
     Windows,
@@ -52,169 +58,89 @@ fn workloads() -> [(&'static str, Vec<u8>); 4] {
     ]
 }
 
-fn queue_inputs(host: &mut TestHost<GameBoy>, inputs: &[Joypad]) {
-    for pad in inputs {
-        host.input.push(
-            Button::ALL
-                .into_iter()
-                .filter(|&b| pad.pressed(b))
-                .map(|b| ((0, b.control()), 1))
-                .collect(),
-        );
-    }
-}
-
-fn bench(mode: Mode, name: &str, rom: &[u8], inputs: &[Joypad]) -> Result<f64, CoreError> {
-    let (warmup, frames) = if inputs.is_empty() {
-        (WARMUP, FRAMES)
-    } else {
-        (0, inputs.len())
-    };
-    let mut times = [0.0; REPEATS];
-    let mut expected = None;
-    for time in &mut times {
-        let mut host = TestHost::<GameBoy>::load(Content::Bytes(rom))?;
-        queue_inputs(&mut host, inputs);
-        if warmup != 0 {
-            assert_eq!(host.run_frames(warmup)?, Step::Continue);
-        }
-
-        let mut slowest_ns = 0;
-        let start = Instant::now();
-        let step = if mode == Mode::Windows {
-            for _ in 0..frames / WINDOW {
-                let window = Instant::now();
-                assert_eq!(host.run_frames(WINDOW)?, Step::Continue);
-                slowest_ns = slowest_ns.max(window.elapsed().as_nanos());
-            }
-            if !frames.is_multiple_of(WINDOW) {
-                host.run_frames(frames % WINDOW)?
-            } else {
-                Step::Continue
-            }
-        } else {
-            host.run_frames(frames)?
-        };
-        let elapsed = start.elapsed();
-        assert_eq!(step, Step::Continue);
-        *time = elapsed.as_secs_f64();
-        assert_eq!(host.video.presentations(), warmup + frames);
-        let mut hash = blake3::Hasher::new();
-        hash.update(&host.capture_state()?);
-        hash.update(host.video.last_frame().unwrap().data);
-        for sample in host.audio.samples() {
-            hash.update(&sample.left.to_le_bytes());
-            hash.update(&sample.right.to_le_bytes());
-        }
-        let digest = hash.finalize();
-        if mode != Mode::Median {
-            // One TSV row per workload for tools/bench_compare.py. Never truncate the digest.
-            println!(
-                "{name}\t{frames}\t{}\t{digest}\t{slowest_ns}",
-                elapsed.as_nanos()
-            );
-            return Ok(*time);
-        }
-        assert_eq!(*expected.get_or_insert(digest), digest, "{name} diverged");
-    }
-    times.sort_unstable_by(f64::total_cmp);
-    let seconds = times[REPEATS / 2] / frames as f64;
-    println!(
-        "{name:20} {:8.2} us/frame  {:8.1} fps  {:.16}",
-        seconds * 1e6,
-        1.0 / seconds,
-        expected.unwrap().to_hex(),
-    );
-    Ok(times[REPEATS / 2])
-}
-
-#[derive(Deserialize)]
-struct Workload {
-    schema: String,
-    project: String,
-    cases: Vec<Route>,
-}
-
-#[derive(Deserialize)]
-struct Route {
-    suite: String,
-    id: String,
-    content: PathBuf,
-    zip_member: Option<String>,
-    content_id: String,
-    recording: PathBuf,
-    recording_checksum: String,
-    frames: u64,
-    candidate_options: Vec<String>,
-}
-
-fn read_workload(reader: impl Read) -> Result<Vec<Route>, CoreError> {
-    let workload: Workload = serde_json::from_reader(reader)?;
-    if workload.schema != "retroflux.workload.v1"
-        || workload.project != "retroflux-gb"
-        || workload.cases.is_empty()
-    {
-        return Err("expected a nonempty retroflux-gb workload from Lab".into());
-    }
-    let mut seen = std::collections::HashSet::new();
-    for case in &workload.cases {
-        if case.frames == 0 {
-            return Err("workload routes must have at least one recorded frame".into());
-        }
-        if !case.candidate_options.is_empty() {
-            return Err("native benchmark requires default candidate options".into());
-        }
-        // Keep the suite/case key unambiguous in paired benchmark TSV rows.
-        if [&case.suite, &case.id]
-            .iter()
-            .any(|s| s.is_empty() || s.contains(['/', '\t', '\n', '\r']))
-            || !seen.insert((&case.suite, &case.id))
+// Historical --windows metric: time complete non-overlapping 30-step blocks
+// on a separate fresh session, never perturbing SDK frame timings.
+fn blocks(rom: &[u8], inputs: Inputs<'_>) -> Result<u128, CoreError> {
+    let mut session = NativeSession::<GameBoy>::load(Content::Bytes(rom))?;
+    let mut video = VideoCount::default();
+    let mut audio = AudioCount::default();
+    let mut av = LatestAv::default();
+    let mut step = |mut input: Frame| -> Result<(), CoreError> {
+        if session.step(&mut Host {
+            input: &mut input,
+            video: &mut video,
+            audio: &mut audio,
+            av: &mut av,
+        })? != Step::Continue
         {
-            return Err("invalid or duplicate workload key".into());
+            return Err("shutdown during window benchmark".into());
         }
+        Ok(())
+    };
+    let frames = match inputs {
+        Inputs::Synthetic { warmup, frames } => {
+            for _ in 0..warmup {
+                step(Frame::default())?;
+            }
+            frames
+        }
+        Inputs::Replay(script) => script.len(),
+    };
+    let mut slowest = 0;
+    for block in 0..frames / WINDOW {
+        let start = Instant::now();
+        for i in block * WINDOW..(block + 1) * WINDOW {
+            step(match inputs {
+                Inputs::Synthetic { .. } => Frame::default(),
+                Inputs::Replay(script) => script[i],
+            })?;
+        }
+        slowest = slowest.max(start.elapsed().as_nanos());
     }
-    Ok(workload.cases)
+    Ok(slowest)
 }
 
-fn cartridge(path: &Path, member: Option<&str>) -> Result<Vec<u8>, CoreError> {
-    // Limit actual decompressed bytes, not just the ZIP header. Even
-    // the largest MBC5 cartridge addresses 512 banks of 16 KiB.
-    const MAX_ROM_BYTES: usize = 512 * 16 * 1024;
-    let file = fs::File::open(path)?;
-    let mut rom = Vec::new();
-    let limit = MAX_ROM_BYTES as u64 + 1;
-    if let Some(name) = member {
-        let mut archive = zip::ZipArchive::new(file)?;
-        if archive.has_duplicate_names() {
-            return Err("ambiguous cartridge archive".into());
+fn measure(mode: Mode, name: &str, rom: &[u8], inputs: Inputs<'_>) -> Result<u128, CoreError> {
+    let run = || bench::run::<GameBoy>(name, Content::Bytes(rom), inputs);
+    let first = run()?;
+    let frames = first.frames;
+    let elapsed = first.elapsed_ns;
+    match mode {
+        Mode::Json => first.print()?,
+        Mode::JsonWindows => {
+            let mut report = serde_json::to_value(&first)?;
+            report["block_ns"] = serde_json::to_value(blocks(rom, inputs)?)?;
+            println!("{report}");
         }
-        archive.by_name(name)?.take(limit).read_to_end(&mut rom)?;
-    } else {
-        file.take(limit).read_to_end(&mut rom)?;
+        Mode::Trial | Mode::Windows => {
+            let ns = if mode == Mode::Windows {
+                blocks(rom, inputs)?
+            } else {
+                0
+            };
+            println!("{name}\t{frames}\t{elapsed}\t{}\t{ns}", first.digest);
+        }
+        Mode::Median => {
+            let mut times = [elapsed; REPEATS];
+            for time in &mut times[1..] {
+                let next = run()?;
+                if first.digest != next.digest {
+                    return Err(format!("{name} diverged").into());
+                }
+                *time = next.elapsed_ns;
+            }
+            times.sort_unstable();
+            let median = times[REPEATS / 2];
+            let us = median as f64 / frames as f64 / 1000.;
+            println!(
+                "{name:20} {us:8.2} us/frame  {:8.1} fps  {}",
+                1e6 / us,
+                first.digest
+            );
+            return Ok(median);
+        }
     }
-    if rom.len() > MAX_ROM_BYTES {
-        return Err("replay cartridge exceeds 8 MiB".into());
-    }
-    Ok(rom)
-}
-
-fn read_inputs(rom: &[u8], route: &Route) -> Result<Vec<Joypad>, CoreError> {
-    // Lab verified the frozen lock. Recheck the actual bytes opened for this trial.
-    let mut replay = Replay::open(&route.recording)?;
-    let id = content_id(Some(rom))?;
-    replay.check_content(id)?;
-    if id != *blake3::Hash::from_hex(&route.content_id)?.as_bytes()
-        || replay.checksum != *blake3::Hash::from_hex(&route.recording_checksum)?.as_bytes()
-        || replay.frames != route.frames
-    {
-        return Err("inputs do not match the exported workload".into());
-    }
-    let mut inputs = Vec::new();
-    for _ in 0..replay.frames {
-        let frame = replay.read_frame()?;
-        inputs.push(Joypad(u16::from_le_bytes([frame[0], frame[1]])));
-    }
-    Ok(inputs)
+    Ok(elapsed)
 }
 
 fn main() -> Result<(), CoreError> {
@@ -222,45 +148,46 @@ fn main() -> Result<(), CoreError> {
     let (mode, paths) = match paths.first().and_then(|p| p.to_str()) {
         Some("--trial") => (Mode::Trial, &paths[1..]),
         Some("--trial-windows") => (Mode::Windows, &paths[1..]),
-        _ => (Mode::Median, paths.as_slice()),
+        Some("--windows") => (Mode::JsonWindows, &paths[1..]),
+        Some("--median") => (Mode::Median, &paths[1..]),
+        _ => (Mode::Json, paths.as_slice()),
+    };
+    let synthetic = Inputs::Synthetic {
+        warmup: WARMUP,
+        frames: FRAMES,
     };
     if paths.first().is_some_and(|p| p == Path::new("--workload")) {
         if paths.len() != 1 {
             return Err("--workload reads Lab JSON from stdin, not paths".into());
         }
-        let routes = read_workload(std::io::stdin().lock())?;
-        if mode == Mode::Median {
-            println!("SDK A/V: median of {REPEATS} complete replays from power-on");
-        }
-        let mut seconds = 0.0;
+        let mut total = 0;
         let mut frames = 0;
-        for route in routes {
+        for route in read_workload(std::io::stdin().lock())? {
             let name = format!("{}/{}", route.suite, route.id);
-            let rom = cartridge(&route.content, route.zip_member.as_deref())?;
-            let inputs = read_inputs(&rom, &route)?;
-            seconds += bench(mode, &name, &rom, &inputs)?;
-            frames += inputs.len();
+            let (rom, script) = route.load(inputs::resolve_zip(&route.content_id))?;
+            inputs::check_model(GameBoy::load(Content::Bytes(&rom))?.model(), &route.mode)?;
+            total += measure(mode, &name, &rom, Inputs::Replay(&script))?;
+            frames += script.len();
         }
         if mode == Mode::Median {
             println!(
-                "{frames} frames in {seconds:.3} s, {:.2} us/frame",
-                seconds * 1e6 / frames as f64
+                "{frames} frames in {:.3} s, {:.2} us/frame",
+                total as f64 / 1e9,
+                total as f64 / frames as f64 / 1e3
             );
         }
-        return Ok(());
-    }
-    if mode == Mode::Median {
-        println!("SDK A/V: median of {REPEATS} runs, {WARMUP} warmup + {FRAMES} timed frames each");
-    }
-    if paths.is_empty() {
+    } else if paths.is_empty() {
         for (name, rom) in workloads() {
-            bench(mode, name, &rom, &[])?;
+            measure(mode, name, &rom, synthetic)?;
         }
     } else {
-        for path in paths {
-            let name = path.display().to_string();
-            let rom = fs::read(path).map_err(|e| format!("{name}: {e}"))?;
-            bench(mode, &name, &rom, &[]).map_err(|e| format!("{name}: {e}"))?;
+        for (index, path) in paths.iter().enumerate() {
+            measure(
+                mode,
+                &format!("local-{}", index + 1),
+                &fs::read(path)?,
+                synthetic,
+            )?;
         }
     }
     Ok(())
@@ -269,7 +196,8 @@ fn main() -> Result<(), CoreError> {
 #[test]
 fn workload_rejects_unsupported_or_ambiguous_trials() {
     let case = serde_json::json!({
-        "suite": "v1", "id": "buttons", "content": "rom.gb", "recording": "inputs.rfr",
+        "suite": "v1", "id": "buttons", "content": env::temp_dir().join("rom.gb"), "recording": env::temp_dir().join("inputs.rfr"),
+        "group":"acceptance", "mode":"dmg", "encoding":"raw", "zip_member":null, "reference_options":{},
         "frames": 3, "content_id": "0".repeat(64), "recording_checksum": "1".repeat(64),
         "candidate_options": []
     });
@@ -288,6 +216,25 @@ fn workload_rejects_unsupported_or_ambiguous_trials() {
     assert!(read_workload(data.to_string().as_bytes()).is_err());
 }
 
+#[cfg(test)]
+fn identity(bytes: &[u8]) -> String {
+    blake3::Hash::from(retroflux_trace::recording::content_id(Some(bytes)).unwrap()).to_string()
+}
+
+#[test]
+fn replay_rejects_ambiguous_archives_instead_of_guessing_a_member() {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut zip = ZipWriter::new(file.as_file());
+    for name in ["first.gb", "second.gb"] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(b"cartridge").unwrap();
+    }
+    zip.finish().unwrap();
+    assert!(inputs::resolve_zip(&identity(b"cartridge"))(file.path()).is_err());
+}
+
 #[test]
 fn replay_rejects_oversized_cartridge_entries() {
     use std::io::Write;
@@ -303,18 +250,19 @@ fn replay_rejects_oversized_cartridge_entries() {
         SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
     )
     .unwrap();
-    zip.write_all(&vec![0; 8 * 1024 * 1024 + 1]).unwrap();
+    let large = vec![0; 8 * 1024 * 1024 + 1];
+    zip.write_all(&large).unwrap();
     zip.finish().unwrap();
     assert_eq!(
-        cartridge(file.path(), Some("small.gb")).unwrap(),
-        b"cartridge"
+        inputs::resolve_zip(&identity(b"cartridge"))(file.path()).unwrap(),
+        ("small.gb".into(), b"cartridge".to_vec())
     );
-    assert!(cartridge(file.path(), Some("too-large.gb")).is_err());
+    assert!(inputs::resolve_zip(&identity(&large))(file.path()).is_err());
 }
 
 #[test]
 fn replay_samples_player_one_from_the_first_frame_and_checks_the_workload() {
-    use retroflux_trace::recording::{FRAME_BYTES, MAGIC};
+    use retroflux_trace::recording::{FRAME_BYTES, MAGIC, content_id};
 
     // Select action buttons and copy JOYP to WRAM in a loop.
     let rom = synthetic(
@@ -339,8 +287,11 @@ fn replay_samples_player_one_from_the_first_frame_and_checks_the_workload() {
     movie.extend(checksum.as_bytes());
     let file = tempfile::NamedTempFile::new().unwrap();
     fs::write(file.path(), movie).unwrap();
+    let cartridge = tempfile::NamedTempFile::new().unwrap();
+    fs::write(cartridge.path(), &rom).unwrap();
     let item = serde_json::json!({
-        "suite": "v1", "id": "buttons", "content": "Game Boy/Guest.gb",
+        "group":"acceptance", "mode":"dmg", "encoding":"raw", "zip_member":null, "reference_options":{},
+        "suite": "v1", "id": "buttons", "content": cartridge.path(),
         "content_id": blake3::Hash::from(content_id(Some(rom.as_slice())).unwrap()).to_string(),
         "frames": 3, "candidate_options": [], "recording": file.path(),
         "recording_checksum": checksum.to_string(),
@@ -351,17 +302,30 @@ fn replay_samples_player_one_from_the_first_frame_and_checks_the_workload() {
     let mut route = read_workload(data.to_string().as_bytes())
         .unwrap()
         .remove(0);
-    let inputs = read_inputs(&rom, &route).unwrap();
+    let (_, inputs) = route.load(inputs::resolve_zip(&route.content_id)).unwrap();
     route.frames += 1;
-    assert!(read_inputs(&rom, &route).is_err());
+    assert!(route.load(inputs::resolve_zip(&route.content_id)).is_err());
     route.frames -= 1;
     route.recording_checksum = "0".repeat(64);
-    assert!(read_inputs(&rom, &route).is_err());
-    let mut host = TestHost::<GameBoy>::load(Content::Bytes(&rom)).unwrap();
-    queue_inputs(&mut host, &inputs);
-    for expected in [0x0e, 0x0d, 0x0f] {
-        host.run_frames(1).unwrap();
-        assert_eq!(host.session().system_ram()[0] & 0x0f, expected);
+    assert!(route.load(inputs::resolve_zip(&route.content_id)).is_err());
+    let run = |frames: &[Frame]| {
+        bench::run::<GameBoy>("buttons", Content::Bytes(&rom), Inputs::Replay(frames))
+            .unwrap()
+            .digest
+    };
+    assert_eq!(run(&inputs), run(&inputs));
+    assert_ne!(run(&inputs), run(&[Frame::default(); 3]));
+    let mut session = NativeSession::<GameBoy>::load(Content::Bytes(&rom)).unwrap();
+    for (mut input, expected) in inputs.into_iter().zip([0x0e, 0x0d, 0x0f]) {
+        session
+            .step(&mut Host {
+                input: &mut input,
+                video: &mut VideoCount::default(),
+                audio: &mut AudioCount::default(),
+                av: &mut LatestAv::default(),
+            })
+            .unwrap();
+        assert_eq!(session.system_ram()[0] & 0x0f, expected);
     }
 }
 

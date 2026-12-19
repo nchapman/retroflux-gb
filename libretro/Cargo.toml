@@ -14,6 +14,7 @@ retroflux-libretro-export.workspace = true
 
 [dev-dependencies]
 retroflux-audio.workspace = true
+retroflux-compare.workspace = true
 retroflux-core.workspace = true
 retroflux-input.workspace = true
 retroflux-libretro.workspace = true

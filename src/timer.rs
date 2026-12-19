@@ -234,6 +234,85 @@ mod tests {
         }
     }
 
+    fn reference_ticks(reference: &mut Timer, span: u32, expected_irq: &mut Interrupts) {
+        for _ in 0..span {
+            reference.counter = reference.counter.wrapping_add(1);
+            if let Reload::Pending(ticks) = reference.reload {
+                if ticks == 1 {
+                    reference.tima = reference.tma;
+                    expected_irq.request(TIMER);
+                    reference.reload = Reload::Reloading;
+                } else {
+                    reference.reload = Reload::Pending(ticks - 1);
+                }
+            } else {
+                reference.reload = Reload::Idle;
+            }
+            reference.detect_edge(expected_irq);
+        }
+    }
+
+    fn bytes(t: &Timer) -> [u8; Timer::STATE_BYTES] {
+        let mut bytes = [0; Timer::STATE_BYTES];
+        t.save(&mut Writer::new(&mut bytes));
+        bytes
+    }
+
+    #[test]
+    fn v8_timer_layout_preserves_legacy_reload_and_separate_div_origin() {
+        for tag in 0..=5 {
+            // Old little-endian u32 reload tags decode with DIV origin zero.
+            for origin in [0u16, 0x5678] {
+                let [lo, hi] = origin.to_le_bytes();
+                let image = [0x38, 0x12, 0, 0xab, 5, 1, tag, 0, lo, hi];
+                let mut timer = Timer::default();
+                let mut reader = Reader::new(&image);
+                timer.load(&mut reader).unwrap();
+                reader.finish().unwrap();
+                assert_eq!(timer.counter, 0x1238);
+                assert_eq!(timer.div_origin, origin);
+                assert_eq!(
+                    timer.reload,
+                    match tag {
+                        0 => Reload::Idle,
+                        5 => Reload::Reloading,
+                        _ => Reload::Pending(tag.into()),
+                    }
+                );
+                assert_eq!(bytes(&timer), image);
+            }
+        }
+    }
+
+    #[test]
+    fn batched_reload_deadlines_match_single_ticks_across_counter_wraps() {
+        for tac in 4..8 {
+            for tma in [0, 0xfe, 0xff] {
+                let mut fast = Timer {
+                    counter: 0xfffd,
+                    tima: 0xff,
+                    tma,
+                    ..Timer::default()
+                };
+                fast.write_tac(tac, &mut Interrupts::default());
+                let mut slow = fast.clone();
+                // Three ticks to wrap, then each pending phase and the IRQ;
+                // finish with a single batch spanning two counter wraps.
+                for span in [2, 1, 1, 1, 1, 1, 1, 131_073] {
+                    let (mut irq, mut expected) = (Interrupts::default(), Interrupts::default());
+                    fast.advance(CpuTicks(span), &mut irq);
+                    reference_ticks(&mut slow, span, &mut expected);
+                    assert_eq!(irq, expected, "TAC {tac}, TMA {tma}, span {span}");
+                    assert_eq!(
+                        bytes(&fast),
+                        bytes(&slow),
+                        "TAC {tac}, TMA {tma}, span {span}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn arbitrary_spans_and_register_writes_match_the_t_cycle_circuit() {
         let mut timer = Timer::post_boot(Model::Dmg);
@@ -254,27 +333,8 @@ mod tests {
             }
             let span = if i % 2 == 0 { seed % 17 } else { seed % 8192 };
             timer.advance(CpuTicks(span), &mut irq);
-            for _ in 0..span {
-                reference.counter = reference.counter.wrapping_add(1);
-                if let Reload::Pending(ticks) = reference.reload {
-                    if ticks == 1 {
-                        reference.tima = reference.tma;
-                        expected_irq.request(TIMER);
-                        reference.reload = Reload::Reloading;
-                    } else {
-                        reference.reload = Reload::Pending(ticks - 1);
-                    }
-                } else {
-                    reference.reload = Reload::Idle;
-                }
-                reference.detect_edge(&mut expected_irq);
-            }
+            reference_ticks(&mut reference, span, &mut expected_irq);
             assert_eq!(irq, expected_irq);
-            let bytes = |t: &Timer| {
-                let mut bytes = [0; Timer::STATE_BYTES];
-                t.save(&mut Writer::new(&mut bytes));
-                bytes
-            };
             assert_eq!(bytes(&timer), bytes(&reference), "span {i}");
         }
     }

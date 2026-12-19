@@ -81,3 +81,39 @@ any failure, including a broken output stream. For public synthetic tests:
 cargo test --locked --features trace --example registers
 cargo test --locked --features trace --lib trace::
 ```
+
+## Who last changed a physical WRAM byte?
+
+For **one** verified frozen route, give the zero-based physical WRAM offset
+(decimal or `0x` hex) and an inclusive, one-based SDK step. For example:
+
+```sh
+set -o pipefail
+mise run lab:workload -- --suite v1 --case tetris | \
+  cargo run --locked --release --features trace --example watch -- 0x105 60
+```
+
+`watch` replays from power-on, with default options and no external saves.
+It rejects RTC cartridges, out-of-range steps and invalid offsets. The
+`watch` object reports `last_store` (including no-ops) and `last_change`
+with `frame`, target-relative store `index`, logical CPU `address`, writer
+`pc`, `before` and `after`. A null store means no matching committed CPU
+store in this prefix. Interrupt-entry pushes have no instruction PC. The
+outer object includes the current byte and public route and input identities,
+not paths. This is candidate evidence, not reference attribution.
+
+`InspectMemory` maps `cpu` addresses `$C000–$FDFF` to `wram` (8 KiB DMG,
+32 KiB CGB). Echo addresses alias the same bytes; `$D000` uses the selected
+4 KiB bank at the store, with bank zero selecting bank one. Physical peeks
+read storage without cycles or I/O effects. Stores redirected by OAM DMA,
+HRAM, cartridge RAM, initialization and restores are not CPU WRAM writes.
+Keep each watch to one uninterrupted observed run on one machine and model.
+Neither hooks nor the observer are compiled into default playback.
+
+All three native workload tools use the shared verifier: 256 KiB JSON,
+16 MiB per file, 8 MiB expanded cartridge, 300,000 steps total (100,000
+for the complete acceptance register report). ZIP selection requires one
+matching cartridge identity and the exact Lab member name. The scan expands
+at most 16 MiB in total and rejects duplicate names and ambiguous matches.
+Keep workload JSON private. Test without private inputs using
+`cargo test --locked --features trace --example watch --example registers`.
