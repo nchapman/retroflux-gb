@@ -1,6 +1,6 @@
 # Retroflux GB changelog
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-19
 
 - Native Game Boy / Color core and libretro export, with battery saves
   and [machine snapshots](src/state.rs) (format v8).
@@ -8,4 +8,4 @@
   and RetroArch metadata generation.
 
 See [release preparation](RELEASE.md) for qualification and distribution
-requirements. This version does not indicate a published binary.
+requirements. This release ships source only.
