@@ -14,7 +14,7 @@ For [frozen suite timings](../suites/gameplay/README.md), use
 `mise run lab -- suite bench --suite v1`. Lab owns selection, pins and
 verification. It measures the libretro export, **not** the native SDK.
 
-For native timings, pipe a [verified Lab workload](https://github.com/nchapman/retroflux/blob/e8c98aa/docs/projects.md#export-inputs-for-a-native-benchmark) directly to the harness.
+For native timings, pipe a [verified Lab workload](https://github.com/nchapman/retroflux/blob/75cb055/docs/projects.md#export-inputs-for-a-native-benchmark) directly to the harness.
 The JSON contains **private absolute paths**. Don't log or commit it.
 
 ```sh
