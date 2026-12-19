@@ -6,12 +6,24 @@ impl PaletteRam {
     const STATE_BYTES: usize = PALETTE_ENTRIES * u16::SIZE + u8::SIZE;
 
     fn save(&self, writer: &mut Writer<'_>) {
-        writer.put(self.colors);
+        // Only even words hold RAM. Use spare odd words for the KEY0
+        // selectors and latched shades. Direct data writes can replace
+        // individual displayed colors independently of a BGP/OBP remap.
+        let mut colors = self.colors;
+        if let Some(mapping) = self.mapping {
+            colors[1] = 4;
+            colors[3] = mapping;
+            for i in 0..8 {
+                colors[5 + 2 * i] = self.rgb565[i];
+            }
+        }
+        writer.put(colors);
         writer.put(self.index);
     }
 
     fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
         self.colors = reader.get()?;
+        self.mapping = None;
         for (slot, rgb) in self.rgb565.iter_mut().enumerate() {
             *rgb = cgb_to_rgb565(self.colors[2 * slot]);
         }
@@ -21,6 +33,22 @@ impl PaletteRam {
 }
 
 impl Ppu {
+    pub(crate) fn restore_key0_palette(&mut self, switched: bool) {
+        if !switched {
+            return;
+        }
+        // Older v8 states stored the bus lock but no latched colors.
+        self.switch_key0_palette();
+        for ram in [&mut self.bg_palette, &mut self.obj_palette] {
+            if ram.colors[1] == 4 {
+                ram.mapping = Some(ram.colors[3]);
+                for i in 0..8 {
+                    ram.rgb565[i] = ram.colors[5 + 2 * i];
+                }
+            }
+        }
+    }
+
     /// Fixed size of the save-state section: memories, registers, and the
     /// in-flight line (fetchers, FIFOs, sprite list).
     pub const STATE_BYTES: usize = 0x4000
@@ -52,8 +80,15 @@ impl Ppu {
         // host colors so loading a state retains the current preference.
         // Batch each row to avoid opening a codec cursor for every pixel.
         if let Some(indices) = &self.dmg_pixels {
-            for row in indices.iter() {
-                writer.put_slice(row.map(|index| [index, 0]).as_flattened());
+            for (row, pixels) in indices.iter().zip(self.frame.iter()) {
+                let mut words = row.map(|index| [index, 0]);
+                if self.bg_palette.mapping.is_some() {
+                    // A mid-frame switch leaves earlier host-colored pixels intact.
+                    for (word, &rgb) in words.iter_mut().zip(pixels) {
+                        word[1] = u8::from(rgb == 0);
+                    }
+                }
+                writer.put_slice(words.as_flattened());
             }
         } else {
             for row in self.frame.iter() {
@@ -119,6 +154,7 @@ impl Ppu {
 
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
         self.bg_cache.invalidate();
+        self.display_palette = self.dmg_palette;
         self.vram.copy_from_slice(reader.get_slice(0x4000)?);
         self.oam.copy_from_slice(reader.get_slice(0xA0)?);
         self.oam_mask_dirty = true;
@@ -127,6 +163,8 @@ impl Ppu {
             return Err(StateError::DifferentModel);
         }
         let frame = reader.get_slice(WIDTH * HEIGHT * u16::SIZE)?;
+        self.bg_palette.load(reader)?;
+        self.obj_palette.load(reader)?;
         let (words, _) = frame.as_chunks::<2>();
         if let Some(indices) = &mut self.dmg_pixels {
             for ((rgb, index), &word) in self
@@ -136,21 +174,25 @@ impl Ppu {
                 .zip(indices.as_flattened_mut())
                 .zip(words)
             {
-                let stored = u16::from_le_bytes(word);
+                let [stored, black] = word;
+                if black > u8::from(self.bg_palette.colors[1] == 4) {
+                    return Err(StateError::Corrupt);
+                }
                 *rgb = *self
                     .dmg_palette
                     .as_flattened()
                     .get(usize::from(stored))
                     .ok_or(StateError::Corrupt)?;
-                *index = stored as u8;
+                if black == 1 {
+                    *rgb = 0;
+                }
+                *index = stored;
             }
         } else {
             for (pixel, &word) in self.frame.as_flattened_mut().iter_mut().zip(words) {
                 *pixel = u16::from_le_bytes(word);
             }
         }
-        self.bg_palette.load(reader)?;
-        self.obj_palette.load(reader)?;
         self.hdma_request = reader.get()?;
         self.lcdc = reader.get()?;
         self.stat = reader.get()?;

@@ -78,7 +78,17 @@ impl Hdma {
             self.copy(bus, self.remaining as usize + 1);
         } else if bus.ppu.lcd_enabled() {
             self.active = true;
-            if bus.ppu.in_hdma_period(bus.m_cycle_dots().0 as u16) {
+            if bus.ppu.hdma_restart_overlap() {
+                // Arming across the first draw transition dispatches twice.
+                // VRAM rejects both blocks, but the counters still advance,
+                // even underflowing FF55 to $FE for a one-block request.
+                let single = self.remaining == 0;
+                self.copy(bus, 1);
+                self.copy(bus, 1);
+                if single {
+                    self.active = false;
+                }
+            } else if bus.ppu.in_hdma_period(bus.m_cycle_dots().0 as u16) {
                 self.hblank(bus);
             }
         } else {

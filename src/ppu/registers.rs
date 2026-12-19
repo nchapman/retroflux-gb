@@ -3,6 +3,23 @@
 use super::*;
 
 impl Ppu {
+    pub(crate) fn switch_key0_palette(&mut self) {
+        // The initial selectors come from palette RAM, not FF47-49.
+        self.bg_palette
+            .map_shades(0, self.bg_palette.colors[0] as u8);
+        for (i, value) in self.obj_palette.colors[0]
+            .to_le_bytes()
+            .into_iter()
+            .enumerate()
+        {
+            self.obj_palette.map_shades(i, value);
+        }
+        if !self.model.is_cgb() {
+            // No CGB source colors were loaded on a DMG boot.
+            self.display_palette = [[0; 4]; 3];
+        }
+    }
+
     // LCDC starts the line clock at the beginning of the write cycle,
     // the renderer at its end. A KEY1 switch changes the duration of
     // the read cycle, not the original write. Sample at bus start.
@@ -162,9 +179,19 @@ impl Ppu {
                     self.compare_lyc(interrupts);
                 }
             }
-            0xFF47 => self.bgp = value,
-            0xFF48 => self.obp[0] = value,
-            0xFF49 => self.obp[1] = value,
+            0xFF47 => {
+                self.bgp = value;
+                if self.bg_palette.mapping.is_some() {
+                    self.bg_palette.map_shades(0, value);
+                }
+            }
+            0xFF48 | 0xFF49 => {
+                let i = usize::from(address & 1);
+                self.obp[i] = value;
+                if self.obj_palette.mapping.is_some() {
+                    self.obj_palette.map_shades(i, value);
+                }
+            }
             0xFF4A => {
                 self.wy = value;
                 // The window trigger is checked continuously, not only at
@@ -553,7 +580,7 @@ impl Ppu {
     pub(crate) fn blank_frame(&mut self) {
         let blank = if let Some(indices) = &mut self.dmg_pixels {
             indices.fill([0; WIDTH]);
-            self.dmg_palette[0][0]
+            self.display_palette[0][0]
         } else {
             cgb_to_rgb565(CGB_WHITE)
         };

@@ -632,7 +632,12 @@ impl Bus {
             LCD_STATUS..=0xFF4B => {
                 self.ppu.write(address, value, &mut self.interrupts);
             }
-            0xFF4C if self.key0 == 0xFF && matches!(value, 0x04 | 0x80) => self.key0 = value,
+            0xFF4C if self.key0 == 0xFF && matches!(value, 0x04 | 0x80) => {
+                self.key0 = value;
+                if value == 4 {
+                    self.ppu.switch_key0_palette();
+                }
+            }
             0xFF4D if self.model.is_cgb() => self.speed_switch_armed = value & 1 != 0,
             0xFF50 => {}
             0xFF51 if self.model.is_cgb() => self.hdma.write_source_high(value),
@@ -777,6 +782,7 @@ impl Bus {
             0x80 => 0x80,
             _ => return Err(StateError::Corrupt),
         };
+        self.ppu.restore_key0_palette(self.key0 == 4);
         self.apu.load(reader)?;
         self.dots = reader.get()?;
         self.apu_through = self.dots;

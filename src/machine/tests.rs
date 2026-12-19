@@ -286,15 +286,16 @@ fn version_eight_restores_overlapping_dma_during_timer_reload() {
     );
     let mut resumed = guest(Model::Cgb, &[0x76]);
     resumed.restore_state(&bytes).unwrap();
-    resumed.run_cycles(120);
-    assert_eq!(resumed.dots(), 4652);
+    resumed.run_cycles(112);
+    assert_eq!(resumed.dots(), 4644);
     assert_eq!(resumed.peek(0xff0f) & 4, 4);
     assert_eq!(resumed.peek(0xff55), 0);
     resumed.run_cycles(4);
-    assert_eq!(resumed.dots(), 4656 + 32 + 4);
+    assert_eq!(resumed.dots(), 4648 + 32 + 4);
     assert_eq!(resumed.peek(0xff55), 0xff);
     assert_eq!(resumed.peek_raw(0x8000), 0x5a);
-    // Replay now includes Gambatte’s final M-cycle after the HBlank block.
+    // Reach the historical replay horizon despite the earlier HBlank block.
+    resumed.run_cycles(8);
     resumed.save_state(&mut bytes).unwrap();
     // Check the advanced source and destination, then reconstruct the old
     // replay image, which cleared both registers on completion.
@@ -307,6 +308,11 @@ fn version_eight_restores_overlapping_dma_during_timer_reload() {
         + crate::dma::OamDma::STATE_BYTES;
     assert_eq!(&bytes[hdma..hdma + 4], &[0x10, 0xc0, 0x10, 0]);
     bytes[hdma..hdma + 4].fill(0);
+    // The earlier DMA also changes the drained fetcher's low/high tile
+    // latches. Check both bytes before reconstructing the old v8 digest.
+    let tile = 63070;
+    assert_eq!(&bytes[tile..tile + 2], &[0x5a, 0xff]);
+    bytes[tile..tile + 2].fill(0);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
         "57090ae8328ae62fe353c1790a8352913c5514e611a0a0acff16fe3df89181da"

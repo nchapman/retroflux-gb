@@ -6,7 +6,7 @@
 
 - The release export for this run had SHA-256 `fa7b7f824e81863318e78ad157b9e52aca5ad18f5fc0cf099136789b19d7602c`. The [baseline](#baseline) below retains the original breakdown.
 - Traces led to LCD sampling across speed switches, window and sprite fetch timing, interrupt arbitration, DMA, serial shifts, startup state, prolonged LCD restarts and noise-channel clocks. An audio mismatch sometimes followed a different STAT poll, not a mixer error.
-- All 25 four-step system probes, including the [original reductions](#source-audit-reduced-probes) and controls, now match. This checks KEY0 readback, not complete palette switching. A separate DMG-only KEY0 write still produced a video difference. Other HDMA phases, including normal-speed request timing, need more probes.
+- All 25 four-step system probes, including the [original reductions](#source-audit-reduced-probes) and controls, now match. These checked KEY0 readback, not palette switching. See the [separate synthetic follow-up](#key0-and-normal-speed-hdma) for the DMG video difference and normal-speed HDMA phases.
 
 ### Native liveness tradeoff
 
@@ -75,3 +75,49 @@ These are separate **observed** differences, not yet explanations for the collec
 - **CGB mode.** Write `$04` to `$FF4C` and read it back: `$04` vs `$FF`. Compare `gambatte-memory.cpp:1103–1118` with [bus.rs](../../src/bus.rs). Separately, header `$143=$81` differed at power-on, while `$00`, `$80` and `$C0` matched. `mem/cartridge.cpp:954` tests bit 7; [model.rs](../../src/model.rs) accepts only the two standard CGB flags.
 
 The baseline audit changed no emulator behavior, frozen inputs or release criteria. The follow-up above changes emulator behavior only.
+
+## KEY0 and normal-speed HDMA
+
+Black-box comparison on macOS ARM64, GB `8446a06` before the fixes, Lab `5d6e7f2`,
+[Gambatte `c0d68b5` and pinned overrides](../../PLAN.md#pin-the-experiment).
+No collection inputs. Generate the 35 [test cartridges](../../tests/lcd_edges.rs)
+with `cargo test --locked --test lcd_edges export -- --ignored`. Build the release
+export as in [compare.sh](../../tools/compare.sh). For each `target/lcd-edges/*`
+use its reference, candidate and four reference options with `diff --frames 4`
+(no movie or buttons). Run `--compare video`, `--compare system` and
+`--compare video,audio,av,system --first-per-channel` separately.
+
+First differences at step 1, reference vs port:
+
+| Probe | Observation | Independent control |
+| --- | --- | --- |
+| `key-04-0.gb` | Pixel (0,0) `#000000` vs `#5a8200` | System matched all four steps |
+| `key-04-0.gbc` | Pixel (0,0) `#0000ff` vs `#fffbff` | System matched all four steps |
+| `key-04-27.gbc` | Also WRAM offset 1 (BGPD) `$1B` vs `$FF` | KEY0 `$00` and `$80` matched video and system on both models |
+| `Arm-0.gbc` | WRAM `$004B` (HDMA5), `$00` vs `$02` | Video matched all four steps |
+| `Read-0.gbc` | WRAM `$00FD` (second block), `$52` vs `$00` | Video matched all four steps |
+| `Stop-0.gbc` | WRAM `$00DE` (second block), `$52` vs `$00` | Video matched all four steps |
+
+KEY0 `$04` produced black DMG shades. On CGB the initial shade selectors
+came from the first background byte and first two object bytes, not prior
+FF47–49 writes. Subsequent BGP/OBP writes changed those readbacks and
+remapped the original colors. Two adjacent sprites with opposing selectors
+picked OBP by attribute bit 4. A changed BGPD byte replaced just its own
+displayed color. These observations do not establish a full model switch.
+
+Each DMA guest sweeps 0–114 NOPs at one SCX value (0–7), delaying HDMA5
+arming, reading status or stopping the LCD. The guest copies three known
+block heads back from VRAM after LCD stop; Lab does not expose reference
+VRAM. On SCX 0, 56 versus 57 NOPs separated pending and retired requests
+before a status read. For LCD stop it took 54 versus 55: `LD A,0` accounts
+for two M-cycles. Stopping still sent one final block. Separately, arming
+at 15 or 16 NOPs after LCD enable consumed two block addresses during
+blocked drawing; the third head appeared on stop. One through four blocks
+read back `$FE/$FF/$00/$01` immediately after arming at 15 NOPs. These
+are instruction-level observations, not sub-dot measurements.
+
+After the fixes **35/35 matched four steps each in all three runs**
+(release export SHA-256 `d11e3e6c62d093a7cb804f76fa6c73241f9ea271d91c36095a53e6ccc2024c97`).
+This covers 2,760 normal-speed delay/scroll cases plus the length and
+palette guests. It does not certify sprite/window stalls during HDMA,
+speed transitions, arbitrary mid-scanline palette writes or gameplay.

@@ -390,8 +390,8 @@ fn deadlines_distinguish_draw_start_hblank_stat_and_hdma() {
         // The renderer can drain the final queued pixels after STAT.
         let irq_dot = if lead == 4 { 246 } else { 250 };
         let mut deadlines = vec![81, irq_dot];
-        if lead == 2 {
-            deadlines.push(251);
+        if model.is_cgb() {
+            deadlines.push(irq_dot + 1);
         }
         deadlines.extend([252, 253, 456 - lead, 456]);
         for deadline in deadlines {
@@ -402,7 +402,7 @@ fn deadlines_distinguish_draw_start_hblank_stat_and_hdma() {
             assert_eq!(irq.flagged & STAT != 0, deadline == irq_dot);
             assert_eq!(
                 ppu.take_hdma_request(),
-                deadline == if lead == 2 { 251 } else { 253 }
+                deadline == if model.is_cgb() { irq_dot + 1 } else { 253 }
             );
         }
         assert_eq!((ppu.line, ppu.dot), (1, 0));

@@ -38,6 +38,13 @@ speed and LCD origin together determine the restored LCD sampling phase.
 Older readers may reject high destination bits, a DMG STOP wait or a
 presentation lead beyond the former four-frame limit.
 
+After KEY0 `$04`, spare odd words in the v8 palette sections hold the
+selectors and displayed shades separately from the source colors. A DMG
+pixel word with high byte 1 marks black output after the switch, so earlier
+pixels can still use the host palette. Older readers can reject these frames.
+For older states with only the KEY0 lock, selectors are initialized from
+palette RAM; missing write history cannot be reconstructed.
+
 During pixel output, each started object fetch accounts for one complete
 8-pixel tile in the object queue or the single fetch still in progress.
 The reader checks these counts together: even an individually valid full

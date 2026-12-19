@@ -89,6 +89,9 @@ const CGB_WHITE: u16 = 0x7FFF;
 struct PaletteRam {
     colors: [u16; PALETTE_ENTRIES],
     rgb565: [u16; PALETTE_ENTRIES / 2],
+    /// In KEY0 compatibility mode BGP or OBP0/1 alias the first RAM
+    /// word for CPU reads without overwriting the source shades.
+    mapping: Option<u16>,
     /// Index register ($FF68 / $FF6A): bit 7 auto-increments, bits 5-0 select.
     index: u8,
 }
@@ -98,6 +101,7 @@ impl PaletteRam {
         Self {
             colors: [color; PALETTE_ENTRIES],
             rgb565: [cgb_to_rgb565(color); PALETTE_ENTRIES / 2],
+            mapping: None,
             index: 0,
         }
     }
@@ -115,31 +119,51 @@ impl PaletteRam {
         self.index = value | 0x40;
     }
 
+    fn data_word(&self, even: usize) -> u16 {
+        if even == 0 {
+            self.mapping.unwrap_or(self.colors[0])
+        } else {
+            self.colors[even]
+        }
+    }
+
     fn read_data(&self) -> u8 {
         let index = self.index as usize & 0x3F;
-        if index & 1 == 0 {
-            self.colors[index] as u8
-        } else {
-            (self.colors[index - 1] >> 8) as u8
-        }
+        self.data_word(index & !1).to_le_bytes()[index & 1]
     }
 
     fn write_data(&mut self, value: u8) {
         let index = self.index as usize & 0x3F;
         let even = index & !1;
-        let word = if index & 1 == 0 {
-            (self.colors[even] & 0xFF00) | value as u16
-        } else {
-            (self.colors[even] & 0x00FF) | (value as u16) << 8
-        };
-        self.colors[even] = word;
-        self.rgb565[even >> 1] = cgb_to_rgb565(word);
+        let mut bytes = self.data_word(even).to_le_bytes();
+        // A changed data byte updates just this color, even when KEY0 has
+        // remapped the surrounding shades. A redundant write leaves them alone.
+        if bytes[index & 1] != value {
+            bytes[index & 1] = value;
+            let word = u16::from_le_bytes(bytes);
+            if even == 0 && self.mapping.is_some() {
+                self.mapping = Some(word);
+            }
+            self.colors[even] = word;
+            self.rgb565[even >> 1] = cgb_to_rgb565(word);
+        }
         self.increment_index();
     }
 
     fn increment_index(&mut self) {
         if self.index & 0x80 != 0 {
             self.index = (self.index & 0xC0) | (self.index.wrapping_add(1) & 0x3F);
+        }
+    }
+
+    fn map_shades(&mut self, palette: usize, value: u8) {
+        let mut bytes = self.data_word(0).to_le_bytes();
+        bytes[palette] = value;
+        self.mapping = Some(u16::from_le_bytes(bytes));
+        let start = palette * 4;
+        for shade in 0..4 {
+            let source = usize::from(value >> (shade * 2) & 3);
+            self.rgb565[start + shade] = cgb_to_rgb565(self.colors[2 * (start + source)]);
         }
     }
 
@@ -204,6 +228,7 @@ pub struct Ppu {
     /// Preserve the source (BGP, OBP0 or OBP1) and mapped shade of
     /// each DMG pixel. They cannot be recovered from RGB after a swap.
     dmg_pixels: Option<Box<[[u8; WIDTH]; HEIGHT]>>,
+    display_palette: palette::Palette,
     dmg_palette: palette::Palette,
     model: Model,
     /// Background and object palette RAM of the CGB; unused on DMG.
@@ -289,6 +314,7 @@ impl Ppu {
             cgb_obj_synced: 0,
             frame: crate::boxed_fill([blank; WIDTH]),
             dmg_pixels: (!model.is_cgb()).then(|| crate::boxed_fill([0; WIDTH])),
+            display_palette: palette::DEFAULT,
             dmg_palette: palette::DEFAULT,
             model,
             bg_palette: PaletteRam::filled(CGB_WHITE),
@@ -344,10 +370,11 @@ impl Ppu {
     }
 
     pub(crate) fn set_dmg_palette(&mut self, palette: palette::Palette) {
-        if self.dmg_palette == palette {
+        self.dmg_palette = palette;
+        if self.display_palette == palette || self.bg_palette.mapping.is_some() {
             return;
         }
-        self.dmg_palette = palette;
+        self.display_palette = palette;
         // Include partially drawn and duplicate frames; do not advance the guest.
         if let Some(indices) = &self.dmg_pixels {
             for (rgb, &index) in self
@@ -359,6 +386,16 @@ impl Ppu {
                 *rgb = palette.as_flattened()[usize::from(index)];
             }
         }
+    }
+
+    /// The first draw after LCD enable starts one dot early; later line
+    /// zero scans have a full, four-dot-quantized normal-speed deadline.
+    pub fn hdma_restart_overlap(&self) -> bool {
+        self.line == 0
+            && !self.double_speed()
+            && self.irq_lead == NORMAL_IRQ_LEAD_DOTS
+            && (OAM_SCAN_DOTS..=OAM_SCAN_DOTS + NORMAL_IRQ_LEAD_DOTS).contains(&self.dot)
+            && (self.hblank_dot + 1).is_multiple_of(HBLANK_DELAY_QUANTUM)
     }
 
     /// A newly armed HDMA can still use this visible line unless the
@@ -702,6 +739,10 @@ impl Ppu {
             // KEY1 switched to double speed without restarting the LCD.
             // X=166 moves three dots later; HDMA follows one dot after it.
             self.cgb_vram_open_dot() + 4
+        } else if self.model.is_cgb() {
+            // Like STAT, the normal-speed request follows the unrounded
+            // access gate, not the renderer draining its last pixels.
+            self.cgb_vram_open_dot() + 2
         } else {
             self.hblank_dot + 1
         }
@@ -885,6 +926,14 @@ impl Ppu {
         self.oam_hidden = false;
     }
 
+    fn sprite_attributes(&self, attributes: u8) -> u8 {
+        if self.model.is_cgb() && self.obj_palette.mapping.is_some() {
+            (attributes & !render::ATTR_PALETTE) | ((attributes >> 4) & 1)
+        } else {
+            attributes
+        }
+    }
+
     fn scan_sprite(&mut self, entry: usize) {
         let [y, x, tile, attributes] = self.oam.as_chunks::<OAM_ENTRY_BYTES>().0[entry];
         let height = if self.lcdc & LCDC_OBJ_8X16 != 0 {
@@ -898,7 +947,7 @@ impl Ppu {
             self.sprites[self.sprite_count] = Sprite {
                 index: entry as u8,
                 x,
-                attributes,
+                attributes: self.sprite_attributes(attributes),
                 tile,
                 row,
             };
@@ -1194,7 +1243,7 @@ impl Ppu {
             };
             let index = source * 4 + shade;
             indices[line][column] = index;
-            self.dmg_palette.as_flattened()[usize::from(index)]
+            self.display_palette.as_flattened()[usize::from(index)]
         } else {
             self.cgb_color(bg, sprite)
         };

@@ -402,7 +402,7 @@ fn lcdc_deadline_uses_write_start_even_when_hdma_stalls_the_cycle() {
     let mut bus = bus(Model::Cgb);
     setup_vram_copy(&mut bus);
     bus.poke_raw(0xff55, 0x80);
-    bus.pass_dots(10 * 456 - 160 + 252);
+    bus.pass_dots(10 * 456 - 160 + 244);
     let write_start = bus.dots();
     bus.write(0xff40, 0);
     assert_eq!(bus.dots() - write_start, 4 + 32 + 4);

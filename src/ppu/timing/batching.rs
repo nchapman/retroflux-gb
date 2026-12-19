@@ -250,7 +250,7 @@ impl Ppu {
         } else {
             (self.bgp & 3) * 0x55
         };
-        let (shades, colors) = dmg_palette_lut(bgp, self.dmg_palette[0]);
+        let (shades, colors) = dmg_palette_lut(bgp, self.display_palette[0]);
         let (map_base, map_row, tile_row) = self.active_map_coords();
         let map_row_base = map_base | (map_row << 5);
         let tile_row_offset = tile_row * TILE_ROW_BYTES;
@@ -387,12 +387,12 @@ impl Ppu {
                 .as_mut()
                 .expect("DMG renderer requires a shade buffer")[line_idx]
                 .fill(self.bgp & 3);
-            self.frame[line_idx].fill(self.dmg_palette[0][usize::from(self.bgp & 3)]);
+            self.frame[line_idx].fill(self.display_palette[0][usize::from(self.bgp & 3)]);
             if win_active {
                 self.window_line = self.window_line.wrapping_add(1);
             }
         } else {
-            let palette = dmg_palette_lut(self.bgp, self.dmg_palette[0]);
+            let palette = dmg_palette_lut(self.bgp, self.display_palette[0]);
             let unsigned_tiles = self.lcdc & LCDC_BG_UNSIGNED != 0;
             let frame_row = &mut self.frame[line_idx];
             let dmg_row = &mut self
@@ -744,7 +744,7 @@ impl Ppu {
                 index: entry as u8,
                 x,
                 tile,
-                attributes,
+                attributes: self.sprite_attributes(attributes),
                 row,
             };
             self.sprite_count += 1;
@@ -814,7 +814,7 @@ impl Ppu {
                 if !bg_enabled || bg_shades[sx] == 0 || !behind_bg {
                     let mapped = (obp >> (shade * 2)) & 3;
                     dmg_row[sx] = ((1 + pal_idx) as u8) * 4 + mapped;
-                    frame_row[sx] = self.dmg_palette[1 + pal_idx][usize::from(mapped)];
+                    frame_row[sx] = self.display_palette[1 + pal_idx][usize::from(mapped)];
                 }
             }
         }
@@ -852,7 +852,7 @@ impl Ppu {
             };
             let shades = pixels.map(|bg| (bgp >> (bg.shade * 2)) & 3);
             indices[line][columns.clone()].copy_from_slice(&shades);
-            shades.map(|shade| self.dmg_palette[0][usize::from(shade)])
+            shades.map(|shade| self.display_palette[0][usize::from(shade)])
         } else {
             pixels.map(|bg| self.cgb_color(bg, None))
         };
