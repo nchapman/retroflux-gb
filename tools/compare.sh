@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 rf=${RETROFLUX_CLI:-../retroflux/target/release/retroflux}
-lab=${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}
+lab=$(sh tools/lab.sh --path) || exit 2
 ref=../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
 port=target/release/libretroflux_gb_libretro.dylib
 pin=89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7
@@ -12,7 +12,7 @@ if ! test -x "$rf" || ! test -x "$lab" || ! printf '%s  %s\n' "$pin" "$ref" | sh
     echo 'Build Retroflux and run mise run gambatte:fetch in ../retroflux first' >&2
     exit 2
 fi
-cargo build --locked --release -p retroflux-gb-libretro || exit 2
+cargo build --locked --release --target-dir target -p retroflux-gb-libretro || exit 2
 dir=$(mktemp -d target/comparison.XXXXXXXX) || exit 2
 cargo run --locked --release --example oracle-probes -- "$dir" || exit 2
 echo "Local cartridges and movies: $dir"

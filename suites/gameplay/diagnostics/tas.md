@@ -5,7 +5,7 @@ They compare video, audio and AV timing against the pinned reference.
 The Donkey Kong Country case uses the full movie and ends on the ship. All other cases are
 reviewed excerpts, not claims of full synchronization with the original emulator.
 
-With the private assets installed and a trusted candidate already built:
+With the [private inputs and trusted core paths](../setup.md) installed:
 
 ```sh
 mise run verify:tas
@@ -23,28 +23,12 @@ video, audio and AV metadata, not RAM or hardware accuracy. Only the
 input recording is complete for Donkey Kong Country; no credits post-roll
 is included.
 
-The project task above compares the candidate with its defaults. It
-doesn't translate Gambatte options into Rust options. In particular,
-`Auto` isn't the `GBA` startup signature requested by Oracle of Ages and
-Shantae in these routes. To reproduce the matched run with the
-[private inputs and pinned core](../setup.md), run from the repository root:
-
-```sh
-cargo build --locked --release -p retroflux-gb-libretro
-lab=${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}
-compare_tas() {
-    suite=$1
-    shift
-    "$lab" suite run ".retroflux/gameplay/$suite/lock.json" \
-        --reference ../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib \
-        --candidate target/release/libretroflux_gb_libretro.dylib "$@"
-}
-compare_tas tas-gb
-compare_tas tas-gb-pad --candidate-option retroflux_gb_opposing_directions=Enabled
-compare_tas tas-gbc
-compare_tas tas-gbc-agb --candidate-option retroflux_gb_opposing_directions=Enabled \
-    --candidate-option retroflux_gb_model=GBA
-```
+`mise run verify:tas` and individual project replays use the
+[project modes](../../../retroflux.toml) to select those options. `tas-gb`
+and `tas-gbc` use defaults. `tas-gb-pad` and `tas-gbc-agb` set
+`retroflux_gb_opposing_directions=Enabled`. The latter also selects
+`retroflux_gb_model=GBA` for the startup signature requested by Oracle
+of Ages and Shantae. The frozen plans and locks are unchanged.
 
 ## Sources and cut points
 

@@ -76,7 +76,7 @@ keeps the newer bytes.
 From the repository root, after preparing the three builds above:
 
 ```sh
-lab=../retroflux/target/release/retroflux-lab
+lab=tools/lab.sh
 ref=../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
 dir=.retroflux/gameplay/cgb-v1
 shasum -a 256 -c suites/gameplay/acceptance/cgb.sha256

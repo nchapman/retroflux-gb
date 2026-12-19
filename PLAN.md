@@ -66,6 +66,7 @@ setup](suites/gameplay/setup.md) is separate.
 mise trust
 mise install
 mise run doctor    # check tool availability; release inputs optional
+mise run doctor:public # install pinned Lab on first use and check public plans
 mise run check     # Rust and Python checks; no ROMs
 mise run bench     # release SDK timing and digests; synthetic workloads, no ROMs
 mise run lab -- suite bench --suite v1 # release export on six pinned DMG routes
@@ -73,9 +74,8 @@ mise run stats     # untimed hardware work counts; needs local 15-game sample
 mise run verify    # check, oracle probes, local sample and native/export parity
 mise run compare   # generated DMG, CGB and battery probes; no private games
 mise run lab -- suite run --fast  # four acceptance routes
-mise run lab -- verify            # both full acceptance locks
-mise run lab -- suite transitions
-mise run lab -- suite saves
+mise run verify:full              # acceptance doctor, both locks, transitions and saves
+mise run verify:tas               # optional profile-matched diagnostics
 ```
 
 For broader coverage, `mise run lab -- suite run --group compatibility` runs
@@ -160,9 +160,9 @@ For [frame comparison](https://github.com/nchapman/retroflux/blob/main/docs/diff
 **libretro** oracle at the revision below, SHA-256
 `89cb74e747d7e6a13aaa4fe5e08af46227a3543348282358449b1e58de0bd1b7`.
 Set `RETROFLUX_CLI` to select an isolated playback executable for `compare` and
-`verify` (default `../retroflux/target/release/retroflux`), and `RETROFLUX_LAB`
-for Lab `diff` and all [project suites](retroflux.toml) at `5d6e7f2`
-(default `../retroflux/target/release/retroflux-lab`). See [setup](suites/gameplay/setup.md#choose-a-lab-build).
+`verify` (default `../retroflux/target/release/retroflux`). The launcher pins
+Lab `diff` and all [project suites](retroflux.toml) to `5d6e7f2` unless
+`RETROFLUX_LAB` explicitly overrides it. See [setup](suites/gameplay/setup.md#choose-a-lab-build).
 Model Auto, no firmware,
 `gambatte_gb_colorization=internal`, `gambatte_gb_internal_palette=GB - DMG`,
 `gambatte_gbc_color_correction=disabled`, `gambatte_audio_resampler=sinc`,
@@ -179,7 +179,9 @@ first mismatches with each run. Reproduce on a clean build before marking a
 matching revision.
 
 ```sh
-(cd ../retroflux && mise run build && mise run gambatte:fetch && mise run gambatte:trace)
+# Use a trusted Retroflux checkout at 5d6e7f2.
+(cd ../retroflux && mise exec -- cargo build --locked --release --target-dir target -p retroflux && mise run gambatte:fetch)
+# For trace capture only: (cd ../retroflux && mise run gambatte:trace)
 mise run compare
 ```
 
@@ -245,7 +247,7 @@ is a different, text-only diagnostic.
 
 ```sh
 cargo build --locked --release --features trace --example rft
-lab=${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}
+lab=tools/lab.sh
 dir=target/comparison.XXXXXXXX  # replace with this run's directory
 rom="$dir/dmg.gb"
 set -- --model dmg --instructions 50000 --replay-input "$rom.rfr" "$rom"

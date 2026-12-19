@@ -5,6 +5,15 @@ rust = { version = "1.99.0", components = ["rustfmt", "clippy"] }
 description = "Check local prerequisites; add --release to require private verification tools"
 run = "sh tools/doctor.sh"
 
+[tasks."bench:suite"]
+description = "Build and time one frozen suite; pass --suite NAME after --"
+depends = ["build:export"]
+run = "sh tools/lab.sh --local suites/gameplay/macos-arm64.toml suite bench"
+
+[tasks."doctor:public"]
+description = "Validate public plans and pins without private paths or a candidate build"
+run = "sh tools/lab.sh doctor --public"
+
 [tasks.audit]
 description = "Check advisories, sources, duplicate versions and distribution licenses"
 run = [
@@ -65,6 +74,7 @@ run = [
     { task = "test" },
     "python3 -B -m unittest discover -s tools -p 'test_*.py'",
     "cargo test --locked --all-features --lib",
+    "cargo test --locked --example bench",
 ]
 
 [tasks.compare]
@@ -77,12 +87,20 @@ run = "cargo build --locked --release --target-dir target --target aarch64-apple
 
 [tasks."lab:workload"]
 description = "Export verified native benchmark inputs as private JSON (no cores loaded)"
-run = '"${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}" suite workload --json'
+run = 'sh tools/lab.sh suite workload --json'
 
 [tasks.lab]
-description = "Build the export and pass arguments directly to Retroflux Lab"
-depends = ["build:export"]
-run = '"${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}" --local suites/gameplay/macos-arm64.toml'
+description = "Run pinned Lab; build and select the macOS export for private project commands"
+run = "sh tools/project-lab.sh"
+
+[tasks."verify:full"]
+description = "Check acceptance inputs, both frozen suites, transitions and saves"
+run = [
+    "mise run lab -- doctor --group acceptance",
+    "mise run lab -- verify",
+    "mise run lab -- suite transitions",
+    "mise run lab -- suite saves",
+]
 
 [tasks.verify]
 description = "Check code, Gambatte probes, playability, persistence and native/export parity"

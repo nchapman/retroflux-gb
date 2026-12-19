@@ -24,7 +24,7 @@ cargo test --locked --release -p retroflux-gb-libretro --test parity -- \
     --ignored --nocapture
 
 core=target/release/libretroflux_gb_libretro.dylib
-cargo build --locked --release --lib -p retroflux-gb-libretro
+cargo build --locked --release --target-dir target --lib -p retroflux-gb-libretro
 test -f "$core"
 cli=${RETROFLUX_CLI:-../retroflux/target/release/retroflux}
 roms=${RETROFLUX_GB_ROMS:-"$HOME/Desktop"}

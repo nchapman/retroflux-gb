@@ -56,7 +56,7 @@ def observations(trace):
 
 def main():
     writers = {
-        'oracle': ['../retroflux/target/release/retroflux-lab', 'trace', '--adapter',
+        'oracle': ['tools/lab.sh', 'trace', '--adapter',
                    '../retroflux/target/gambatte-trace'],
         'port': ['target/release/examples/rft'],
     }

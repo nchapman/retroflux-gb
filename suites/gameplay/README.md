@@ -9,11 +9,12 @@ are separate. See [measured results](results.md).
 ## Run a comparison
 
 On Apple silicon macOS, [set up Lab, the oracle and private inputs](setup.md).
-From the repository root, `mise run lab --` builds the release export, selects
-[the macOS core paths](macos-arm64.toml) and forwards the rest to Lab.
+From the repository root, private project checks build the release export, select
+[the macOS core paths](macos-arm64.toml) and forward the rest to Lab.
 
 ```sh
-mise run lab -- suite list           # inventory and pin status
+mise run lab -- suite list           # inventory and pin status; no export needed
+mise run verify:full                 # acceptance preflight, replay, transitions and saves
 mise run lab -- doctor               # check paths and inputs without loading cores
 mise run lab -- doctor --group acceptance # release inputs only
 mise run lab -- suite run --fast     # four acceptance routes, two per model
@@ -31,8 +32,7 @@ mise run lab -- verify               # both acceptance locks, not the whole rele
 | `--suite rtc` | Just the two live clock probes |
 | `--all` | All three groups, not lifecycle checks |
 
-For TAS only, `mise run verify:tas` uses candidate defaults. To reproduce the
-profile-matched results, [set the candidate options explicitly](diagnostics/tas.md#match-the-reference-profiles).
+For TAS only, `mise run verify:tas` selects the [matching candidate profiles](diagnostics/tas.md#match-the-reference-profiles).
 
 Exit **0** means matched, **1** a difference, **2** blocked or invalid.
 A live RTC result is an observation only, not deterministic evidence. With
@@ -65,7 +65,11 @@ adapters in an ignored `retroflux.local.toml` and invoke Lab directly. See
 and the [GB capture bridge](https://github.com/nchapman/retroflux/blob/main/tools/gb-investigate/README.md).
 For native SDK timings, pipe verified private inputs with
 `mise run lab:workload -- --suite v1 | mise run bench -- --workload`.
-Project `suite bench` times the candidate export only. It is not a parity test.
+After verifying parity, use
+`mise run bench:suite -- --suite v1 --trials 3` to time the candidate export.
+The pinned Lab measures speed only. With a trusted newer Lab selected via
+`RETROFLUX_LAB` that lists both flags in `suite bench --help`, append
+`--paired --verify-first` to require a match before timing both cores.
 
 ## Lifecycle coverage
 

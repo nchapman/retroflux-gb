@@ -158,6 +158,9 @@ fn read_workload(reader: impl Read) -> Result<Vec<Route>, CoreError> {
     }
     let mut seen = std::collections::HashSet::new();
     for case in &workload.cases {
+        if case.frames == 0 {
+            return Err("workload routes must have at least one recorded frame".into());
+        }
         if !case.candidate_options.is_empty() {
             return Err("native benchmark requires default candidate options".into());
         }
@@ -278,6 +281,9 @@ fn workload_rejects_unsupported_or_ambiguous_trials() {
     assert!(read_workload(data.to_string().as_bytes()).is_err());
     data["cases"][1]["suite"] = "v2".into();
     assert_eq!(read_workload(data.to_string().as_bytes()).unwrap().len(), 2);
+    data["cases"][1]["frames"] = 0.into();
+    assert!(read_workload(data.to_string().as_bytes()).is_err());
+    data["cases"][1]["frames"] = 3.into();
     data["cases"][1]["candidate_options"] = serde_json::json!(["model=dmg"]);
     assert!(read_workload(data.to_string().as_bytes()).is_err());
 }

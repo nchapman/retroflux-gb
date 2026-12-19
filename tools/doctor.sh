@@ -24,7 +24,7 @@ check Cargo cargo --version
 check Rust rustc --version
 check Clippy cargo clippy --version
 check rustfmt cargo fmt --version
-check 'Python 3 (tool tests)' python3 -V
+check 'Python 3.11+ (tool tests and audit)' python3 -c 'import tomllib'
 if [ "$(uname -s)" = Linux ]; then
     check 'ALSA and udev development packages' pkg-config --exists alsa libudev
 fi
@@ -32,13 +32,13 @@ fi
 if [ "${1:-}" != --release ]; then required=no; fi
 echo 'Release verification (see docs/quality.md)'
 check 'macOS ARM64' test "$(uname -s)-$(uname -m)" = Darwin-arm64
-check 'Python 3.11+ (audit)' python3 -c 'import tomllib'
 check cargo-deny cargo deny --version
 check cargo-llvm-cov cargo llvm-cov --version
 check llvm-tools test -x "$(rustc --print target-libdir 2>/dev/null)/../bin/llvm-cov"
 for cmd in git shasum unzip; do check "$cmd" command -v "$cmd"; done
 check 'Retroflux CLI' test -x "${RETROFLUX_CLI:-../retroflux/target/release/retroflux}"
-check 'Public gameplay plans and pins' "${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}" doctor --public
+lab=$(sh tools/lab.sh --cached-path) || lab=''
+check 'Public gameplay plans and pins (mise run doctor:public to install Lab)' "$lab" doctor --public
 check 'Gambatte reference' test -f ../retroflux/target/compatibility/gambatte/gambatte_libretro.dylib
 sample() {
     while read -r hash zip; do

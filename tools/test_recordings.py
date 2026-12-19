@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import tomllib
 import unittest
 
 
@@ -22,3 +23,17 @@ class GameplayCoverage(unittest.TestCase):
                     self.assertEqual({case['id'] for case in cases}, {'pokemon-gold', 'pokemon-crystal'})
                 else:
                     self.assertEqual(sum(bool(case.get('fast')) for case in cases), 2)
+
+    def test_candidate_profiles_match_frozen_tas_options(self):
+        project = tomllib.loads((ROOT / 'retroflux.toml').read_text())
+        for name in ('tas-gb', 'tas-gb-pad', 'tas-gbc', 'tas-gbc-agb'):
+            with self.subTest(suite=name):
+                suite = project['suites'][name]
+                reference = json.loads((ROOT / suite['plan']).read_bytes())['reference_options']
+                expected = set()
+                if 'gambatte_up_down_allowed=enabled' in reference:
+                    expected.add('retroflux_gb_opposing_directions=Enabled')
+                if 'gambatte_gb_hwmode=GBA' in reference:
+                    expected.add('retroflux_gb_model=GBA')
+                mode = project['modes'][suite['mode']]
+                self.assertEqual(set(mode.get('candidate_options', [])), expected)

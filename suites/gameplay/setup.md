@@ -7,19 +7,19 @@ ignored `.retroflux/` or `target/`. Use only lawfully available game content.
 ## Choose a Lab build
 
 Provision the [pinned Gambatte library](../../PLAN.md#pin-the-experiment) with
-`(cd ../retroflux && mise run gambatte:fetch)`. Build `cargo build --locked --release --bin retroflux-lab`
-in a Retroflux checkout at the [Cargo pin](../../Cargo.toml), `5d6e7f2`.
-One build handles both legacy `.rfm` and compressed `.rfr` inputs. Set
-`RETROFLUX_LAB` to override `../retroflux/target/release/retroflux-lab`.
+`(cd ../retroflux && mise run gambatte:fetch)`. Run `mise run doctor:public`
+(equivalently `mise run lab -- doctor --public`) to validate public plans and
+pins without private files or a candidate build. [The launcher](../../tools/lab.sh)
+installs Lab at the [Cargo pin](../../Cargo.toml), `5d6e7f2`, on first use and
+reuses it under `$XDG_CACHE_HOME` (default `~/.cache`). Set `RETROFLUX_LAB`
+only to override it with a trusted executable. This revision supports both
+legacy `.rfm` and compressed `.rfr` inputs.
 
 The [project manifest](../../retroflux.toml) names the oracle digest, modes,
-plans, pins and lifecycle requirements. Review [the macOS paths](macos-arm64.toml) before trusting the mise tasks.
-`mise run lab -- …` builds the export and passes that paths file explicitly
-with `--local`. It does not load private settings or adapters. For public
-inventory without a build or native library paths, run
-`"${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}" suite list`.
-Use `doctor --public` instead of `suite list` to check public plans and pin
-structure without private files, as in CI.
+plans, pins and lifecycle requirements. Review [the macOS paths](macos-arm64.toml)
+and binaries before trusting private tasks. `mise run lab -- …` builds the export
+and passes that file explicitly with `--local` for private project checks.
+`mise run lab -- suite list` needs neither an export nor local configuration.
 
 For the original suites, Lab feeds
 identical inputs to two libretro workers. Use Auto, no firmware, the internal
@@ -87,7 +87,7 @@ to receive goals, actions and screen previews. Set `DECISION_URL` to that
 endpoint. If unavailable, stop rather than using the offline default.
 
 ```sh
-lab=${RETROFLUX_LAB:-../retroflux/target/release/retroflux-lab}
+lab=tools/lab.sh
 "$lab" --local retroflux.local.toml suite generate --mode dmg --trial pilot --case tetris \
     --player model --endpoint "$DECISION_URL"
 # Watch the recording and update the trial plan's milestones before inspection.

@@ -28,10 +28,7 @@ jobs:
           cache: false
 
       - name: Validate public gameplay plans and pins without private assets
-        run: |
-          mise exec -- cargo install --locked --git https://github.com/nchapman/retroflux.git \
-            --rev 5d6e7f2be989b924834b4b35845e7ab20bca9784 --root target/ci-lab retroflux-lab
-          target/ci-lab/bin/retroflux-lab doctor --public
+        run: mise run lab -- doctor --public
 
       - run: mise run check
 

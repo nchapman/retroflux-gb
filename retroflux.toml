@@ -19,6 +19,13 @@ content = "Nintendo - Game Boy Color"
 presets = "suites/gameplay/presets/cgb.json"
 player = "model"
 
+# Replay-only profiles; reference options remain in the frozen plans.
+[modes.dmg-pad]
+candidate_options = ["retroflux_gb_opposing_directions=Enabled"]
+
+[modes.cgb-agb]
+candidate_options = ["retroflux_gb_opposing_directions=Enabled", "retroflux_gb_model=GBA"]
+
 [transitions]
 host_owned_saves = true
 replay_memory = ["system", "vram"]
@@ -71,7 +78,7 @@ pins = "suites/gameplay/diagnostics/tas-gb.sha256"
 workspace = "gameplay/tas-gb"
 
 [suites.tas-gb-pad]
-mode = "dmg"
+mode = "dmg-pad"
 group = "diagnostics"
 plan = "suites/gameplay/diagnostics/tas-gb-pad.json"
 pins = "suites/gameplay/diagnostics/tas-gb-pad.sha256"
@@ -85,7 +92,7 @@ pins = "suites/gameplay/diagnostics/tas-gbc.sha256"
 workspace = "gameplay/tas-gbc"
 
 [suites.tas-gbc-agb]
-mode = "cgb"
+mode = "cgb-agb"
 group = "diagnostics"
 plan = "suites/gameplay/diagnostics/tas-gbc-agb.json"
 pins = "suites/gameplay/diagnostics/tas-gbc-agb.sha256"

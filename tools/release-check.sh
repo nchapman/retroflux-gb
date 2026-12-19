@@ -2,6 +2,8 @@
 # Local verification only. Never publish, tag, modify saves or regenerate movies.
 set -eu
 cd "$(dirname "$0")/.."
+# Provision the pinned tool before the read-only preflight checks public pins.
+sh tools/lab.sh --path >/dev/null || exit 2
 sh tools/doctor.sh --release || exit 2
 revision=$(git rev-parse HEAD)
 changes=$(git status --porcelain)
