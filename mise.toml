@@ -39,6 +39,10 @@ run = "cargo test --locked --workspace"
 description = "Benchmark native SDK frames with A/V (synthetic or local GB/GBC paths)"
 run = "cargo run --locked --release --example bench --"
 
+[tasks.profile]
+description = "Capture native release timings and separate work counts for frozen Lab routes"
+run = "python3 -B tools/profile_run.py"
+
 [tasks."bench:compare"]
 description = "Compare worktree throughput and digests against a trusted Git revision"
 run = "python3 -B tools/bench_compare.py"
@@ -83,7 +87,8 @@ run = [
     "cargo test --locked --example conformance",
     "python3 -B -m unittest discover -s tools -p 'test_*.py'",
     "cargo test --locked --all-features --lib",
-    "cargo test --locked --example bench",
+    "cargo test --locked --example bench --example profile",
+    "cargo test --locked --features profile --example profile",
     "cargo test --locked --features trace --example registers --example watch",
 ]
 

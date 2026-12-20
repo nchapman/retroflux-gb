@@ -219,6 +219,10 @@ impl Bus {
         let pending = self.interrupts.pending();
         let mut requests = super::Interrupts::default();
         self.timer.advance(ticks, &mut requests);
+        #[cfg(feature = "stats")]
+        if requests.flagged & crate::interrupt::TIMER != 0 {
+            self.work.timer_request_spans += 1;
+        }
         let mut lcd_span = elapsed;
         if pending == 0 && requests.flagged & self.interrupts.enabled != 0 {
             // DMG and double-speed CGB can enter HBlank mid-M-cycle.
@@ -246,6 +250,10 @@ impl Bus {
             }
         }
         if let Some((source, index)) = self.dma.step() {
+            #[cfg(feature = "stats")]
+            {
+                self.work.oam_dma_bytes += 1;
+            }
             // CGB excludes the WRAM echo. Only DMG page $FF has a zero
             // source; other invalid pages use Gambatte's disabled RAM.
             let data = match source {

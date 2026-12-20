@@ -58,7 +58,8 @@
 //! ```
 //!
 //! Enable `trace` for SM83 instruction and CPU bus recordings, or `stats`
-//! for per-machine work counters. Neither feature is needed for playback.
+//! for per-machine work counters. `profile` exposes those counters on observed
+//! native SDK steps. None of these features are needed for playback.
 
 #![forbid(unsafe_code)]
 

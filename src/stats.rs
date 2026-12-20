@@ -27,6 +27,12 @@ pub struct BusWork {
     pub early_barriers: u64,
     /// Early barriers caused by reads of STAT or LY.
     pub early_lcd_reads: u64,
+    /// Bytes copied by OAM DMA, excluding CPU writes to OAM.
+    pub oam_dma_bytes: u64,
+    /// 16-byte CGB DMA blocks processed, including writes blocked by the PPU.
+    pub vram_dma_blocks: u64,
+    /// Device catch-up spans that raised a TIMA request (not individual reloads).
+    pub timer_request_spans: u64,
 }
 
 /// LCD work split between whole tiles and the dot-by-dot pipeline.
@@ -56,7 +62,8 @@ pub struct AudioWork {
     pub mix_changes: u64,
 }
 
-/// Work performed by one call to [`GameBoy::measure_frames`].
+/// Work performed by one call to [`GameBoy::measure_frames`], or one observed
+/// SDK step when built with `profile`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ExecutionStats {
     /// Actual emulated time in base dots, not the nominal frame budget.
@@ -88,15 +95,22 @@ impl GameBoy {
     /// Panics if the machine unexpectedly deactivates audio measurement
     /// during playback. Returning zero work would hide a broken counter.
     pub fn measure_frames(&mut self, frames: u32, buttons: Buttons) -> ExecutionStats {
-        let start_dot = self.dots();
-        let instructions_before = self.cpu.instructions;
-        self.bus.work = BusWork::default();
-        self.bus.ppu.work = LcdWork::default();
-        self.bus.apu.work = Some(AudioWork::default());
+        let (start_dot, instructions_before) = self.begin_measurement();
         for _ in 0..frames {
             self.advance_frame(buttons);
             self.frame_audio();
         }
+        self.end_measurement(start_dot, instructions_before)
+    }
+
+    fn begin_measurement(&mut self) -> (u64, u64) {
+        self.bus.work = BusWork::default();
+        self.bus.ppu.work = LcdWork::default();
+        self.bus.apu.work = Some(AudioWork::default());
+        (self.dots(), self.cpu.instructions)
+    }
+
+    fn end_measurement(&mut self, start_dot: u64, instructions_before: u64) -> ExecutionStats {
         ExecutionStats {
             elapsed_dots: self.dots() - start_dot,
             instructions: self.cpu.instructions - instructions_before,
@@ -104,5 +118,20 @@ impl GameBoy {
             lcd: self.bus.ppu.work,
             audio: self.bus.apu.work.take().expect("measurement active"),
         }
+    }
+}
+
+#[cfg(feature = "profile")]
+impl retroflux_sdk::ObservedEmulator<ExecutionStats> for GameBoy {
+    fn run_observed(
+        &mut self,
+        frame: &mut retroflux_sdk::FrameContext<'_>,
+        observer: &mut ExecutionStats,
+    ) -> Result<retroflux_sdk::Step, retroflux_sdk::CoreError> {
+        use retroflux_sdk::Emulator;
+        let (start_dot, instructions_before) = self.begin_measurement();
+        let result = self.run_frame(frame);
+        *observer = self.end_measurement(start_dot, instructions_before);
+        result
     }
 }

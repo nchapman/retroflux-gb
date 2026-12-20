@@ -31,11 +31,16 @@ license.workspace = true
 publish.workspace = true
 
 [features]
+profile = ["stats"]
 stats = []
 trace = ["dep:retroflux-trace"]
 
 [[example]]
 name = "bench"
+test = true
+
+[[example]]
+name = "profile"
 test = true
 
 [[example]]

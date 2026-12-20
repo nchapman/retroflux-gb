@@ -117,6 +117,10 @@ impl Hdma {
     /// A request can wrap VRAM, but stops on carry out of the 16-bit counter.
     fn copy(&mut self, bus: &mut Bus, blocks: usize) {
         for block in 1..=blocks {
+            #[cfg(feature = "stats")]
+            {
+                bus.work.vram_dma_blocks += 1;
+            }
             for byte in 1..=BLOCK {
                 let data = bus.hdma_source(self.source);
                 bus.ppu
