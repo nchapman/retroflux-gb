@@ -8,17 +8,23 @@ The compatibility target is the observable behavior of [one pinned Gambatte buil
 
 ## CPU toolkit pilot
 
-Stock execution remains the default. The `cpu-toolkit` feature routes all
-72 accumulator ALU encodings (ADD, ADC, SUB, SBC, AND, XOR, OR and CP with
-register, timed (HL) or immediate operands), LD B,d8 and CB RLC r through
-[checked encodings](src/cpu/toolkit.rs). Other instructions use stock dispatch.
-CB handlers receive the byte already read from the selected operand. Return
-`Some(result)` for writeback or `None` to let stock handle that same byte.
-The tests check bus access order for every CB opcode independently of parity.
+Stock execution remains the default. The opt-in `cpu-toolkit` feature
+uses [checked instruction families](src/cpu/toolkit.rs) for the entire
+SM83 instead of the [handwritten decoder](src/cpu/decode.rs). There is
+no fallback. A compile-time check covers 245 defined base bytes (including
+the CB prefix) and all 256 CB bytes. The other 11 base bytes take one
+machine cycle, as in the pinned Gambatte build.
 
-The ALU and RLC use shared `Word` arithmetic on `u8`. Tests replay the same
-ALU expressions for every byte pair and both carry inputs. Timed
-reads, flag packing and writeback stay in the guest.
+Both interpreters use the same CPU registers, timed bus, interrupt logic
+and state format. The CB prefix fetches its second byte at execution time,
+reads the operand once and skips writeback only for BIT. The accumulator
+ALU and RLC also work on recorded `Word` inputs in tests. Recording is
+not part of frame execution.
+
+The [differential tests](src/cpu/toolkit/tests.rs) compare both paths on
+DMG and CGB, including ordered bus events, clocks and serialized state.
+They also check every ALU byte pair and carry, decimal adjustment, the
+HALT bug, interrupt return and CGB speed switching.
 
 ```sh
 mise run test:cpu

@@ -18,20 +18,26 @@ impl Cpu {
     // register selectors, ALU operations and conditions without a second
     // runtime dispatch. The exhaustive match checks the list for omissions.
     #[inline(always)]
-    pub(super) fn dispatch<const TOOLKIT: bool>(&mut self, opcode: u8, bus: &mut Bus) -> bool {
+    pub(super) fn dispatch<const TOOLKIT: bool>(&mut self, opcode: u8, bus: &mut Bus) {
         macro_rules! dispatch {
             ($($op:literal),* $(,)?) => {
-                // Specialize both paths on the same literals so fallback doesn't
-                // add a second dynamic dispatch to every stock instruction.
+                // Both decoders get the same literal specialization. Tests can
+                // run both; the release loop selects one at compile time.
                 #[cfg(feature = "cpu-toolkit")]
                 if TOOLKIT {
+                    // Retire in the specialized arm. On arm64 a single
+                    // shared tail added a jump to nearly every instruction.
                     return match opcode {
-                        $($op => self.dispatch_toolkit($op, bus),)*
+                        $($op => {
+                            self.dispatch_toolkit($op, bus);
+                            Self::finish_step(bus);
+                        },)*
                     };
                 }
                 match opcode {
                     $($op => self.execute($op, bus),)*
                 }
+                Self::finish_step(bus);
             };
         }
         #[rustfmt::skip]
@@ -53,7 +59,6 @@ impl Cpu {
             0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xEB, 0xEC, 0xED, 0xEE, 0xEF,
             0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
         );
-        false
     }
 
     #[expect(
@@ -62,7 +67,11 @@ impl Cpu {
     )]
     // Avoid expanding the entire decoder 256 times without optimization.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    pub(super) fn execute(&mut self, opcode: u8, bus: &mut Bus) {
+    fn execute(&mut self, opcode: u8, bus: &mut Bus) {
+        #[cfg(all(test, feature = "cpu-toolkit", feature = "trace"))]
+        if let Some(probe) = &mut bus.probe {
+            probe.stock_decodes += 1;
+        }
         match opcode {
             0x00 => {}
             0x08 => {
@@ -302,7 +311,7 @@ impl Cpu {
             }
             0xCB => {
                 let extended = self.fetch_opcode(bus);
-                self.dispatch_cb(extended, bus, None);
+                self.dispatch_cb(extended, bus);
             }
 
             // Invalid opcodes lock up hardware; treat them as one-cycle NOPs.
@@ -419,38 +428,32 @@ impl Cpu {
     }
 
     #[inline(always)]
-    pub(super) fn dispatch_cb(&mut self, opcode: u8, bus: &mut Bus, operand: Option<u8>) {
+    fn dispatch_cb(&mut self, opcode: u8, bus: &mut Bus) {
+        #[cfg(all(test, feature = "cpu-toolkit", feature = "trace"))]
+        if let Some(probe) = &mut bus.probe {
+            probe.stock_decodes += 1;
+        }
         let register = opcode & 7;
         let bit = (opcode >> 3) & 7;
         match opcode >> 6 {
             0 => {
-                let value = self.cb_operand(bus, register, operand);
+                let value = self.read_operand(bus, register);
                 let (result, f) = Self::shift(bit, value, self.f);
                 self.f = f;
                 self.write_operand(bus, register, result);
             }
             1 => {
-                let value = self.cb_operand(bus, register, operand);
+                let value = self.read_operand(bus, register);
                 self.f = (self.f & FLAG_C) | flags(value & (1 << bit) == 0, false, true, false);
             }
             2 => {
-                let value = self.cb_operand(bus, register, operand);
+                let value = self.read_operand(bus, register);
                 self.write_operand(bus, register, value & !(1 << bit));
             }
             _ => {
-                let value = self.cb_operand(bus, register, operand);
+                let value = self.read_operand(bus, register);
                 self.write_operand(bus, register, value | (1 << bit));
             }
-        }
-    }
-
-    // A pilot miss resumes after its timed read. Keep the stock read in
-    // each CB group: hoisting it can slow even unrelated base opcodes.
-    #[inline(always)]
-    fn cb_operand(&mut self, bus: &mut Bus, register: u8, operand: Option<u8>) -> u8 {
-        match operand {
-            Some(value) => value,
-            None => self.read_operand(bus, register),
         }
     }
 

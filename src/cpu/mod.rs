@@ -255,7 +255,7 @@ impl Cpu {
     // A callback here can move dispatch out of run_until even in release builds.
     // Select at compile time so the hot loop keeps the CPU registers live.
     #[inline(always)]
-    fn step_with<const TOOLKIT: bool>(&mut self, bus: &mut Bus) -> bool {
+    fn step_with<const TOOLKIT: bool>(&mut self, bus: &mut Bus) {
         // Gambatte dispatches HBlank DMA between instructions. Finish all
         // bus accesses before borrowing the bus, then arbitrate interrupts.
         bus.begin_instruction();
@@ -272,13 +272,16 @@ impl Cpu {
             self.pc = self.pc.wrapping_sub(1);
             self.halt_bug = false;
         }
-        let hit = self.dispatch::<TOOLKIT>(opcode, bus);
+        self.dispatch::<TOOLKIT>(opcode, bus);
+    }
+
+    #[inline(always)]
+    fn finish_step(bus: &mut Bus) {
         #[cfg(feature = "trace")]
         {
             bus.instruction_pc = None;
         }
         bus.finish_instruction();
-        hit
     }
 
     /// Run instructions until HALT, `limit`, or the next blit deadline.

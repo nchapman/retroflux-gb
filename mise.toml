@@ -36,7 +36,7 @@ run = "python3 -B tools/conformance.py"
 run = "cargo test --locked --workspace"
 
 [tasks."test:cpu"]
-description = "Compare the opt-in CPU rows to stock, including ordered bus events"
+description = "Compare the complete opt-in SM83 decoder to stock, including ordered bus events"
 run = "cargo test --locked --release --lib --features cpu-toolkit,trace toolkit"
 
 [tasks.bench]
