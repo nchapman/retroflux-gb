@@ -28,7 +28,13 @@ fn assert_dispatch(code: &[u8], hit: bool, expected: bool) {
 fn pilot_claims_exactly_its_base_and_cb_encodings() {
     for opcode in 0..=255 {
         for (code, expected) in [
-            ([opcode, 0xff], matches!(opcode, 0x06 | 0x80..=0x87)),
+            (
+                [opcode, 0xff],
+                matches!(
+                    opcode,
+                    0x06 | 0x80..=0xbf | 0xc6 | 0xce | 0xd6 | 0xde | 0xe6 | 0xee | 0xf6 | 0xfe
+                ),
+            ),
             ([0xcb, opcode], opcode <= 7),
         ] {
             let mut gb = machine(Model::Dmg, &code);
@@ -39,47 +45,58 @@ fn pilot_claims_exactly_its_base_and_cb_encodings() {
 }
 
 #[test]
-fn recorded_byte_operations_rebind_values_and_flags() {
-    use retroflux_cpu::{Word, record::Expr};
-    let (sum, half, carry) = super::add(Expr::Input(0), Expr::Input(1));
-    let zero = sum.is_zero();
+fn recorded_rotation_rebinds_the_input() {
+    use retroflux_cpu::record::Expr;
     let (rotated, shifted) = super::rlc(Expr::Input(0));
-
     for a in 0..=255u8 {
         let read = |_: usize| a;
         assert_eq!(rotated.eval(read), a.rotate_left(1));
         assert_eq!(shifted.eval(read), a >= 128);
-        for b in 0..=255u8 {
-            let read = |i: usize| [a, b][i];
-            let (value, h, c) = super::super::add_with_carry(a, b, false);
-            assert_eq!(
-                (
-                    sum.eval(read),
-                    zero.eval(read),
-                    half.eval(read),
-                    carry.eval(read)
-                ),
-                (value, value == 0, h, c),
-                "{a:02x} + {b:02x}"
-            );
-        }
     }
 }
 
 #[test]
-fn add_matches_stock_for_every_byte_pair() {
+fn accumulator_matches_stock_for_every_byte_pair_and_carry() {
+    use retroflux_cpu::{Word, record::Expr};
     let mut stock = machine(Model::Dmg, &[]);
     let mut pilot = machine(Model::Dmg, &[]);
-    for a in 0..=255 {
-        for b in 0..=255 {
-            for gb in [&mut stock, &mut pilot] {
-                gb.cpu.a = a;
-                gb.cpu.b = b;
-                gb.cpu.f = 0xf0;
+    for op in 0..8u8 {
+        let opcode = 0x80 | op << 3; // B is independent of A.
+        // One recording per operation. Bind F at evaluation time, not at
+        // decode time, so consecutive executions can have different carries.
+        let carry_in = Expr::Input(2).rotate_left(3).high_bit();
+        let out = super::accumulator(u32::from(op), Expr::Input(0), Expr::Input(1), carry_in);
+        for a in 0..=255 {
+            for b in 0..=255 {
+                for f in [0, 0xf0] {
+                    for gb in [&mut stock, &mut pilot] {
+                        gb.cpu.a = a;
+                        gb.cpu.b = b;
+                        gb.cpu.f = f;
+                    }
+                    stock.cpu.dispatch::<false>(opcode, &mut stock.bus);
+                    assert!(pilot.cpu.dispatch::<true>(opcode, &mut pilot.bus));
+                    assert_eq!(
+                        stock.cpu.af(),
+                        pilot.cpu.af(),
+                        "opcode={opcode:02x} {a} {b} {f}"
+                    );
+
+                    let read = |i: usize| [a, b, f][i];
+                    let recorded = out.write.as_ref().map_or(a, |result| result.eval(read));
+                    let flags = super::super::flags(
+                        out.zero.eval(read),
+                        out.subtract,
+                        out.half.eval(read),
+                        out.carry.eval(read),
+                    );
+                    assert_eq!(
+                        stock.cpu.af(),
+                        u16::from_be_bytes([recorded, flags]),
+                        "recorded {opcode:02x} {a} {b} {f}"
+                    );
+                }
             }
-            stock.cpu.dispatch::<false>(0x80, &mut stock.bus);
-            assert!(pilot.cpu.dispatch::<true>(0x80, &mut pilot.bus));
-            assert_eq!(stock.cpu.af(), pilot.cpu.af(), "ADD {a:#04x}, {b:#04x}");
         }
     }
 }
@@ -129,7 +146,10 @@ mod traced {
     fn implemented_rows_execute_without_fallback() {
         check(&[0x06, 0xa5], true, 8);
         for r in 0..8 {
-            check(&[0x80 | r], true, if r == 6 { 8 } else { 4 });
+            check(&[0xc6 | r << 3, 0xff], true, 8);
+            for op in 0..8 {
+                check(&[0x80 | op << 3 | r], true, if r == 6 { 8 } else { 4 });
+            }
             check(&[0xcb, r], true, if r == 6 { 16 } else { 8 });
         }
     }
@@ -173,7 +193,7 @@ mod traced {
     #[test]
     fn fallback_resumes_after_the_last_opcode_fetch() {
         check(&[0x0e, 0xcb], false, 8); // LD C,d8
-        check(&[0x88], false, 4); // ADC A,B
+        check(&[0x78], false, 4); // LD A,B
         check(&[0xcb, 0x08], false, 8); // RRC B
         check(&[0xcb, 0x46], false, 12); // BIT 0,(HL)
     }

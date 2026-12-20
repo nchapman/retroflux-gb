@@ -1,15 +1,41 @@
 //! Opt-in SM83 rows following Gambatte's `libgambatte/src/cpu.cpp` at
 //! c29be25 (Copyright 2007 sinamas, GPL-2.0-only).
 
-use super::{Bus, Cpu};
+use super::{Bus, Cpu, FLAG_C};
 use retroflux_cpu::Word;
 
-// Only the pure arithmetic is replayable. Operand access and flag packing
-// stay on the timed CPU path.
-fn add<W: Word<Bits = u8>>(a: W, b: W) -> (W, W::Flag, W::Flag) {
-    let half = a.carry_out(&b, 0x0f);
-    let carry = a.carry_out(&b, 0xff);
-    (a.wrapping_add(b), half, carry)
+struct AluResult<W: Word> {
+    write: Option<W>,
+    zero: W::Flag,
+    subtract: bool,
+    half: W::Flag,
+    carry: W::Flag,
+}
+
+// Specialize the ALU selector alongside the literal dispatch opcode.
+#[inline(always)]
+fn accumulator<W: Word<Bits = u8>>(op: u32, a: W, b: W, carry: W::Flag) -> AluResult<W> {
+    // Return the ALU result, half carry and carry. CP discards the result
+    // only after testing it for zero; SUB and CP ignore the incoming carry.
+    let (result, half, carry) = match op {
+        0 => a.add_with_carry(b, false.into(), 0x0f), // ADD
+        1 => a.add_with_carry(b, carry, 0x0f),        // ADC
+        2 | 7 => a.sub_with_borrow(b, false.into(), 0x0f), // SUB, CP
+        3 => a.sub_with_borrow(b, carry, 0x0f),       // SBC
+        // Put the source first for commutative logic. On arm64 the
+        // opposite order added branches to shared tails in the hot loop.
+        4 => (b & a, true.into(), false.into()),  // AND
+        5 => (b ^ a, false.into(), false.into()), // XOR
+        6 => (b | a, false.into(), false.into()), // OR
+        _ => unreachable!("three-bit ALU selector"),
+    };
+    AluResult {
+        zero: result.is_zero(),
+        subtract: matches!(op, 2 | 3 | 7),
+        half,
+        carry,
+        write: (op != 7).then_some(result),
+    }
 }
 
 fn rlc<W: Word<Bits = u8>>(value: W) -> (W, W::Flag) {
@@ -18,16 +44,29 @@ fn rlc<W: Word<Bits = u8>>(value: W) -> (W, W::Flag) {
 }
 
 impl Cpu {
-    // Only the differential tests use the result: false means a stock fallback.
+    #[inline(always)]
+    fn toolkit_alu(&mut self, op: u32, value: u8) {
+        let out = accumulator(op, self.a, value, self.f & FLAG_C != 0);
+        if let Some(result) = out.write {
+            self.a = result;
+        }
+        self.set_flags(out.zero, out.subtract, out.half, out.carry);
+    }
+
+    // Both paths finish the instruction. False reports stock involvement to
+    // tests; it is never a request to fetch again, even after a CB prefix.
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[retroflux_cpu::decoder(8)]
     pub(super) fn dispatch_toolkit(&mut self, opcode: u8, bus: &mut Bus) -> bool {
         match opcode {
-            Add("10000 src:r3") => {
+            Register("10 op:u3 src:r3") => {
                 let value = self.read_operand(bus, src as u8);
-                let (sum, half, carry) = add(self.a, value);
-                self.a = sum;
-                self.set_flags(sum == 0, false, half, carry);
+                self.toolkit_alu(op, value);
+                true
+            }
+            Immediate("11 op:u3 110") => {
+                let value = self.fetch(bus);
+                self.toolkit_alu(op, value);
                 true
             }
             Load("00000110") => {
