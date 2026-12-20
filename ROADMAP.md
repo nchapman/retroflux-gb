@@ -45,7 +45,7 @@ The [acceptance results](PLAN.md#where-it-stands) are from macOS ARM64. They est
 
 Five routes have no persistent storage. Four of the six battery-backed routes left saves unchanged around the midpoint. [Save-change discovery](suites/gameplay/README.md#lifecycle-coverage) exercises them separately. [Tetris DX](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include) still produces different video at step 1,794 if the host supplies newer battery data. Reproducing the old output requires the old data; loading machine state must not silently rewind saves.
 
-The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory comparisons and save discovery first used Lab `7025ff9`; the [project suites](retroflux.toml) now use `d9effdc`. After the [Git dependency switch](Cargo.toml) at `f364178`, the standalone build and all four `mise run verify` gates passed: project checks, generated Gambatte comparisons, the 15-game smoke sample and native/export integration. The private gameplay and transition suites run separately.
+The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory comparisons and save discovery first used Lab `7025ff9`; the [project suites](retroflux.toml) now use `19eada9`. After the [Git dependency switch](Cargo.toml) at `f364178`, the standalone build and all four `mise run verify` gates passed: project checks, generated Gambatte comparisons, the 15-game smoke sample and native/export integration. The private gameplay and transition suites run separately.
 
 ## Release checklist, in priority order
 

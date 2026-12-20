@@ -22,20 +22,19 @@ existing `stats` instrumentation and observes per-step work. No profiling
 storage or updates are compiled into normal builds; the existing CPU instruction
 count and dot clock are unchanged. The task checks the SDK benchmark's full
 replay digest across passes, including A/V, final state and persistent bytes.
-The pinned SDK exposes this digest only via the benchmark runner; its internal
-timings are discarded. Only the separate window timings from the uninstrumented
-build enter the capture.
+The capture uses the benchmark runner for this digest and discards its internal
+timings. Only the separate window timings from the uninstrumented build enter
+the capture.
 
 ## Read the capture offline
 
-Use a trusted newer `retroflux-lab` with `profile report` and `profile breakdown`;
-the Lab pinned by GB predates these commands. No SDK or Lab upgrade is needed to
-capture. Use new output files for the report. Treat the captures and reports as
+Use the pinned Lab to render an offline report or inspect a counter across
+routes. Use new output files for the report. Treat the captures and reports as
 private: they identify routes even though they do not include local input paths.
 
 ```sh
-retroflux-lab profile report --input target/profiles/tetris.json --output target/profiles/report.json --html target/profiles/index.html
-retroflux-lab profile breakdown --input target/profiles/tetris.json --counter dist.bus.early_barrier.lcd_poll
+mise run lab -- profile report --input target/profiles/tetris.json --output target/profiles/report.json --html target/profiles/index.html
+mise run lab -- profile breakdown --input target/profiles/tetris.json --counter dist.bus.early_barrier.lcd_poll
 ```
 
 ## What is counted
@@ -53,5 +52,5 @@ retroflux-lab profile breakdown --input target/profiles/tetris.json --counter di
 
 These are work counts, not time shares. A duplicated presentation may have no
 new guest work, and one SDK step can cover more or less than a full LCD scan.
-See the [SDK profiling guide](https://github.com/nchapman/retroflux/blob/main/docs/profiling.md)
+See the [SDK profiling guide](https://github.com/nchapman/retroflux/blob/19eada9736986bad05ca0400e7838cba22669ae2/docs/profiling.md)
 for interpretation and Lab's capture format.
