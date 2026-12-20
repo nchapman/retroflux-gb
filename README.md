@@ -6,6 +6,22 @@ A Game Boy and Game Boy Color emulator core written in safe Rust. It runs native
 
 The compatibility target is the observable behavior of [one pinned Gambatte build](PLAN.md#upstream-gambatte), including its quirks. The core starts after boot and needs no boot ROM.
 
+## CPU toolkit pilot
+
+Stock execution remains the default. The `cpu-toolkit` feature routes ADD A,r,
+LD B,d8 and CB RLC r through [checked encodings](src/cpu/toolkit.rs), including
+the timed (HL) forms. All other instructions still use stock dispatch.
+
+```sh
+mise run test:cpu
+cargo build --locked --release -p retroflux-gb-libretro --features cpu-toolkit --target-dir target/pilot
+```
+
+Keep `trace` enabled for the bus-order differential, not for timings. To replay
+this build, point a private local config at the pilot export and pass it
+explicitly to `mise run lab -- --local CONFIG verify`. The ordinary verification
+tasks rebuild the stock export.
+
 ## Run without a game ROM
 
 Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). This experimental branch pins the SDK and Lab to the unpublished Retroflux revision `575b0a2`. Cargo must have the revision cached or be configured to fetch it from the trusted local Retroflux checkout.

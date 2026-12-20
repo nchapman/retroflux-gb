@@ -18,9 +18,17 @@ impl Cpu {
     // register selectors, ALU operations and conditions without a second
     // runtime dispatch. The exhaustive match checks the list for omissions.
     #[inline(always)]
-    pub(super) fn dispatch(&mut self, opcode: u8, bus: &mut Bus) {
+    pub(super) fn dispatch<const TOOLKIT: bool>(&mut self, opcode: u8, bus: &mut Bus) -> bool {
         macro_rules! dispatch {
             ($($op:literal),* $(,)?) => {
+                // Specialize both paths on the same literals so fallback doesn't
+                // add a second dynamic dispatch to every stock instruction.
+                #[cfg(feature = "cpu-toolkit")]
+                if TOOLKIT {
+                    return match opcode {
+                        $($op => self.dispatch_toolkit($op, bus),)*
+                    };
+                }
                 match opcode {
                     $($op => self.execute($op, bus),)*
                 }
@@ -45,6 +53,7 @@ impl Cpu {
             0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xEB, 0xEC, 0xED, 0xEE, 0xEF,
             0xF0, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
         );
+        false
     }
 
     #[expect(
@@ -53,7 +62,7 @@ impl Cpu {
     )]
     // Avoid expanding the entire decoder 256 times without optimization.
     #[cfg_attr(not(debug_assertions), inline(always))]
-    fn execute(&mut self, opcode: u8, bus: &mut Bus) {
+    pub(super) fn execute(&mut self, opcode: u8, bus: &mut Bus) {
         match opcode {
             0x00 => {}
             0x08 => {
@@ -291,7 +300,10 @@ impl Cpu {
                 }
                 self.ime = true;
             }
-            0xCB => self.cb(bus),
+            0xCB => {
+                let extended = self.fetch_opcode(bus);
+                self.dispatch_cb(extended, bus);
+            }
 
             // Invalid opcodes lock up hardware; treat them as one-cycle NOPs.
             0xD3 | 0xDB | 0xDD | 0xE3 | 0xE4 | 0xEB | 0xEC | 0xED | 0xF4 | 0xFC | 0xFD => {}
@@ -407,8 +419,7 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn cb(&mut self, bus: &mut Bus) {
-        let opcode = self.fetch_opcode(bus);
+    pub(super) fn dispatch_cb(&mut self, opcode: u8, bus: &mut Bus) {
         let register = opcode & 7;
         let bit = (opcode >> 3) & 7;
         match opcode >> 6 {

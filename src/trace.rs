@@ -34,7 +34,7 @@ const MAX_DOTS: u64 = 1200 * FRAME;
 pub(crate) struct Probe {
     pub ticks: u64,
     pub fetch: bool,
-    events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
     registers: Option<registers::Rows>,
 }
 

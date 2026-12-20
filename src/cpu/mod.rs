@@ -5,6 +5,8 @@
 //! on the current speed. DMA can stall the CPU beyond the instruction cost.
 
 mod decode;
+#[cfg(feature = "cpu-toolkit")]
+mod toolkit;
 
 use crate::bus::Bus;
 use crate::model::Model;
@@ -247,6 +249,13 @@ impl Cpu {
     /// Execute one instruction. The caller handles HALT and interrupts.
     #[inline(always)]
     pub fn step(&mut self, bus: &mut Bus) {
+        self.step_with::<{ cfg!(feature = "cpu-toolkit") }>(bus);
+    }
+
+    // A callback here can move dispatch out of run_until even in release builds.
+    // Select at compile time so the hot loop keeps the CPU registers live.
+    #[inline(always)]
+    fn step_with<const TOOLKIT: bool>(&mut self, bus: &mut Bus) -> bool {
         // Gambatte dispatches HBlank DMA between instructions. Finish all
         // bus accesses before borrowing the bus, then arbitrate interrupts.
         bus.begin_instruction();
@@ -263,12 +272,13 @@ impl Cpu {
             self.pc = self.pc.wrapping_sub(1);
             self.halt_bug = false;
         }
-        self.dispatch(opcode, bus);
+        let hit = self.dispatch::<TOOLKIT>(opcode, bus);
         #[cfg(feature = "trace")]
         {
             bus.instruction_pc = None;
         }
         bus.finish_instruction();
+        hit
     }
 
     /// Run instructions until HALT, `limit`, or the next blit deadline.
