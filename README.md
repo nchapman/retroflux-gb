@@ -15,6 +15,10 @@ CB handlers receive the byte already read from the selected operand. Return
 `Some(result)` for writeback or `None` to let stock handle that same byte.
 The tests check bus access order for every CB opcode independently of parity.
 
+ADD and RLC use shared `Word` arithmetic on `u8`. Only tests enable the
+symbolic recorder to reuse those expressions with every byte input. Timed
+reads, flag packing and writeback stay in the guest.
+
 ```sh
 mise run test:cpu
 cargo build --locked --release -p retroflux-gb-libretro --features cpu-toolkit --target-dir target/pilot
@@ -27,7 +31,7 @@ tasks rebuild the stock export.
 
 ## Run without a game ROM
 
-Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). This experimental branch pins the SDK and Lab to the unpublished Retroflux revision `575b0a2`. Cargo must have the revision cached or be configured to fetch it from the trusted local Retroflux checkout.
+Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). This experimental branch pins the SDK and Lab to the unpublished Retroflux revision `b2bd383`. Cargo must have the revision cached or be configured to fetch it from the trusted local Retroflux checkout.
 
 From this repository’s root, run the tests and try the native core with generated cartridges:
 

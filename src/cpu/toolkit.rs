@@ -2,6 +2,20 @@
 //! c29be25 (Copyright 2007 sinamas, GPL-2.0-only).
 
 use super::{Bus, Cpu};
+use retroflux_cpu::Word;
+
+// Only the pure arithmetic is replayable. Operand access and flag packing
+// stay on the timed CPU path.
+fn add<W: Word<Bits = u8>>(a: W, b: W) -> (W, W::Flag, W::Flag) {
+    let half = a.carry_out(&b, 0x0f);
+    let carry = a.carry_out(&b, 0xff);
+    (a.wrapping_add(b), half, carry)
+}
+
+fn rlc<W: Word<Bits = u8>>(value: W) -> (W, W::Flag) {
+    let carry = value.high_bit();
+    (value.rotate_left(1), carry)
+}
 
 impl Cpu {
     // Only the differential tests use the result: false means a stock fallback.
@@ -11,8 +25,7 @@ impl Cpu {
         match opcode {
             Add("10000 src:r3") => {
                 let value = self.read_operand(bus, src as u8);
-                let (sum, carry) = self.a.overflowing_add(value);
-                let half = (self.a & 0x0f) + (value & 0x0f) > 0x0f;
+                let (sum, half, carry) = add(self.a, value);
                 self.a = sum;
                 self.set_flags(sum == 0, false, half, carry);
                 true
@@ -47,8 +60,8 @@ impl Cpu {
         // The prefix handler has already read the register or (HL).
         match opcode {
             Rlc("00000 ...") => {
-                let result = value.rotate_left(1);
-                self.set_flags(result == 0, false, false, value & 0x80 != 0);
+                let (result, carry) = rlc(value);
+                self.set_flags(result == 0, false, false, carry);
                 Some(result)
             }
             _ => None,

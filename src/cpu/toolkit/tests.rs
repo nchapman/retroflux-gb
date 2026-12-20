@@ -39,6 +39,34 @@ fn pilot_claims_exactly_its_base_and_cb_encodings() {
 }
 
 #[test]
+fn recorded_byte_operations_rebind_values_and_flags() {
+    use retroflux_cpu::{Word, record::Expr};
+    let (sum, half, carry) = super::add(Expr::Input(0), Expr::Input(1));
+    let zero = sum.is_zero();
+    let (rotated, shifted) = super::rlc(Expr::Input(0));
+
+    for a in 0..=255u8 {
+        let read = |_: usize| a;
+        assert_eq!(rotated.eval(read), a.rotate_left(1));
+        assert_eq!(shifted.eval(read), a >= 128);
+        for b in 0..=255u8 {
+            let read = |i: usize| [a, b][i];
+            let (value, h, c) = super::super::add_with_carry(a, b, false);
+            assert_eq!(
+                (
+                    sum.eval(read),
+                    zero.eval(read),
+                    half.eval(read),
+                    carry.eval(read)
+                ),
+                (value, value == 0, h, c),
+                "{a:02x} + {b:02x}"
+            );
+        }
+    }
+}
+
+#[test]
 fn add_matches_stock_for_every_byte_pair() {
     let mut stock = machine(Model::Dmg, &[]);
     let mut pilot = machine(Model::Dmg, &[]);
