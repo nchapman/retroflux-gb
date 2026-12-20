@@ -302,7 +302,7 @@ impl Cpu {
             }
             0xCB => {
                 let extended = self.fetch_opcode(bus);
-                self.dispatch_cb(extended, bus);
+                self.dispatch_cb(extended, bus, None);
             }
 
             // Invalid opcodes lock up hardware; treat them as one-cycle NOPs.
@@ -419,28 +419,38 @@ impl Cpu {
     }
 
     #[inline(always)]
-    pub(super) fn dispatch_cb(&mut self, opcode: u8, bus: &mut Bus) {
+    pub(super) fn dispatch_cb(&mut self, opcode: u8, bus: &mut Bus, operand: Option<u8>) {
         let register = opcode & 7;
         let bit = (opcode >> 3) & 7;
         match opcode >> 6 {
             0 => {
-                let value = self.read_operand(bus, register);
+                let value = self.cb_operand(bus, register, operand);
                 let (result, f) = Self::shift(bit, value, self.f);
                 self.f = f;
                 self.write_operand(bus, register, result);
             }
             1 => {
-                let value = self.read_operand(bus, register);
+                let value = self.cb_operand(bus, register, operand);
                 self.f = (self.f & FLAG_C) | flags(value & (1 << bit) == 0, false, true, false);
             }
             2 => {
-                let value = self.read_operand(bus, register);
+                let value = self.cb_operand(bus, register, operand);
                 self.write_operand(bus, register, value & !(1 << bit));
             }
             _ => {
-                let value = self.read_operand(bus, register);
+                let value = self.cb_operand(bus, register, operand);
                 self.write_operand(bus, register, value | (1 << bit));
             }
+        }
+    }
+
+    // A pilot miss resumes after its timed read. Keep the stock read in
+    // each CB group: hoisting it can slow even unrelated base opcodes.
+    #[inline(always)]
+    fn cb_operand(&mut self, bus: &mut Bus, register: u8, operand: Option<u8>) -> u8 {
+        match operand {
+            Some(value) => value,
+            None => self.read_operand(bus, register),
         }
     }
 

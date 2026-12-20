@@ -23,7 +23,16 @@ impl Cpu {
             }
             Prefix("11001011") => {
                 let extended = self.fetch_opcode(bus);
-                self.dispatch_toolkit_cb(extended, bus)
+                // CB instructions always read the operand, even BIT.
+                let dst = extended & 7;
+                let value = self.read_operand(bus, dst);
+                if let Some(result) = self.toolkit_cb(extended, value) {
+                    self.write_operand(bus, dst, result);
+                    true
+                } else {
+                    self.dispatch_cb(extended, bus, Some(value));
+                    false
+                }
             }
             _ => {
                 self.execute(opcode, bus);
@@ -34,19 +43,15 @@ impl Cpu {
 
     #[inline(always)]
     #[retroflux_cpu::decoder(8)]
-    fn dispatch_toolkit_cb(&mut self, opcode: u8, bus: &mut Bus) -> bool {
+    fn toolkit_cb(&mut self, opcode: u8, value: u8) -> Option<u8> {
+        // The prefix handler has already read the register or (HL).
         match opcode {
-            Rlc("00000 dst:r3") => {
-                let value = self.read_operand(bus, dst as u8);
+            Rlc("00000 ...") => {
                 let result = value.rotate_left(1);
                 self.set_flags(result == 0, false, false, value & 0x80 != 0);
-                self.write_operand(bus, dst as u8, result);
-                true
+                Some(result)
             }
-            _ => {
-                self.dispatch_cb(opcode, bus);
-                false
-            }
+            _ => None,
         }
     }
 }

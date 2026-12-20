@@ -11,6 +11,9 @@ The compatibility target is the observable behavior of [one pinned Gambatte buil
 Stock execution remains the default. The `cpu-toolkit` feature routes ADD A,r,
 LD B,d8 and CB RLC r through [checked encodings](src/cpu/toolkit.rs), including
 the timed (HL) forms. All other instructions still use stock dispatch.
+CB handlers receive the byte already read from the selected operand. Return
+`Some(result)` for writeback or `None` to let stock handle that same byte.
+The tests check bus access order for every CB opcode independently of parity.
 
 ```sh
 mise run test:cpu
