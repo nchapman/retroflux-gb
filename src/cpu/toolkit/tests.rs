@@ -67,39 +67,35 @@ fn accumulator_matches_stock_for_every_byte_pair_and_carry() {
         // One recording per operation. Bind F at evaluation time, not at
         // decode time, so consecutive executions can have different carries.
         let carry_in = Expr::Input(2).rotate_left(3).high_bit();
-        let out = super::accumulator(u32::from(op), Expr::Input(0), Expr::Input(1), carry_in);
-        for a in 0..=255 {
-            for b in 0..=255 {
-                for f in [0, 0xf0] {
-                    for gb in [&mut stock, &mut toolkit] {
-                        gb.cpu.a = a;
-                        gb.cpu.b = b;
-                        gb.cpu.f = f;
-                        gb.bus.begin_instruction();
-                    }
-                    stock.cpu.dispatch::<false>(opcode, &mut stock.bus);
-                    toolkit.cpu.dispatch::<true>(opcode, &mut toolkit.bus);
-                    assert_eq!(
-                        stock.cpu.af(),
-                        toolkit.cpu.af(),
-                        "opcode={opcode:02x} {a} {b} {f}"
-                    );
-
-                    let read = |i: usize| [a, b, f][i];
-                    let recorded = out.write.as_ref().map_or(a, |result| result.eval(read));
-                    let flags = super::super::flags(
-                        out.zero.eval(read),
-                        out.subtract,
-                        out.half.eval(read),
-                        out.carry.eval(read),
-                    );
-                    assert_eq!(
-                        stock.cpu.af(),
-                        u16::from_be_bytes([recorded, flags]),
-                        "recorded {opcode:02x} {a} {b} {f}"
-                    );
-                }
+        let out = super::accumulator(op, Expr::Input(0), Expr::Input(1), carry_in);
+        for (a, b, f) in retroflux_cpu::byte_cases([0, 0xf0]) {
+            for gb in [&mut stock, &mut toolkit] {
+                gb.cpu.a = a;
+                gb.cpu.b = b;
+                gb.cpu.f = f;
+                gb.bus.begin_instruction();
             }
+            stock.cpu.dispatch::<false>(opcode, &mut stock.bus);
+            toolkit.cpu.dispatch::<true>(opcode, &mut toolkit.bus);
+            assert_eq!(
+                stock.cpu.af(),
+                toolkit.cpu.af(),
+                "opcode={opcode:02x} {a} {b} {f}"
+            );
+
+            let read = |i: usize| [a, b, f][i];
+            let recorded = out.write.as_ref().map_or(a, |result| result.eval(read));
+            let flags = super::super::flags(
+                out.zero.eval(read),
+                out.subtract,
+                out.half.eval(read),
+                out.carry.eval(read),
+            );
+            assert_eq!(
+                stock.cpu.af(),
+                u16::from_be_bytes([recorded, flags]),
+                "recorded {opcode:02x} {a} {b} {f}"
+            );
         }
     }
 }

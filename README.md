@@ -21,6 +21,12 @@ reads the operand once and skips writeback only for BIT. The accumulator
 ALU and RLC also work on recorded `Word` inputs in tests. Recording is
 not part of frame execution.
 
+The toolkit specializes a whole step, including instruction retirement,
+so register selectors are constants and retirement stays inside the
+dispatch arms. For example, `IncDec("00 dst:b3 10 dec:bool")` supplies
+a byte and a boolean directly to the handler. The stock build generates
+its own exhaustive match without a toolkit dependency.
+
 The [differential tests](src/cpu/toolkit/tests.rs) compare both paths on
 DMG and CGB, including ordered bus events, clocks and serialized state.
 They also check every ALU byte pair and carry, decimal adjustment, the
@@ -38,7 +44,7 @@ tasks rebuild the stock export.
 
 ## Run without a game ROM
 
-Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). This experimental branch pins the SDK and Lab to the unpublished Retroflux revision `98c7763`. Cargo must have the revision cached or be configured to fetch it from the trusted local Retroflux checkout.
+Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). This experimental branch pins the SDK and Lab to the unpublished Retroflux revision `a13f4ae`. Cargo must have the revision cached or be configured to fetch it from the trusted local Retroflux checkout.
 
 From this repository’s root, run the tests and try the native core with generated cartridges:
 

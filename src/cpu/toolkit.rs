@@ -14,7 +14,7 @@ struct AluResult<W: Word> {
 
 // Specialize the ALU selector alongside the literal dispatch opcode.
 #[inline(always)]
-fn accumulator<W: Word<Bits = u8>>(op: u32, a: W, b: W, carry: W::Flag) -> AluResult<W> {
+fn accumulator<W: Word<Bits = u8>>(op: u8, a: W, b: W, carry: W::Flag) -> AluResult<W> {
     // Return the ALU result, half carry and carry. CP discards the result
     // only after testing it for zero; SUB and CP ignore the incoming carry.
     let (result, half, carry) = match op {
@@ -22,11 +22,9 @@ fn accumulator<W: Word<Bits = u8>>(op: u32, a: W, b: W, carry: W::Flag) -> AluRe
         1 => a.add_with_carry(b, carry, 0x0f),        // ADC
         2 | 7 => a.sub_with_borrow(b, false.into(), 0x0f), // SUB, CP
         3 => a.sub_with_borrow(b, carry, 0x0f),       // SBC
-        // Put the source first for commutative logic. On arm64 the
-        // opposite order added branches to shared tails in the hot loop.
-        4 => (b & a, true.into(), false.into()),  // AND
-        5 => (b ^ a, false.into(), false.into()), // XOR
-        6 => (b | a, false.into(), false.into()), // OR
+        4 => (a & b, true.into(), false.into()),      // AND
+        5 => (a ^ b, false.into(), false.into()),     // XOR
+        6 => (a | b, false.into(), false.into()),     // OR
         _ => unreachable!("three-bit ALU selector"),
     };
     AluResult {
@@ -47,7 +45,7 @@ fn rlc<W: Word<Bits = u8>>(value: W) -> (W, W::Flag) {
 // release builds can dispatch a second time on an already-known selector.
 impl Cpu {
     #[inline(always)]
-    fn toolkit_alu(&mut self, op: u32, value: u8) {
+    fn toolkit_alu(&mut self, op: u8, value: u8) {
         let out = accumulator(op, self.a, value, self.f & FLAG_C != 0);
         if let Some(result) = out.write {
             self.a = result;
@@ -57,7 +55,7 @@ impl Cpu {
 
     // The same first four operations also rotate A without setting Z.
     #[inline(always)]
-    fn rotate_shift(&mut self, op: u32, value: u8, test_zero: bool) -> u8 {
+    fn rotate_shift(&mut self, op: u8, value: u8, test_zero: bool) -> u8 {
         let incoming = u8::from(self.f & FLAG_C != 0);
         let (result, carry) = match op {
             0 => rlc(value),
@@ -74,7 +72,6 @@ impl Cpu {
         result
     }
 
-    #[inline(always)]
     fn decimal_adjust(&mut self) {
         let subtract = self.f & FLAG_N != 0;
         let carry = self.f & FLAG_C != 0 || (!subtract && self.a > 0x99);
@@ -88,7 +85,6 @@ impl Cpu {
         self.set_flags(self.a == 0, subtract, false, carry);
     }
 
-    #[inline(always)]
     fn transfer_a(&mut self, bus: &mut Bus, address: u16, load: bool) {
         if load {
             self.a = Self::read(bus, address);
@@ -116,7 +112,6 @@ impl Cpu {
         bus.idle();
     }
 
-    #[inline(always)]
     fn indirect_a(&mut self, bus: &mut Bus, mode: usize, load: bool) {
         // BC, DE, HL+, HL−. Update HL only after the access.
         let address = self.pair(mode.min(2));
@@ -166,10 +161,10 @@ impl Cpu {
     #[inline(always)]
     fn inc_dec(&mut self, bus: &mut Bus, dst: u8, dec: bool) {
         let value = self.read_operand(bus, dst);
-        let (result, half) = if !dec {
-            (value.wrapping_add(1), value & 15 == 15)
-        } else {
+        let (result, half) = if dec {
             (value.wrapping_sub(1), value & 15 == 0)
+        } else {
+            (value.wrapping_add(1), value & 15 == 15)
         };
         self.f = (self.f & FLAG_C) | flags(result == 0, dec, half, false);
         self.write_operand(bus, dst, result);
@@ -202,10 +197,24 @@ impl Cpu {
         }
     }
 
-    // One map, specialized by the same literal dispatch as the stock CPU.
+    // Specialize the entire step so the common retirement code doesn't
+    // add a branch to every instruction. The checked base map below owns
+    // the instruction set, including the illegal-byte fallback.
+    #[inline(always)]
+    #[retroflux_cpu::decoder(8, specialize)]
+    pub(super) fn toolkit_step(&mut self, opcode: u8, bus: &mut Bus) {
+        match opcode {
+            Step("byte:b8") => {
+                self.dispatch_toolkit(byte, bus);
+                Self::finish_step(bus);
+            }
+            _ => unreachable!(),
+        }
+    }
+
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[retroflux_cpu::decoder(8, identify = base_row)]
-    pub(super) fn dispatch_toolkit(&mut self, opcode: u8, bus: &mut Bus) {
+    fn dispatch_toolkit(&mut self, opcode: u8, bus: &mut Bus) {
         match opcode {
             Nop("00000000") => {}
             StoreSp("00001000") => {
@@ -221,8 +230,8 @@ impl Cpu {
                 self.halted = self.switch_wait != 0;
             }
             Jr("00011000") => self.relative_jump(bus),
-            JrIf("001 cc:u2 000") => {
-                if self.condition(cc as u8) {
+            JrIf("001 cc:b2 000") => {
+                if self.condition(cc) {
                     self.relative_jump(bus);
                 } else {
                     self.fetch(bus);
@@ -238,18 +247,18 @@ impl Cpu {
                 self.f = (self.f & FLAG_Z) | flags(false, false, half, carry);
                 bus.idle();
             }
-            IndirectA("00 mode:r2 load:u1 010") => self.indirect_a(bus, mode, load != 0),
-            IncDecPair("00 pair:r2 dec:u1 011") => {
-                let delta = if dec == 0 { 1 } else { -1 };
+            IndirectA("00 mode:r2 load:bool 010") => self.indirect_a(bus, mode, load),
+            IncDecPair("00 pair:r2 dec:bool 011") => {
+                let delta = if dec { -1 } else { 1 };
                 self.set_pair(pair, self.pair(pair).wrapping_add_signed(delta));
                 bus.idle();
             }
-            IncDec("00 dst:r3 10 dec:u1") => self.inc_dec(bus, dst as u8, dec != 0),
-            LoadByte("00 dst:r3 110") => {
+            IncDec("00 dst:b3 10 dec:bool") => self.inc_dec(bus, dst, dec),
+            LoadByte("00 dst:b3 110") => {
                 let value = self.fetch(bus);
-                self.write_operand(bus, dst as u8, value);
+                self.write_operand(bus, dst, value);
             }
-            RotateA("000 op:u2 111") => self.a = self.rotate_shift(op, self.a, false),
+            RotateA("000 op:b2 111") => self.a = self.rotate_shift(op, self.a, false),
             Daa("00100111") => self.decimal_adjust(),
             Complement("00101111") => {
                 self.a = !self.a;
@@ -258,43 +267,39 @@ impl Cpu {
             Scf("00110111") => self.f = (self.f & FLAG_Z) | FLAG_C,
             Ccf("00111111") => self.f = (self.f & FLAG_Z) | (!self.f & FLAG_C),
 
-            Move("01 dst:r3 src:r3") => self.move_or_halt(bus, dst as u8, src as u8),
-            Register("10 op:u3 src:r3") => {
-                let value = self.read_operand(bus, src as u8);
+            Move("01 dst:b3 src:b3") => self.move_or_halt(bus, dst, src),
+            Register("10 op:b3 src:b3") => {
+                let value = self.read_operand(bus, src);
                 self.toolkit_alu(op, value);
             }
-            Immediate("11 op:u3 110") => {
+            Immediate("11 op:b3 110") => {
                 let value = self.fetch(bus);
                 self.toolkit_alu(op, value);
             }
 
-            RetIf("110 cc:u2 000") => {
+            RetIf("110 cc:b2 000") => {
                 bus.idle();
-                if self.condition(cc as u8) {
+                if self.condition(cc) {
                     self.return_from_call(bus, false);
                 }
             }
-            Return("110 enable:u1 1001") => self.return_from_call(bus, enable != 0),
-            Stack("11 pair:r2 0 push:u1 01") => self.stack_pair(bus, pair, push != 0),
-            JumpIf("110 cc:u2 010") => self.absolute_jump(bus, self.condition(cc as u8)),
+            Return("110 enable:bool 1001") => self.return_from_call(bus, enable),
+            Stack("11 pair:r2 0 push:bool 01") => self.stack_pair(bus, pair, push),
+            JumpIf("110 cc:b2 010") => self.absolute_jump(bus, self.condition(cc)),
             Jump("11000011") => self.absolute_jump(bus, true),
             JumpHl("11101001") => self.pc = self.hl(),
-            CallIf("110 cc:u2 100") => self.absolute_call(bus, self.condition(cc as u8)),
+            CallIf("110 cc:b2 100") => self.absolute_call(bus, self.condition(cc)),
             Call("11001101") => self.absolute_call(bus, true),
             Restart("11 vector:u3 111") => self.call_target(bus, (vector << 3) as u16),
-            HighA("111 load:u1 00 indirect:u1 0") => {
-                let offset = if indirect == 0 {
-                    self.fetch(bus)
-                } else {
-                    self.c
-                };
-                self.transfer_a(bus, 0xff00 | u16::from(offset), load != 0);
+            HighA("111 load:bool 00 indirect:bool 0") => {
+                let offset = if indirect { self.c } else { self.fetch(bus) };
+                self.transfer_a(bus, 0xff00 | u16::from(offset), load);
             }
-            AbsoluteA("111 load:u1 1010") => {
+            AbsoluteA("111 load:bool 1010") => {
                 let address = self.fetch_word(bus);
-                self.transfer_a(bus, address, load != 0);
+                self.transfer_a(bus, address, load);
             }
-            OffsetSp("111 to_hl:u1 1000") => self.offset_sp(bus, to_hl != 0),
+            OffsetSp("111 to_hl:bool 1000") => self.offset_sp(bus, to_hl),
             LoadSp("11111001") => {
                 bus.idle();
                 self.sp = self.hl();
@@ -330,7 +335,7 @@ impl Cpu {
     #[retroflux_cpu::decoder(8, identify = cb_row)]
     fn toolkit_cb(&mut self, opcode: u8, value: u8) -> Option<u8> {
         match opcode {
-            Shift("00 op:u3 ...") => Some(self.rotate_shift(op, value, true)),
+            Shift("00 op:b3 ...") => Some(self.rotate_shift(op, value, true)),
             Bit("01 bit:u3 ...") => {
                 self.f = (self.f & FLAG_C) | flags(value & (1 << bit) == 0, false, true, false);
                 None
@@ -342,24 +347,12 @@ impl Cpu {
     }
 }
 
-// A missing row must fail the build, not silently inherit illegal-byte timing.
-const _: () = {
-    let mut op = 0;
-    loop {
-        assert!(Cpu::cb_row(op).is_some());
-        assert!(
-            Cpu::base_row(op).is_none()
-                == matches!(
-                    op,
-                    0xd3 | 0xdb | 0xdd | 0xe3 | 0xe4 | 0xeb | 0xec | 0xed | 0xf4 | 0xfc | 0xfd
-                )
-        );
-        if op == 255 {
-            break;
-        }
-        op += 1;
-    }
-};
+// Do not silently give a missing instruction the illegal-byte timing.
+retroflux_cpu::assert_byte_map!(Cpu::cb_row);
+retroflux_cpu::assert_byte_map!(
+    Cpu::base_row,
+    except 0xd3 | 0xdb | 0xdd | 0xe3 | 0xe4 | 0xeb | 0xec | 0xed | 0xf4 | 0xfc | 0xfd,
+);
 
 #[cfg(test)]
 mod tests;
