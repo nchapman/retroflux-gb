@@ -5,8 +5,6 @@
 //! on the current speed. DMA can stall the CPU beyond the instruction cost.
 
 mod decode;
-#[cfg(feature = "cpu-toolkit")]
-mod toolkit;
 
 use crate::bus::Bus;
 use crate::model::Model;
@@ -249,13 +247,6 @@ impl Cpu {
     /// Execute one instruction. The caller handles HALT and interrupts.
     #[inline(always)]
     pub fn step(&mut self, bus: &mut Bus) {
-        self.step_with::<{ cfg!(feature = "cpu-toolkit") }>(bus);
-    }
-
-    // A callback here can move dispatch out of run_until even in release builds.
-    // Select at compile time so the hot loop keeps the CPU registers live.
-    #[inline(always)]
-    fn step_with<const TOOLKIT: bool>(&mut self, bus: &mut Bus) {
         // Gambatte dispatches HBlank DMA between instructions. Finish all
         // bus accesses before borrowing the bus, then arbitrate interrupts.
         bus.begin_instruction();
@@ -272,7 +263,7 @@ impl Cpu {
             self.pc = self.pc.wrapping_sub(1);
             self.halt_bug = false;
         }
-        self.dispatch::<TOOLKIT>(opcode, bus);
+        self.dispatch(opcode, bus);
     }
 
     #[inline(always)]
@@ -359,18 +350,6 @@ impl Cpu {
 
 fn flags(zero: bool, subtract: bool, half: bool, carry: bool) -> u8 {
     (zero as u8) << 7 | (subtract as u8) << 6 | (half as u8) << 5 | (carry as u8) << 4
-}
-
-fn add_with_carry(a: u8, b: u8, carry_in: bool) -> (u8, bool, bool) {
-    let sum = a as u16 + b as u16 + carry_in as u16;
-    let half = (a & 0x0F) + (b & 0x0F) + carry_in as u8 > 0x0F;
-    (sum as u8, half, sum > 0xFF)
-}
-
-fn subtract_with_borrow(a: u8, b: u8, borrow_in: bool) -> (u8, bool, bool) {
-    let diff = a as i16 - b as i16 - borrow_in as i16;
-    let half = (a & 0x0F) < (b & 0x0F) + borrow_in as u8;
-    (diff as u8, half, diff < 0)
 }
 
 fn add_half_words(a: u16, b: u16) -> (u16, bool, bool) {

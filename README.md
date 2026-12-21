@@ -6,45 +6,25 @@ A Game Boy and Game Boy Color emulator core written in safe Rust. It runs native
 
 The compatibility target is the observable behavior of [one pinned Gambatte build](PLAN.md#upstream-gambatte), including its quirks. The core starts after boot and needs no boot ROM.
 
-## CPU toolkit pilot
+## SM83 execution
 
-Stock execution remains the default. The opt-in `cpu-toolkit` feature
-uses [checked instruction families](src/cpu/toolkit.rs) for the entire
-SM83 instead of the [handwritten decoder](src/cpu/decode.rs). There is
-no fallback. A compile-time check covers 245 defined base bytes (including
+The [SM83](src/cpu/mod.rs) uses checked instruction families for its entire
+instruction set. A compile-time check covers 245 defined base bytes (including
 the CB prefix) and all 256 CB bytes. The other 11 base bytes take one
 machine cycle, as in the pinned Gambatte build.
 
-Both interpreters use the same CPU registers, timed bus, interrupt logic
-and state format. The CB prefix fetches its second byte at execution time,
-reads the operand once and skips writeback only for BIT. The accumulator
-ALU and RLC also work on recorded `Word` inputs in tests. Recording is
-not part of frame execution.
+The CB prefix fetches its second byte at execution time, reads the operand
+once and skips writeback only for BIT. The toolkit specializes a whole step,
+including retirement. For example, `IncDec("00 dst:b3 10 dec:bool")` supplies
+a byte and a boolean directly to the handler. Recording is not part of
+frame execution.
 
-The toolkit specializes a whole step, including instruction retirement,
-so register selectors are constants and retirement stays inside the
-dispatch arms. For example, `IncDec("00 dst:b3 10 dec:bool")` supplies
-a byte and a boolean directly to the handler. The stock build generates
-its own exhaustive match without a toolkit dependency.
-
-The [differential tests](src/cpu/toolkit/tests.rs) compare both paths on
-DMG and CGB, including ordered bus events, clocks and serialized state.
-They also check every ALU byte pair and carry, decimal adjustment, the
-HALT bug, interrupt return and CGB speed switching.
-
-```sh
-mise run test:cpu
-cargo build --locked --release -p retroflux-gb-libretro --features cpu-toolkit --target-dir target/pilot
-```
-
-Keep `trace` enabled for the bus-order differential, not for timings. To replay
-this build, point a private local config at the pilot export and pass it
-explicitly to `mise run lab -- --local CONFIG verify`. The ordinary verification
-tasks rebuild the stock export.
+Run `mise run test:cpu` for release CPU tests with tracing. Leave tracing
+off when measuring performance.
 
 ## Run without a game ROM
 
-Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). This experimental branch pins the SDK and Lab to the unpublished Retroflux revision `a13f4ae`. Cargo must have the revision cached or be configured to fetch it from the trusted local Retroflux checkout.
+Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). This experimental branch pins the SDK and Lab to the unpublished Retroflux revision `6d6f40d`. Cargo must have the revision cached or be configured to fetch it from the trusted local Retroflux checkout.
 
 From this repository’s root, run the tests and try the native core with generated cartridges:
 

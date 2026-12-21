@@ -35,8 +35,6 @@ pub(crate) struct Probe {
     pub ticks: u64,
     pub fetch: bool,
     pub(crate) events: Vec<Event>,
-    #[cfg(all(test, feature = "cpu-toolkit"))]
-    pub(crate) stock_decodes: usize,
     registers: Option<registers::Rows>,
 }
 

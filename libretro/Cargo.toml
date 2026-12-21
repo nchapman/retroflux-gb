@@ -8,9 +8,6 @@ publish.workspace = true
 [lib]
 crate-type = ["cdylib"]
 
-[features]
-cpu-toolkit = ["retroflux-gb/cpu-toolkit"]
-
 [dependencies]
 retroflux-gb = { path = ".." }
 retroflux-libretro-export.workspace = true
