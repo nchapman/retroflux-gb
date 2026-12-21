@@ -1,4 +1,4 @@
-//! SP offset expectations follow Gambatte's `libgambatte/src/cpu.cpp` at c29be25.
+//! Instruction expectations follow Gambatte's `libgambatte/src/cpu.cpp` at c29be25.
 //! Copyright (C) 2007 by sinamas `<sinamas at users.sourceforge.net>`, GPL-2.0-only.
 
 use super::{FLAG_C, FLAG_H, FLAG_N, FLAG_Z};
@@ -149,20 +149,35 @@ fn rotate_shift_and_inc_dec_flag_boundaries() {
 
 #[test]
 fn add_hl_preserves_zero_and_carries_from_bits_11_and_15() {
-    let mut gb = machine(Model::Dmg, &[0x09]); // ADD HL,BC
-    for (lhs, rhs, sum, flags) in [
-        (0x00ff, 1, 0x0100, 0),
-        (0x0fff, 1, 0x1000, FLAG_H),
-        (0x8000, 0x8000, 0, FLAG_C),
-        (0xffff, 1, 0, FLAG_H | FLAG_C),
-    ] {
-        for f in [0, 0xf0] {
+    let values = [0u16, 1, 0x00ff, 0x0fff, 0x1000, 0x7fff, 0x8000, 0xffff];
+    for opcode in [0x09, 0x19, 0x29, 0x39] {
+        let mut gb = machine(Model::Dmg, &[opcode]);
+        for (lhs, rhs, f) in retroflux_cpu::operand_cases(values, [0, FLAG_Z, 0x70, 0xf0]) {
             gb.cpu.pc = 0x100;
             gb.cpu.set_hl(lhs);
-            gb.cpu.set_bc(rhs);
             gb.cpu.f = f;
+            match opcode {
+                0x09 => gb.cpu.set_bc(rhs),
+                0x19 => gb.cpu.set_de(rhs),
+                0x29 if rhs != lhs => continue, // ADD HL,HL reads the original pair twice.
+                0x29 => {}
+                0x39 => gb.cpu.sp = rhs,
+                _ => unreachable!(),
+            }
+            let wide = u32::from(lhs) + u32::from(rhs);
+            let carries = lhs ^ rhs ^ wide as u16;
+            let mut expected = gb.cpu.clone();
+            expected.set_hl(wide as u16);
+            expected.f = (f & FLAG_Z)
+                | (if carries & 0x1000 != 0 { FLAG_H } else { 0 })
+                | (if wide > 0xffff { FLAG_C } else { 0 });
+            expected.pc += 1;
+            expected.instructions += 1;
             gb.cpu.step(&mut gb.bus);
-            assert_eq!((gb.cpu.hl(), gb.cpu.f), (sum, flags | (f & FLAG_Z)));
+            assert_eq!(
+                gb.cpu, expected,
+                "{opcode:02x} HL={lhs:04x} rhs={rhs:04x} F={f:02x}"
+            );
         }
     }
 }
@@ -342,7 +357,10 @@ fn direct_and_recorded_accumulator_for_every_byte_pair_and_carry() {
         let opcode = 0x80 | op << 3; // B is independent of A.
         let carry_in = Expr::Input(2).rotate_left(3).high_bit();
         let out = super::accumulator(op, Expr::Input(0), Expr::Input(1), carry_in);
-        for (a, b, f) in retroflux_cpu::byte_cases([0, 0xf0]) {
+        // Rebind C independently of Z/N/H at carry and borrow boundaries.
+        let edges = [0, 1, 0x0f, 0x10, 0x7f, 0x80, 0xff];
+        let split_flags = retroflux_cpu::operand_cases(edges, [FLAG_C, FLAG_Z | FLAG_N | FLAG_H]);
+        for (a, b, f) in retroflux_cpu::byte_cases([0, 0xf0]).chain(split_flags) {
             let expected = alu_cases(a, b, f)[op as usize];
             gb.cpu.a = a;
             gb.cpu.b = b;
@@ -352,7 +370,7 @@ fn direct_and_recorded_accumulator_for_every_byte_pair_and_carry() {
             assert_eq!(
                 (gb.cpu.a, gb.cpu.f),
                 expected,
-                "opcode={opcode:02x} {a} {b} {f}"
+                "direct {opcode:02x} A={a:02x} B={b:02x} F={f:02x}"
             );
 
             let read = |i: usize| [a, b, f][i];
@@ -366,7 +384,7 @@ fn direct_and_recorded_accumulator_for_every_byte_pair_and_carry() {
             assert_eq!(
                 (recorded, flags),
                 expected,
-                "recorded {opcode:02x} {a} {b} {f}"
+                "recorded {opcode:02x} A={a:02x} B={b:02x} F={f:02x}"
             );
         }
     }
@@ -718,6 +736,40 @@ mod traced {
                     assert_eq!(probe.ticks, expected.len() as u64 * 4);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn restart_vectors_push_the_post_fetch_pc_high_byte_first() {
+        for (opcode, vector) in [
+            (0xc7, 0x00),
+            (0xcf, 0x08),
+            (0xd7, 0x10),
+            (0xdf, 0x18),
+            (0xe7, 0x20),
+            (0xef, 0x28),
+            (0xf7, 0x30),
+            (0xff, 0x38),
+        ] {
+            let mut gb = machine(Model::Dmg, &[]);
+            // Cross a page so both return bytes differ from the opcode address.
+            gb.cpu.pc = 0xc0ff;
+            gb.bus.write(0xc0ff, opcode);
+            let mut expected = gb.cpu.clone();
+            expected.pc = vector;
+            expected.sp -= 2;
+            expected.instructions += 1;
+            let traffic = step_events(&mut gb);
+            assert_eq!(
+                traffic,
+                [
+                    (0, Fetch, 0xc0ff, opcode),
+                    (8, Write, 0xc9f8, 0xc1),
+                    (12, Write, 0xc9f7, 0x00),
+                ],
+                "RST {opcode:02x} vector={vector:04x}"
+            );
+            assert_eq!(gb.cpu, expected, "RST {opcode:02x} events={traffic:02x?}");
         }
     }
 

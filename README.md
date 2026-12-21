@@ -24,7 +24,7 @@ off when measuring performance.
 
 ## Run without a game ROM
 
-Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). This experimental branch pins the SDK and Lab to the unpublished Retroflux revision `b26a31f`. Cargo must have the revision cached or be configured to fetch it from the trusted local Retroflux checkout.
+Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). This experimental branch pins the SDK and Lab to the unpublished Retroflux revision `725bad6`. Cargo must have the revision cached or be configured to fetch it from the trusted local Retroflux checkout.
 
 From this repository’s root, run the tests and try the native core with generated cartridges:
 
