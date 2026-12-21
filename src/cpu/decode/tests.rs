@@ -351,11 +351,11 @@ fn alu_cases(a: u8, b: u8, f: u8) -> [(u8, u8); 8] {
 
 #[test]
 fn direct_and_recorded_accumulator_for_every_byte_pair_and_carry() {
-    use retroflux_cpu::{Word, record::Expr};
+    use retroflux_cpu::record::Expr;
     let mut gb = machine(Model::Dmg, &[]);
     for op in 0..8u8 {
         let opcode = 0x80 | op << 3; // B is independent of A.
-        let carry_in = Expr::Input(2).rotate_left(3).high_bit();
+        let carry_in = Expr::Input(2).wrapping_bit(4);
         let out = super::accumulator(op, Expr::Input(0), Expr::Input(1), carry_in);
         // Rebind C independently of Z/N/H at carry and borrow boundaries.
         let edges = [0, 1, 0x0f, 0x10, 0x7f, 0x80, 0xff];
