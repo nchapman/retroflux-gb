@@ -71,6 +71,32 @@ a nonstandard high-bit flag, force DMG before loading it.
 
 The body includes the CPU, bus and device state (including the model), pending work and frame timing. The reader requires the exact size, magic, current version, ROM identity and model. It stages decoding and device validation on a copy; a returned `StateError` leaves the machine unchanged. A different-sized older image can fail the size check before the version is read. The digest identifies the cartridge, **not** the state payload. Some byte changes still describe valid states. Validation is not authentication or detection of every corruption.
 
+## Upgrading from v0.1.0
+
+1. Close the old session. Copy its battery RAM and RTC together to separate
+   storage. Keep the original build and saves until you verify an in-game
+   save, close and reopen. Don't share writable saves between builds.
+2. Use the identical ROM and clock option. No conversion is needed for the
+   core's v0.1.0 battery buffers. In real time, the first frame includes time
+   away. For MBC3, exactly 511 days still reads day 511; **one second later**
+   the day becomes zero and carry sets. v0.1.0 waited until day 512. An old
+   day-511 reading after midnight rolls over on the next latch or tick. This
+   follows [Gambatte c29be25, Rtc::doLatch](https://github.com/libretro/gambatte-libretro/blob/c29be25df4e65241cb91830f138e2ef93a4cbdbd/libgambatte/src/mem/rtc.cpp#L41-L63),
+   not a claim about physical hardware. Previously lost carries can't be recovered.
+3. Prefer an in-game save. For a v8 snapshot, match **resolved** hardware:
+   DMG and CGB reject each other's images. Auto and GBA choose CGB if header
+   byte `$143` has bit 7 set, DMG otherwise. GBA only changes the Color boot
+   signature; loading restores the snapshot CPU, while reset uses the current
+   option. Set options before loading. On rejection, start a fresh session.
+
+[Migration tests](../tests/migration.rs) reconstruct two generated checkpoints
+from tag `v0.1.0` (`22183bd`, SDK `75cb055`, Rust 1.99.0, macOS ARM64):
+DMG/MBC3 and CGB/HuC3, 8 KiB RAM, Emulated, no input. The tests check BLAKE3
+of state + RAM + RTC at frame 3, on fresh-host restore, and after two more
+frames against uninterrupted release output. They retain digests, not files.
+These two cases do not qualify older readers, frontend file naming, A/V
+output or general cross-build replay.
+
 ## Cartridge clocks
 
 SDK and libretro playback offer **Cartridge clock** (`retroflux_gb_rtc`):
@@ -96,10 +122,21 @@ Run `cargo test --locked --test state_properties` without game files. The [gener
 For historical evidence, `version_eight_restores_overlapping_dma_during_timer_reload` in the [machine tests](../src/machine/tests.rs) reconstructs one v8 image checked against a digest from `840d258` and tests continuation. That one case does not qualify every v8 writer or old readers loading new states. See also the [host persistence tests](../tests/headless.rs) and [native/export checks](../libretro/tests/parity.rs).
 
 The [clocked rejection test](../tests/headless.rs) checks the SDK adapter
-directly with a different ROM and a malformed final field. It compares RAM,
+directly with a different ROM, the wrong model and a malformed final field. It compares RAM,
 re-encoded state and subsequent execution. Atomicity here is a property of
 `GameBoy`, not a promise that the host will allow further calls: the pinned
-`TestHost` marks the session failed after a rejected restore.
+`NativeSession` marks the session failed after a rejected restore.
+
+**Restore audit (SDK `e069954`).** `Emulator::unserialize` delegates to
+`GameBoy::restore_state`. Header checks are read-only. Decode and validation
+run on a clone with owned mutable storage; the shared ROM allocation is immutable.
+Video history reset and motor cache invalidation occur after `reader.finish()`
+on that copy, before the sole assignment to the live machine. No host buffer
+or callback participates. This supports a future opt-in for atomic rejection
+of the machine image on returned errors, not a transaction across persistence,
+output or host configuration. The pinned libretro export stops motors before
+attempting a size-valid restore and marks itself failed on decoder error. Check
+those boundary effects separately before enabling recoverable session errors.
 
 ## Proposed release policy (not a current guarantee)
 

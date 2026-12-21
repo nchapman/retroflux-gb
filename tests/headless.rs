@@ -940,7 +940,8 @@ fn rejected_clocked_snapshots_preserve_mapper_ram_and_continuation() {
         let mut malformed = snapshot(&native(&rom, Model::Dmg));
         let lead = malformed.len() - 8;
         malformed[lead..].copy_from_slice(&i64::MAX.to_le_bytes());
-        for image in [&foreign, &malformed] {
+        let wrong_model = snapshot(&native(&rom, Model::Cgb));
+        for image in [&foreign, &wrong_model, &malformed] {
             assert!(live.unserialize(image).is_err());
             assert!(snapshot(&live) == before);
             assert_eq!(live.peek_raw(0xa000), 0xab);
@@ -948,5 +949,30 @@ fn rejected_clocked_snapshots_preserve_mapper_ram_and_continuation() {
         live.run_cycles(DOTS_PER_FRAME as u32);
         control.run_cycles(DOTS_PER_FRAME as u32);
         assert!(snapshot(&live) == snapshot(&control));
+    }
+}
+
+#[test]
+fn mapper_errors_identify_the_header_byte_and_known_hardware() {
+    use retroflux_sdk::Emulator;
+    for (kind, label) in [
+        (0x08, "ROM+RAM"),
+        (0x09, "ROM+RAM+BATTERY"),
+        (0x0b, "MMM01"),
+        (0x16, "MBC4"),
+        (0x20, "MBC6"),
+        (0x22, "MBC7"),
+        (0xea, "nonstandard MBC1"),
+        (0xfc, "Pocket Camera"),
+        (0xfd, "TAMA5"),
+        (0x7f, "unknown"),
+    ] {
+        let error = GameBoy::load(Content::Bytes(&working_rom(kind, 0, false)))
+            .err()
+            .unwrap()
+            .to_string();
+        for part in ["0x0147", &format!("{kind:#04x}"), label, "not supported"] {
+            assert!(error.contains(part), "{error}");
+        }
     }
 }

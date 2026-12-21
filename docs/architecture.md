@@ -73,6 +73,17 @@ On each non-duplicate step, both motors on port 0 receive the fraction of
 motor writes that were on, scaled by the selected strength. No writes means
 off. Feedback is optional, independent of RAM enable, and excluded from
 snapshots and battery saves. Unsupported hosts still see the same banking.
+The export stops active motors during reset, restore and unload. Native
+reset and restore have no output callback until the next frame. A native
+host must stop motors itself when pausing or ending playback without a
+further step. [Callback tests](../libretro/tests/parity.rs) use simulated
+controllers, not physical hardware.
+
+The [mapper decoder](../src/cartridge/mod.rs) accepts header `$0147` values
+`00`, `01–03`, `05–06`, `0F–13`, `19–1E`, `FE` and `FF` (hex). Unsupported
+mapper errors name known hardware and include the byte and offset. Unlike
+[Gambatte c29be25](https://github.com/libretro/gambatte-libretro/blob/c29be25df4e65241cb91830f138e2ef93a4cbdbd/libgambatte/src/mem/cartridge.cpp#L882-L916),
+we don't route plain RAM types `08–09` through MBC2 or guess MBC1 for `EA`.
 
 Compared with [the pinned Gambatte options](https://github.com/libretro/gambatte-libretro/blob/c29be25df4e65241cb91830f138e2ef93a4cbdbd/libgambatte/libretro/libretro_core_options.h),
 audio is fixed to sinc, and boot ROMs, link networking,
@@ -144,7 +155,7 @@ custom palette files and the TWB64 and PixelShift packs aren't supported.
   divider alongside the next blit, blanking flag, signed pacing carry,
   CGB memory at `$FEA0–$FEFF` and pending stereo samples. It identifies the
   cartridge by the BLAKE3 digest of the entire ROM. The fixed-size image
-  must match the console model; older snapshots are incompatible.
+  must match the console model; pre-v8 snapshots are incompatible.
   Battery RAM is excluded because the SDK owns it as a separate channel.
   A rejected image never touches the machine.
   This is deliberate: unlike Gambatte, loading a snapshot must not roll back

@@ -174,3 +174,38 @@ fn raw_button_bits_outside_the_rows_cannot_clear_p1_control_bits() {
     gb.restore_state(&snapshot(&gb)).unwrap();
     assert_eq!(gb.peek(0xff00), 0xca);
 }
+
+#[test]
+fn snapshots_match_the_resolved_model_not_the_option_or_reset_signature() {
+    for flag in [0, 0x80, 0xc0] {
+        let mut rom = cartridge(0);
+        rom[0x143] = flag;
+        rom[0x14d] = rom[0x14d].wrapping_add(0x80).wrapping_sub(flag);
+        let configured = |option| {
+            let mut gb = GameBoy::load(Content::Bytes(&rom)).unwrap();
+            gb.set_option(MODEL_OPTION, option).unwrap();
+            gb
+        };
+        let options = ["Auto", "DMG", "CGB", "GBA"];
+        for source in options {
+            let mut donor = configured(source);
+            donor.run_cycles(1337);
+            let image = snapshot(&donor);
+            for target in options {
+                let mut live = configured(target);
+                let startup = live.cpu();
+                live.run_cycles(333);
+                let before = snapshot(&live);
+                if live.model() == donor.model() {
+                    live.restore_state(&image).unwrap();
+                    assert!(snapshot(&live) == image);
+                    live.reset();
+                    assert_eq!(live.cpu(), startup);
+                } else {
+                    assert_eq!(live.restore_state(&image), Err(StateError::DifferentModel));
+                    assert!(snapshot(&live) == before);
+                }
+            }
+        }
+    }
+}

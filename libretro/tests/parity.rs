@@ -289,9 +289,29 @@ fn rumble_pulse_uses_only_lower_window_writes_and_stops_on_silence() {
             assert_eq!(pair.native.av.rumble(), pulse);
             assert_eq!(pair.exported.av.rumble(), pulse);
             pair.run(3);
-            let expected = [pulse, [(0, Weak, 0), (0, Strong, 0)]].concat();
+            let stop = [(0, Weak, 0), (0, Strong, 0)];
+            let expected = [pulse, stop].concat();
             assert_eq!(pair.native.av.rumble(), expected);
             assert_eq!(pair.exported.av.rumble(), expected);
+
+            // The guest is now silent. Restart the pulse, then jump back
+            // to silence while both motors are on. Only the export has
+            // access to the output callback during restore itself.
+            let silent = pair.native.capture_state().unwrap();
+            pair.native.reset().unwrap();
+            pair.session.reset(&mut pair.exported.host()).unwrap();
+            pair.step();
+            assert!(pair.native.av.rumble().ends_with(&pulse));
+            assert!(pair.exported.av.rumble().ends_with(&pulse));
+            pair.native.restore_state(&silent).unwrap();
+            pair.session
+                .restore_state(&mut pair.exported.host(), &silent)
+                .unwrap();
+            assert!(pair.exported.av.rumble().ends_with(&expected));
+            pair.step();
+            assert!(pair.native.av.rumble().ends_with(&expected));
+            // The adapter may repeat the export’s stop after invalidation.
+            assert!(pair.exported.av.rumble().ends_with(&stop));
         },
     );
 }

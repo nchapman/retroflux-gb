@@ -62,7 +62,24 @@ impl fmt::Display for HeaderError {
                 "header checksum mismatch (stored {stored:#04x}, computed {computed:#04x})"
             ),
             Self::UnsupportedMapper(kind) => {
-                write!(f, "cartridge type {kind:#04x} is not supported")
+                // See Gambatte c29be25, libgambatte/src/mem/cartridge.cpp.
+                // We also reject plain RAM types and the $EA mapper hack.
+                let name = match kind {
+                    0x08 => "ROM+RAM",
+                    0x09 => "ROM+RAM+BATTERY",
+                    0x0b..=0x0d => "MMM01",
+                    0x15..=0x17 => "MBC4",
+                    0x20 => "MBC6",
+                    0x22 => "MBC7",
+                    0xea => "nonstandard MBC1",
+                    0xfc => "Pocket Camera",
+                    0xfd => "Bandai TAMA5",
+                    _ => "unknown mapper",
+                };
+                write!(
+                    f,
+                    "cartridge type {kind:#04x} ({name}) at 0x0147 is not supported"
+                )
             }
             Self::UnsupportedRomSize(code) => write!(f, "ROM size code {code:#04x} is invalid"),
             Self::UnsupportedRamSize(code) => write!(f, "RAM size code {code:#04x} is invalid"),

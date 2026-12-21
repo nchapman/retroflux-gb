@@ -169,4 +169,67 @@ mod tests {
             assert_eq!(cart.clock_bytes(), original);
         }
     }
+
+    #[test]
+    fn mbc3_rollover_uses_the_pinned_strict_day_limit_across_restarts() {
+        // Register traces from Gambatte c29be25, libgambatte/src/mem/rtc.cpp:
+        // setBaseTime(100), advance time() by each interval, latch 0 then 1.
+        let period = 511 * 86_400;
+        let mut saved = vec![0; 16];
+        let mut now = u64::from(u32::MAX) - 1;
+        for (elapsed, expected) in [
+            (period, [0, 0, 0, 255, 1]),
+            (1, [1, 0, 0, 0, 0x80]),
+            (3 * period - 1, [0, 0, 0, 255, 0x81]),
+            (0, [0, 0, 0, 255, 0x81]),
+        ] {
+            stamp(&mut saved, now);
+            now += elapsed;
+            let mut cart = cartridge(0x10);
+            restore(&mut cart, &mut saved, Some(now));
+            saved = cart.clock_bytes().unwrap();
+            assert_eq!(&saved[..5], &expected);
+            assert_eq!(&saved[5..10], &[0; 5]);
+            cart.write_rom(0x6000, 1);
+            assert_eq!(&cart.clock_bytes().unwrap()[5..10], &expected);
+        }
+    }
+
+    #[test]
+    fn legacy_day_511_after_midnight_rolls_over_on_latch_even_while_halted() {
+        let mut saved = [0; 16];
+        saved[..5].copy_from_slice(&[1, 0, 0, 255, 0x41]);
+        saved[5] = 42;
+        let mut cart = cartridge(0x10);
+        restore(&mut cart, &mut saved, Some(1_000_000_000));
+        assert_eq!(cart.clock_bytes().unwrap(), saved);
+        cart.write_rom(0x6000, 1);
+        let latched = cart.clock_bytes().unwrap();
+        assert_eq!(&latched[..5], &[1, 0, 0, 0, 0xc0]);
+        assert_eq!(&latched[5..10], &latched[..5]);
+    }
+
+    #[test]
+    fn huc3_multi_year_pause_wraps_live_days_once_and_keeps_command_and_latch() {
+        // Gambatte c29be25, libgambatte/src/mem/huc3.cpp: 12-bit days.
+        let mut saved = vec![0; 264];
+        saved[0] = 9;
+        saved[261..].copy_from_slice(&[6, 1, 0x42]);
+        let start = u64::from(u32::MAX);
+        stamp(&mut saved, start);
+        let paused = start + 4097 * 86_400 + 3599;
+        let mut cart = cartridge(0xfe);
+        restore(&mut cart, &mut saved, Some(paused));
+        let mut published = cart.clock_bytes().unwrap();
+        assert_eq!(&published[0x10..0x16], &[11, 3, 0, 1, 0, 0]);
+        assert_eq!(published[256], 59);
+        stamp(&mut published, paused);
+        let mut restarted = cartridge(0xfe);
+        restore(&mut restarted, &mut published, Some(paused + 1));
+        let resumed = restarted.clock_bytes().unwrap();
+        assert_eq!(&resumed[0x10..0x16], &[12, 3, 0, 1, 0, 0]);
+        assert_eq!(resumed[256], 0);
+        assert_eq!(resumed[0], 9);
+        assert_eq!(&resumed[261..], &[6, 1, 0x42]);
+    }
 }

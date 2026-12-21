@@ -46,6 +46,8 @@ cargo build --locked --release -p retroflux-gb-libretro
 
 **Cartridge clocks follow real time by default.** MBC3 and HuC3 clocks keep time across pauses and closed sessions when the frontend saves RTC data. Fast-forward doesn't accelerate them. For deterministic recordings, set `--set-option retroflux_gb_rtc=Emulated` on **both** recording and replay. [Clock modes and existing saves](docs/save-states.md#cartridge-clocks).
 
+**Upgrading from v0.1.0?** Back up battery RAM and RTC together before play. See [migration and model compatibility](docs/save-states.md#upgrading-from-v010) for tested saves and the MBC3 rollover change.
+
 **Save states and battery saves are separate.** Loading an older snapshot preserves the host’s current battery RAM and real-time clock data. For exact checkpoint replay, use emulated time from the start and restore persistent data before loading machine state. [Tetris DX shows why this matters](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include).
 
 ## What’s verified

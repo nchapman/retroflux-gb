@@ -2,6 +2,8 @@
 //! RAM bank numbers $08-$0C map the clock's registers into `$A000-$BFFF`.
 //!
 //! The caller supplies emulated dots or elapsed whole seconds.
+//! Day rollover follows Rtc::doLatch in Gambatte c29be25,
+//! libgambatte/src/mem/rtc.cpp (Copyright (C) 2007 Sindre Aamås, GPL-2.0-only).
 
 use crate::clock::Dots;
 
@@ -46,22 +48,29 @@ impl Rtc {
         if seconds == 0 || self.halted() {
             return;
         }
+        self.update_calendar(seconds);
+    }
+
+    fn update_calendar(&mut self, seconds: u64) {
         let regs = &mut self.live;
-        // Split before adding so even u64::MAX can carry into minutes.
-        let seconds_in_minute = u64::from(regs[0]) + seconds % 60;
-        let minutes = u64::from(regs[1]) + seconds / 60 + seconds_in_minute / 60;
-        let hours = u64::from(regs[2]) + minutes / 60;
-        let mut days = u64::from(regs[3]) | (u64::from(regs[4] & 1) << 8);
-        days += hours / 24;
-        if days > 0x1FF {
+        let days = u64::from(regs[3]) | (u64::from(regs[4] & 1) << 8);
+        let live =
+            ((days * 24 + u64::from(regs[2])) * 60 + u64::from(regs[1])) * 60 + u64::from(regs[0]);
+        // Gambatte subtracts 511 days while strictly ABOVE the limit.
+        // Keep exact positive multiples at day 511, even after years away.
+        const PERIOD: u128 = 511 * 86_400;
+        let mut elapsed = u128::from(live) + u128::from(seconds);
+        if elapsed > PERIOD {
             regs[4] |= 0x80;
-            days &= 0x1FF;
+            elapsed = (elapsed - 1) % PERIOD + 1;
         }
-        regs[0] = (seconds_in_minute % 60) as u8;
-        regs[1] = (minutes % 60) as u8;
-        regs[2] = (hours % 24) as u8;
+        let elapsed = elapsed as u64;
+        let days = elapsed / 86_400;
+        regs[0] = (elapsed % 60) as u8;
+        regs[1] = (elapsed / 60 % 60) as u8;
+        regs[2] = (elapsed / 3600 % 24) as u8;
         regs[3] = days as u8;
-        regs[4] = (regs[4] & !1) | ((days >> 8) as u8 & 1);
+        regs[4] = (regs[4] & !1) | (days >> 8) as u8;
     }
 
     /// Register read for a RAM-bank offset in $08-$0F. Returns `None` for RAM banks.
@@ -96,6 +105,8 @@ impl Rtc {
     /// registers so a program can read a consistent snapshot.
     fn write_latch(&mut self, value: u8) {
         if self.latch_write == 0x00 && value == 0x01 {
+            // A register write or older save can already exceed the limit.
+            self.update_calendar(0);
             self.latched = self.live;
         }
         self.latch_write = value;
@@ -237,13 +248,13 @@ mod tests {
     #[test]
     fn elapsed_seconds_wrap_days_without_changing_phase_or_latch() {
         let mut rtc = Rtc {
-            live: [59, 59, 23, 255, 0x21],
+            live: [59, 59, 23, 254, 0x21],
             ..Rtc::default()
         };
         rtc.advance(Dots(Dots::PER_SECOND - 1));
         rtc.write_latch(1);
         rtc.advance_seconds(1);
-        assert_eq!(rtc.live, [0, 0, 0, 0, 0xA0]);
+        assert_eq!(rtc.live, [0, 0, 0, 255, 0x21]);
         rtc.advance(Dots(1));
         assert_eq!(rtc.live, [1, 0, 0, 0, 0xA0]);
         rtc.write_latch(1);
@@ -273,6 +284,6 @@ mod tests {
         let mut rtc = Rtc::default();
         rtc.write_register(8, 59);
         rtc.advance_seconds(u64::MAX);
-        assert_eq!(rtc.live, [14, 1, 7, 137, 0x80]);
+        assert_eq!(rtc.live, [14, 1, 7, 245, 0x80]);
     }
 }
