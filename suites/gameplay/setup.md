@@ -10,7 +10,7 @@ Provision the [pinned Gambatte library](../../PLAN.md#pin-the-experiment) with
 `(cd ../retroflux && mise run gambatte:fetch)`. Run `mise run doctor:public`
 (equivalently `mise run lab -- doctor --public`) to validate public plans and
 pins without private files or a candidate build. [The launcher](../../tools/lab.sh)
-installs Lab at the [Cargo pin](../../Cargo.toml), `6d6f40d`, on first use and
+installs Lab at the [Cargo pin](../../Cargo.toml), `e68ef87`, on first use and
 reuses it under `$XDG_CACHE_HOME` (default `~/.cache`). Set `RETROFLUX_LAB`
 only to override it with a trusted executable. This revision supports both
 legacy `.rfm` and compressed `.rfr` inputs.

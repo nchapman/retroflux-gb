@@ -16,7 +16,7 @@ if [ -n "${RETROFLUX_LAB:-}" ]; then
     run_lab "$@"
 fi
 
-rev=6d6f40d912e9ed54c925f9316cdd26705e762d5b
+rev=e68ef87a23d675746b1d59c338a0769eaedf89bd
 cache="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}"
 case "$cache" in
     /*) ;;
