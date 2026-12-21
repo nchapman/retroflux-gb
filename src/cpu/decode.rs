@@ -104,6 +104,45 @@ impl Cpu {
     }
 
     #[inline(always)]
+    fn condition(&self, cc: u8) -> bool {
+        match cc {
+            0 => self.f & FLAG_Z == 0, // NZ
+            1 => self.f & FLAG_Z != 0, // Z
+            2 => self.f & FLAG_C == 0, // NC
+            3 => self.f & FLAG_C != 0, // C
+            _ => unreachable!("two-bit branch condition"),
+        }
+    }
+
+    // JR, JP and CALL always consume their operands. Only a taken branch
+    // charges the internal cycle, after the last read and before any push.
+    #[inline(always)]
+    fn relative_jump(&mut self, bus: &mut Bus, taken: bool) {
+        let offset = self.fetch(bus) as i8;
+        if taken {
+            bus.idle();
+            self.pc = self.pc.wrapping_add_signed(i16::from(offset));
+        }
+    }
+
+    #[inline(always)]
+    fn absolute_jump(&mut self, bus: &mut Bus, taken: bool) {
+        let target = self.fetch_word(bus);
+        if taken {
+            bus.idle();
+            self.pc = target;
+        }
+    }
+
+    #[inline(always)]
+    fn absolute_call(&mut self, bus: &mut Bus, taken: bool) {
+        let target = self.fetch_word(bus);
+        if taken {
+            self.call_target(bus, target);
+        }
+    }
+
+    #[inline(always)]
     fn call_target(&mut self, bus: &mut Bus, target: u16) {
         bus.idle();
         self.push(bus, self.pc);
@@ -169,23 +208,6 @@ impl Cpu {
         }
     }
 
-    #[inline(always)]
-    fn absolute_jump(&mut self, bus: &mut Bus, taken: bool) {
-        let target = self.fetch_word(bus);
-        if taken {
-            bus.idle();
-            self.pc = target;
-        }
-    }
-
-    #[inline(always)]
-    fn absolute_call(&mut self, bus: &mut Bus, taken: bool) {
-        let target = self.fetch_word(bus);
-        if taken {
-            self.call_target(bus, target);
-        }
-    }
-
     // Specialize the entire step so the common retirement code doesn't
     // add a branch to every instruction. The checked base map below owns
     // the instruction set, including the one-cycle illegal bytes.
@@ -221,14 +243,8 @@ impl Cpu {
                 self.switch_wait = bus.stop();
                 self.halted = self.switch_wait != 0;
             }
-            Jr(0x18) => self.relative_jump(bus),
-            JrIf("001 cc:b2 000") => {
-                if self.condition(cc) {
-                    self.relative_jump(bus);
-                } else {
-                    self.fetch(bus);
-                }
-            }
+            Jr(0x18) => self.relative_jump(bus, true),
+            JrIf("001 cc:b2 000") => self.relative_jump(bus, self.condition(cc)),
             LoadPair("00 pair:r2 0001") => {
                 let value = self.fetch_word(bus);
                 Pair::GENERAL[pair].write(self, value);
@@ -287,6 +303,7 @@ impl Cpu {
             }
 
             RetIf("110 cc:b2 000") => {
+                // RET cc tests the condition in its own cycle, even on fallthrough.
                 bus.idle();
                 if self.condition(cc) {
                     self.return_from_call(bus, false);

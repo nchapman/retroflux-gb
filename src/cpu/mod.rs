@@ -1,4 +1,6 @@
-//! SM83 CPU core.
+//! SM83 CPU core. Execution boundaries follow Gambatte's `libgambatte/src/`
+//! `cpu.cpp`, `gambatte-memory.cpp` and `interrupter.cpp` at c29be25.
+//! Copyright (C) 2007 by sinamas `<sinamas at users.sourceforge.net>`, GPL-2.0-only.
 //!
 //! Fetches, operand accesses and explicit idle cycles drive the bus. Each
 //! M-cycle costs four CPU ticks, but the number of LCD dots per cycle depends
@@ -156,14 +158,6 @@ impl Cpu {
         u16::from_le_bytes([low, high])
     }
 
-    /// JR n: the taken jump spends a third M-cycle, like every other branch.
-    #[inline(always)]
-    fn relative_jump(&mut self, bus: &mut Bus) {
-        let offset = self.fetch(bus) as i8;
-        bus.idle();
-        self.pc = self.pc.wrapping_add_signed(offset as i16);
-    }
-
     #[inline(always)]
     fn push(&mut self, bus: &mut Bus, value: u16) {
         let [high, low] = value.to_be_bytes();
@@ -180,16 +174,6 @@ impl Cpu {
         let high = Self::read(bus, self.sp);
         self.sp = self.sp.wrapping_add(1);
         u16::from_le_bytes([low, high])
-    }
-
-    #[inline(always)]
-    fn condition(&self, index: u8) -> bool {
-        match index {
-            0 => self.f & FLAG_Z == 0,
-            1 => self.f & FLAG_Z != 0,
-            2 => self.f & FLAG_C == 0,
-            _ => self.f & FLAG_C != 0,
-        }
     }
 
     #[inline(always)]
@@ -228,27 +212,32 @@ impl Cpu {
         bus.finish_instruction();
     }
 
+    /// Retire one instruction on an awake CPU, including any interrupt entry.
+    /// EI inhibits only its own boundary. Consume the delay here, even when
+    /// the very next fetch will be in another frame.
+    #[inline(always)]
+    pub(crate) fn step_and_dispatch(&mut self, bus: &mut Bus) {
+        self.step(bus);
+        if core::mem::take(&mut self.ei_defer) {
+            return;
+        }
+        if !self.halted
+            && self.ime
+            && let Some(vector) = bus.acknowledge_interrupt()
+        {
+            self.service_interrupt(bus, vector);
+        }
+    }
+
     /// Run instructions until HALT, `limit`, or the next blit deadline.
-    ///
-    /// The playback loop mirrors [`Self::step`] plus the machine's interrupt
-    /// check. Dispatch precedes the deadline test: a return address pushed
-    /// at presentation must already be visible in that step's RAM.
+    /// Dispatch precedes the deadline test: a return address pushed at
+    /// presentation must already be visible in that step's RAM.
     pub fn run_until(&mut self, bus: &mut Bus, limit: u64) {
         // A local CPU lets the optimizer keep registers and latches live
         // across instructions. The bus never observes CPU state directly.
         let mut cpu = self.clone();
         loop {
-            cpu.step(bus);
-            // EI takes effect after the *following* instruction, so suppress
-            // interrupt dispatch for this iteration when `ei_defer` is set.
-            if cpu.ei_defer {
-                cpu.ei_defer = false;
-            } else if !cpu.halted
-                && cpu.ime
-                && let Some(vector) = bus.acknowledge_interrupt()
-            {
-                cpu.service_interrupt(bus, vector);
-            }
+            cpu.step_and_dispatch(bus);
             if cpu.halted || bus.dots() >= limit.min(bus.blit_next()) {
                 break;
             }

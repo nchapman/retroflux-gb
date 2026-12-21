@@ -287,18 +287,7 @@ impl GameBoy {
                 self.cpu.wake(&mut self.bus);
             }
         } else {
-            self.cpu.step(&mut self.bus);
-            if core::mem::take(&mut self.cpu.ei_defer) {
-                // EI takes effect after the instruction that follows it, so
-                // no dispatch happens between the two.
-                return;
-            }
-        }
-        if !self.cpu.halted
-            && self.cpu.ime
-            && let Some(vector) = self.bus.acknowledge_interrupt()
-        {
-            self.cpu.service_interrupt(&mut self.bus, vector);
+            self.cpu.step_and_dispatch(&mut self.bus);
         }
     }
 

@@ -401,18 +401,62 @@ fn pending_halt_repeats_the_next_byte_only_on_dmg() {
 fn second_ei_does_not_postpone_interrupt_and_reti_restores_pc() {
     for model in [Model::Dmg, Model::Cgb] {
         let mut gb = pending_vblank(model, &[0xfb, 0xfb, 0xf3]);
-        gb.cpu.step(&mut gb.bus);
-        assert!(gb.cpu.ime && std::mem::take(&mut gb.cpu.ei_defer));
-        gb.cpu.step(&mut gb.bus);
+        let start = gb.bus.dots();
+        gb.cpu.run_until(&mut gb.bus, start + 4);
+        assert_eq!(gb.cpu.pc, 0x101);
         assert!(gb.cpu.ime && !gb.cpu.ei_defer);
-        let vector = gb.bus.acknowledge_interrupt().unwrap();
-        gb.cpu.service_interrupt(&mut gb.bus, vector);
-        assert_eq!(gb.cpu.pc, 0x40);
-        gb.cpu.step(&mut gb.bus);
-        assert_eq!(gb.cpu.pc, 0x102);
+        gb.cpu.run_until(&mut gb.bus, start + 8);
+        assert_eq!(
+            (gb.cpu.pc, gb.cpu.sp, gb.bus.dots() - start),
+            (0x40, 0xc9f7, 28)
+        );
+        assert!(!gb.cpu.ime && !gb.cpu.ei_defer);
+        gb.cpu.step_and_dispatch(&mut gb.bus); // RETI
+        assert_eq!((gb.cpu.pc, gb.cpu.sp), (0x102, 0xc9f9));
         assert!(gb.cpu.ime && !gb.cpu.ei_defer);
-        gb.cpu.step(&mut gb.bus);
+        gb.cpu.step_and_dispatch(&mut gb.bus); // DI
         assert!(!gb.cpu.ime);
+    }
+}
+
+#[test]
+fn di_cancels_ei_and_an_illegal_byte_retires_before_interrupt_entry() {
+    let mut gb = pending_vblank(Model::Dmg, &[0xfb, 0xf3, 0xfb, 0xd3]);
+    let start = gb.bus.dots();
+    gb.cpu.run_until(&mut gb.bus, start + 8);
+    assert_eq!((gb.cpu.pc, gb.bus.interrupts().pending()), (0x102, 1));
+    assert!(!gb.cpu.ime && !gb.cpu.ei_defer);
+    gb.cpu.run_until(&mut gb.bus, start + 16);
+    assert_eq!(
+        (gb.cpu.pc, gb.cpu.instructions, gb.bus.dots() - start),
+        (0x40, 4, 36)
+    );
+    assert_eq!(gb.bus.peek_raw(gb.cpu.sp), 4);
+    assert_eq!(gb.bus.interrupts().pending(), 0);
+}
+
+#[test]
+fn interrupt_ends_halt_or_stop_without_fetching_the_next_instruction() {
+    for model in [Model::Dmg, Model::Cgb] {
+        for (opcode, next, wait) in [(0x76, 0x101, 0), (0x10, 0x102, 0x8000)] {
+            let mut gb = machine(model, &[opcode, 0xff, 0xff]);
+            gb.cpu.ime = true;
+            gb.run_one(u64::MAX);
+            assert!(gb.cpu.halted);
+            assert_eq!((gb.cpu.pc, gb.cpu.switch_wait), (next, wait));
+            gb.bus.write(0xffff, 1);
+            gb.bus.write(0xff0f, 1);
+            let start = gb.bus.dots();
+            gb.run_one(u64::MAX);
+            assert_eq!(gb.bus.dots() - start, if model.is_cgb() { 28 } else { 24 });
+            assert!(!gb.cpu.halted && !gb.cpu.ime && !gb.cpu.halt_bug);
+            assert_eq!(
+                (gb.cpu.pc, gb.cpu.switch_wait, gb.cpu.instructions),
+                (0x40, 0, 1)
+            );
+            gb.run_one(u64::MAX); // RETI
+            assert_eq!((gb.cpu.pc, gb.cpu.instructions), (next, 2));
+        }
     }
 }
 
@@ -675,6 +719,113 @@ mod traced {
                 }
             }
         }
+    }
+
+    #[test]
+    fn conditional_jumps_always_read_the_target_but_only_taken_returns_touch_the_stack() {
+        for (jr, jp, ret, mask, set) in [
+            (0x20, 0xc2, 0xc0, 0x80, false),
+            (0x28, 0xca, 0xc8, 0x80, true),
+            (0x30, 0xd2, 0xd0, 0x10, false),
+            (0x38, 0xda, 0xd8, 0x10, true),
+        ] {
+            for f in [0, 0x10, 0x80, 0x90] {
+                let taken = (f & mask != 0) == set;
+                let mut gb = machine(Model::Dmg, &[jr, 0x80]);
+                gb.cpu.f = f;
+                assert_eq!(
+                    step_events(&mut gb),
+                    [(0, Fetch, 0x100, jr), (4, Read, 0x101, 0x80)]
+                );
+                assert_eq!(gb.cpu.pc, if taken { 0x82 } else { 0x102 });
+
+                let mut gb = machine(Model::Dmg, &[jp, 0x12, 0x34]);
+                gb.cpu.f = f;
+                assert_eq!(
+                    step_events(&mut gb),
+                    [
+                        (0, Fetch, 0x100, jp),
+                        (4, Read, 0x101, 0x12),
+                        (8, Read, 0x102, 0x34),
+                    ]
+                );
+                assert_eq!(gb.cpu.pc, if taken { 0x3412 } else { 0x103 });
+
+                let mut gb = machine(Model::Dmg, &[ret]);
+                gb.cpu.f = f;
+                gb.bus.write(0xc9f9, 0x12);
+                gb.bus.write(0xc9fa, 0x34);
+                let mut expected = vec![(0, Fetch, 0x100, ret)];
+                if taken {
+                    expected.extend([(8, Read, 0xc9f9, 0x12), (12, Read, 0xc9fa, 0x34)]);
+                }
+                assert_eq!(step_events(&mut gb), expected);
+                assert_eq!(
+                    (gb.cpu.pc, gb.cpu.sp),
+                    if taken {
+                        (0x3412, 0xc9fb)
+                    } else {
+                        (0x101, 0xc9f9)
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn halt_bug_reuses_the_prefix_as_the_cb_opcode_only_once() {
+        let mut gb = pending_vblank(Model::Dmg, &[0x76, 0xcb, 0x00]);
+        gb.cpu.e = 0;
+        gb.bus.probe = Some(Probe::default());
+        let limit = gb.bus.dots() + 16;
+        gb.cpu.run_until(&mut gb.bus, limit);
+        assert_eq!((gb.cpu.pc, gb.cpu.e, gb.cpu.instructions), (0x103, 2, 3)); // CB CB = SET 1,E
+        assert_eq!(
+            events(gb.bus.probe.as_ref().unwrap()),
+            [
+                (0, Fetch, 0x100, 0x76),
+                (4, Fetch, 0x101, 0xcb),
+                (8, Fetch, 0x101, 0xcb),
+                (12, Fetch, 0x102, 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn ei_call_then_reti_dispatches_the_remaining_request_before_the_target_fetch() {
+        let mut gb = machine(Model::Dmg, &[0xfb, 0xcd, 0x34, 0x12]);
+        gb.bus.write(0xffff, 5);
+        gb.bus.write(0xff0f, 5);
+        gb.bus.probe = Some(Probe::default());
+        let start = gb.bus.dots();
+        gb.cpu.run_until(&mut gb.bus, start + 28);
+        assert_eq!((gb.cpu.pc, gb.bus.interrupts().pending()), (0x40, 4));
+        gb.cpu.step_and_dispatch(&mut gb.bus); // RETI into an already pending timer
+        assert_eq!(
+            (gb.cpu.pc, gb.cpu.sp, gb.cpu.instructions),
+            (0x50, 0xc9f5, 3)
+        );
+        assert_eq!(gb.bus.interrupts().pending(), 0);
+        let probe = gb.bus.probe.unwrap();
+        assert_eq!(probe.ticks, 84);
+        assert_eq!(
+            events(&probe),
+            [
+                (0, Fetch, 0x100, 0xfb),
+                (4, Fetch, 0x101, 0xcd),
+                (8, Read, 0x102, 0x34),
+                (12, Read, 0x103, 0x12),
+                (20, Write, 0xc9f8, 1),
+                (24, Write, 0xc9f7, 4),
+                (36, Write, 0xc9f6, 0x12),
+                (40, Write, 0xc9f5, 0x34),
+                (48, Fetch, 0x40, 0xd9),
+                (52, Read, 0xc9f5, 0x34),
+                (56, Read, 0xc9f6, 0x12),
+                (72, Write, 0xc9f6, 0x12),
+                (76, Write, 0xc9f5, 0x34),
+            ]
+        );
     }
 
     #[test]
