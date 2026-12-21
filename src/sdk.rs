@@ -294,6 +294,10 @@ impl Emulator for GameBoy {
         self.save_state(bytes).map_err(Into::into)
     }
 
+    // restore_state validates on an owned clone and commits only on success,
+    // including for fields outside the image (video history, rumble and RAM).
+    const ATOMIC_RESTORE: bool = true;
+
     fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
         self.restore_state(bytes).map_err(Into::into)
     }

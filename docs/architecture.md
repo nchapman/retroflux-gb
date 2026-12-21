@@ -73,7 +73,7 @@ On each non-duplicate step, both motors on port 0 receive the fraction of
 motor writes that were on, scaled by the selected strength. No writes means
 off. Feedback is optional, independent of RAM enable, and excluded from
 snapshots and battery saves. Unsupported hosts still see the same banking.
-The export stops active motors during reset, restore and unload. Native
+The export stops active motors on reset, successful restore and unload. Native
 reset and restore have no output callback until the next frame. A native
 host must stop motors itself when pausing or ending playback without a
 further step. [Callback tests](../libretro/tests/parity.rs) use simulated

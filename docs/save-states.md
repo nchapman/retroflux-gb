@@ -87,7 +87,8 @@ The body includes the CPU, bus and device state (including the model), pending w
    DMG and CGB reject each other's images. Auto and GBA choose CGB if header
    byte `$143` has bit 7 set, DMG otherwise. GBA only changes the Color boot
    signature; loading restores the snapshot CPU, while reset uses the current
-   option. Set options before loading. On rejection, start a fresh session.
+   option. Set options before loading. A rejected image leaves the core playable,
+   though some frontends may require a fresh session.
 
 [Migration tests](../tests/migration.rs) reconstruct two generated checkpoints
 from tag `v0.1.0` (`22183bd`, SDK `75cb055`, Rust 1.99.0, macOS ARM64):
@@ -121,22 +122,24 @@ Run `cargo test --locked --test state_properties` without game files. The [gener
 
 For historical evidence, `version_eight_restores_overlapping_dma_during_timer_reload` in the [machine tests](../src/machine/tests.rs) reconstructs one v8 image checked against a digest from `840d258` and tests continuation. That one case does not qualify every v8 writer or old readers loading new states. See also the [host persistence tests](../tests/headless.rs) and [native/export checks](../libretro/tests/parity.rs).
 
-The [clocked rejection test](../tests/headless.rs) checks the SDK adapter
-directly with a different ROM, the wrong model and a malformed final field. It compares RAM,
-re-encoded state and subsequent execution. Atomicity here is a property of
-`GameBoy`, not a promise that the host will allow further calls: the pinned
-`NativeSession` marks the session failed after a rejected restore.
+**Restore audit (SDK `5f0edbb`).** `GameBoy` opts into `Emulator::ATOMIC_RESTORE`.
+`Emulator::unserialize` delegates to `GameBoy::restore_state`. Header checks
+are read-only. Decode and validation run on a clone with owned mutable storage;
+the shared ROM allocation is immutable. Video history reset and motor cache
+invalidation occur after `reader.finish()` on that copy, before the sole
+assignment to the live machine. No host buffer or callback participates.
 
-**Restore audit (SDK `e069954`).** `Emulator::unserialize` delegates to
-`GameBoy::restore_state`. Header checks are read-only. Decode and validation
-run on a clone with owned mutable storage; the shared ROM allocation is immutable.
-Video history reset and motor cache invalidation occur after `reader.finish()`
-on that copy, before the sole assignment to the live machine. No host buffer
-or callback participates. This supports a future opt-in for atomic rejection
-of the machine image on returned errors, not a transaction across persistence,
-output or host configuration. The pinned libretro export stops motors before
-attempting a size-valid restore and marks itself failed on decoder error. Check
-those boundary effects separately before enabling recoverable session errors.
+The [clocked rejection test](../tests/headless.rs) checks a different ROM,
+the wrong model and a malformed final field on both the adapter and a live
+SDK session. The [libretro ABI test](../libretro/src/restore.rs) calls the
+exported functions directly: after `retro_unserialize` returns false, machine
+bytes, battery RAM and RTC are unchanged, and the guest still responds to
+input and presents frames. The export stops motors only on successful restore.
+
+This guarantee covers returned decoder errors, not panics or separate changes
+to host persistence or options. Frontends can still end playback on failure:
+the pinned generic Retroflux libretro loader does so because it cannot assume
+arbitrary plugins restore atomically.
 
 ## Proposed release policy (not a current guarantee)
 

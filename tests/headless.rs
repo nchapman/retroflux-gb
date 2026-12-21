@@ -919,8 +919,7 @@ fn double_speed_runs_the_cpu_twice_per_base_clock_dot() {
 fn rejected_clocked_snapshots_preserve_mapper_ram_and_continuation() {
     use retroflux_sdk::Emulator;
 
-    // Exercise the adapter directly: TestHost makes a failed restore
-    // terminal, even though the underlying GameBoy remains usable.
+    // Check both the mapper directly and persistence owned by a live SDK session.
     let snapshot = |gb: &GameBoy| {
         let mut bytes = vec![0; gb.state_bytes()];
         gb.serialize(&mut bytes).unwrap();
@@ -941,11 +940,23 @@ fn rejected_clocked_snapshots_preserve_mapper_ram_and_continuation() {
         let lead = malformed.len() - 8;
         malformed[lead..].copy_from_slice(&i64::MAX.to_le_bytes());
         let wrong_model = snapshot(&native(&rom, Model::Cgb));
+        let mut host = Host::load(Content::Bytes(&rom)).unwrap();
+        host.run_frames(1).unwrap();
+        let state = host.capture_state().unwrap();
+        let ram = host.save_ram().unwrap();
+        let rtc = host.rtc().unwrap();
         for image in [&foreign, &wrong_model, &malformed] {
+            assert!(host.restore_state(image).is_err());
+            assert!(host.capture_state().unwrap() == state);
+            assert_eq!(host.save_ram().unwrap(), ram);
+            assert_eq!(host.rtc().unwrap(), rtc);
+
             assert!(live.unserialize(image).is_err());
             assert!(snapshot(&live) == before);
             assert_eq!(live.peek_raw(0xa000), 0xab);
         }
+        assert_eq!(host.run_frames(1).unwrap(), Step::Continue);
+        assert!(host.capture_state().unwrap() != state);
         live.run_cycles(DOTS_PER_FRAME as u32);
         control.run_cycles(DOTS_PER_FRAME as u32);
         assert!(snapshot(&live) == snapshot(&control));
