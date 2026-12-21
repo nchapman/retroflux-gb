@@ -1,5 +1,11 @@
 # Retroflux GB changelog
 
+## 0.2.0-rc.1 — unreleased
+
+- Correct MBC3 day rollover and identify unsupported mapper hardware.
+- Reject incompatible machine states without ending native or exported
+  sessions. Back up RAM and RTC together; see [save compatibility](docs/save-states.md).
+
 ## 0.1.0 — 2026-12-19
 
 - Native Game Boy / Color core and libretro export, with battery saves
