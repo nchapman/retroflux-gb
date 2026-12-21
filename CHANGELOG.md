@@ -1,6 +1,6 @@
 # Retroflux GB changelog
 
-## 0.2.0-rc.1 — unreleased
+## 0.2.0 — 2026-12-21
 
 - Correct MBC3 day rollover and identify unsupported mapper hardware.
 - Reject incompatible machine states without ending native or exported

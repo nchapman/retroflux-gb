@@ -1,6 +1,6 @@
 # Retroflux GB
 
-[Download v0.1.0](https://github.com/nchapman/retroflux-gb/releases/tag/v0.1.0) · [Core installation](RELEASE.md)
+[Source v0.2.0](https://github.com/nchapman/retroflux-gb/tree/v0.2.0) · [Binaries v0.1.0](https://github.com/nchapman/retroflux-gb/releases/tag/v0.1.0) · [Core installation](RELEASE.md)
 
 A Game Boy and Game Boy Color emulator core written in safe Rust. It runs natively in [Retroflux](https://github.com/nchapman/retroflux) and exports the same machine as a libretro core. It’s a port of [Gambatte](https://github.com/libretro/gambatte-libretro), not a standalone player.
 
@@ -24,7 +24,7 @@ off when measuring performance.
 
 ## Run without a game ROM
 
-Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). This experimental branch pins the SDK and Lab to the unpublished Retroflux revision `5f0edbb`. Cargo must have the revision cached or be configured to fetch it from the trusted local Retroflux checkout.
+Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). Cargo fetches the pinned [Retroflux SDK and Lab revision](https://github.com/nchapman/retroflux/commit/5f0edbb64e400f819bf04ff0456f3364cce81fd8) from GitHub.
 
 From this repository’s root, run the tests and try the native core with generated cartridges:
 
