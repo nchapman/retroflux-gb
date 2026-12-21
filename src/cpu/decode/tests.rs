@@ -1,3 +1,6 @@
+//! SP offset expectations follow Gambatte's `libgambatte/src/cpu.cpp` at c29be25.
+//! Copyright (C) 2007 by sinamas `<sinamas at users.sourceforge.net>`, GPL-2.0-only.
+
 use super::{FLAG_C, FLAG_H, FLAG_N, FLAG_Z};
 use crate::{GameBoy, Model, ModelPreference};
 
@@ -121,6 +124,152 @@ fn rotate_shift_and_inc_dec_flag_boundaries() {
         gb.cpu.f = f;
         gb.cpu.step(&mut gb.bus);
         assert_eq!((gb.cpu.a, gb.cpu.f), (result, flags), "{code:02x?}");
+    }
+}
+
+#[test]
+fn add_hl_preserves_zero_and_carries_from_bits_11_and_15() {
+    let mut gb = machine(Model::Dmg, &[0x09]); // ADD HL,BC
+    for (lhs, rhs, sum, flags) in [
+        (0x00ff, 1, 0x0100, 0),
+        (0x0fff, 1, 0x1000, FLAG_H),
+        (0x8000, 0x8000, 0, FLAG_C),
+        (0xffff, 1, 0, FLAG_H | FLAG_C),
+    ] {
+        for f in [0, 0xf0] {
+            gb.cpu.pc = 0x100;
+            gb.cpu.set_hl(lhs);
+            gb.cpu.set_bc(rhs);
+            gb.cpu.f = f;
+            gb.cpu.step(&mut gb.bus);
+            assert_eq!((gb.cpu.hl(), gb.cpu.f), (sum, flags | (f & FLAG_Z)));
+        }
+    }
+}
+
+#[test]
+fn signed_sp_offsets_use_unsigned_byte_flags_for_both_destinations() {
+    for opcode in [0xe8, 0xf8] {
+        let mut gb = machine(Model::Dmg, &[]);
+        // Execute from WRAM to vary the displacement without rebuilding the bus.
+        gb.bus.write(0xc000, opcode);
+        for (lo, disp, f) in retroflux_cpu::byte_cases([0, 0xf0]) {
+            let sp = u16::from_le_bytes([lo, if disp < 128 { 0xff } else { 0 }]);
+            let signed = i16::from(disp as i8);
+            let sum = (i32::from(sp) + i32::from(signed)) as u16;
+            // Gambatte's sp_plus_n tests carries into bits 4 and 8 by XOR.
+            let carries = sp ^ signed as u16 ^ sum;
+            let flags = (if carries & 16 != 0 { FLAG_H } else { 0 })
+                | (if carries & 256 != 0 { FLAG_C } else { 0 });
+            gb.bus.write(0xc001, disp);
+            gb.cpu.pc = 0xc000;
+            gb.cpu.sp = sp;
+            gb.cpu.set_hl(0x1234);
+            gb.cpu.f = f;
+            gb.cpu.step(&mut gb.bus);
+            let expected = if opcode == 0xe8 {
+                (sum, 0x1234, flags)
+            } else {
+                (sp, sum, flags)
+            };
+            assert_eq!(
+                (gb.cpu.sp, gb.cpu.hl(), gb.cpu.f),
+                expected,
+                "{opcode:02x} SP={sp:04x} disp={signed}"
+            );
+        }
+    }
+}
+
+#[test]
+fn inc_dec_preserve_carry_and_detect_nibble_wrap() {
+    for (opcode, delta, n) in [(0x3c, 1, 0), (0x3d, -1, FLAG_N)] {
+        let mut gb = machine(Model::Dmg, &[opcode]);
+        for a in 0..=255u8 {
+            for f in [0, 0xf0] {
+                gb.cpu.pc = 0x100;
+                gb.cpu.a = a;
+                gb.cpu.f = f;
+                gb.cpu.step(&mut gb.bus);
+                let result = a.wrapping_add_signed(delta);
+                let zero = if result == 0 { FLAG_Z } else { 0 };
+                let half = if a / 16 != result / 16 { FLAG_H } else { 0 };
+                assert_eq!(
+                    (gb.cpu.a, gb.cpu.f),
+                    (result, zero | n | half | (f & FLAG_C)),
+                    "{opcode:02x} A={a:02x} F={f:02x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cb_shifts_and_accumulator_rotates_for_every_byte_and_carry() {
+    let mut gb = machine(Model::Dmg, &[]);
+    for a in 0..=255u8 {
+        for f in [0, 0xf0] {
+            let incoming = u8::from(f & FLAG_C != 0);
+            let left = a.wrapping_mul(2);
+            let right = a / 2;
+            let high = a / 128;
+            let low = a % 2;
+            let cases = [
+                (left + high, high),
+                (right + low * 128, low),
+                (left + incoming, high),
+                (right + incoming * 128, low),
+                (left, high),
+                (right + high * 128, low),
+                (a % 16 * 16 + a / 16, 0),
+                (right, low),
+            ];
+            for (op, (result, outgoing)) in cases.into_iter().enumerate() {
+                let opcode = (op as u8) * 8 + 7;
+                let carry = outgoing * FLAG_C;
+                let zero = if result == 0 { FLAG_Z } else { 0 };
+                gb.cpu.f = f;
+                let write = gb.cpu.execute_cb(opcode, a);
+                assert_eq!(
+                    (write, gb.cpu.f),
+                    (Some(result), zero | carry),
+                    "CB {opcode:02x} A={a:02x} F={f:02x}"
+                );
+                if op < 4 {
+                    gb.cpu.a = a;
+                    gb.cpu.f = f;
+                    gb.bus.begin_instruction();
+                    gb.cpu.dispatch(opcode, &mut gb.bus);
+                    assert_eq!(
+                        (gb.cpu.a, gb.cpu.f),
+                        (result, carry),
+                        "{opcode:02x} A={a:02x} F={f:02x}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cb_bit_tests_preserve_carry_and_writes_preserve_all_flags() {
+    let mut cpu = super::Cpu::default();
+    for a in 0..=255u8 {
+        for bit in 0..8 {
+            let mask = 1 << bit;
+            let set = a & mask != 0;
+            let zero = if set { 0 } else { FLAG_Z };
+            for f in (0..=0xf0).step_by(16) {
+                cpu.f = f;
+                let test = cpu.execute_cb(0x47 + bit * 8, a);
+                assert_eq!((test, cpu.f), (None, zero | FLAG_H | (f & FLAG_C)));
+                cpu.f = f;
+                let reset = cpu.execute_cb(0x87 + bit * 8, a);
+                assert_eq!((reset, cpu.f), (Some(if set { a - mask } else { a }), f));
+                let write = cpu.execute_cb(0xc7 + bit * 8, a);
+                assert_eq!((write, cpu.f), (Some(if set { a } else { a + mask }), f));
+            }
+        }
     }
 }
 

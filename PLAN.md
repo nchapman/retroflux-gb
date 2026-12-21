@@ -161,7 +161,7 @@ For [frame comparison](https://github.com/nchapman/retroflux/blob/main/docs/diff
 `fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1`.
 Set `RETROFLUX_CLI` to select an isolated playback executable for `compare` and
 `verify` (default `../retroflux/target/release/retroflux`). The launcher pins
-Lab `diff` and all [project suites](retroflux.toml) to `e68ef87` unless
+Lab `diff` and all [project suites](retroflux.toml) to `9860adb` unless
 `RETROFLUX_LAB` explicitly overrides it. See [setup](suites/gameplay/setup.md#choose-a-lab-build).
 Model Auto, no firmware,
 `gambatte_gb_colorization=internal`, `gambatte_gb_internal_palette=GB - DMG`,
@@ -179,7 +179,7 @@ first mismatches with each run. Reproduce on a clean build before marking a
 matching revision.
 
 ```sh
-# Use a trusted Retroflux checkout at e68ef87.
+# Use a trusted Retroflux checkout at 9860adb.
 (cd ../retroflux && mise exec -- cargo build --locked --release --target-dir target -p retroflux && mise run gambatte:fetch)
 # For trace capture only: (cd ../retroflux && mise run gambatte:trace)
 mise run compare

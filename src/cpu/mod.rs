@@ -9,6 +9,7 @@ mod decode;
 use crate::bus::Bus;
 use crate::model::Model;
 use crate::state::{Reader, StateError, StateValue, Writer};
+use retroflux_cpu::Word;
 
 pub const FLAG_Z: u8 = 0x80;
 pub const FLAG_N: u8 = 0x40;
@@ -352,20 +353,13 @@ fn flags(zero: bool, subtract: bool, half: bool, carry: bool) -> u8 {
     (zero as u8) << 7 | (subtract as u8) << 6 | (half as u8) << 5 | (carry as u8) << 4
 }
 
-fn add_half_words(a: u16, b: u16) -> (u16, bool, bool) {
-    let sum = a as u32 + b as u32;
-    let half = (a & 0x0FFF) + (b & 0x0FFF) > 0x0FFF;
-    (sum as u16, half, sum > 0xFFFF)
-}
-
 /// Eight-bit addition of a signed offset to a 16-bit value for SP arithmetic;
 /// the flags come from the low byte only.
 fn add_offset(base: u16, offset: i8) -> (u16, u8) {
-    let half = (base & 0x0F) + (offset as i16 as u16 & 0x0F) > 0x0F;
-    let carry = (base as u8 as u16) + (offset as i16 as u16 & 0xFF) > 0xFF;
+    let sum = (base as u8).add_flags(offset as u8, false, 0x0f);
     (
         base.wrapping_add_signed(offset as i16),
-        flags(false, false, half, carry),
+        flags(false, false, sum.low_carry, sum.carry),
     )
 }
 

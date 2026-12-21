@@ -1,7 +1,7 @@
 //! SM83 decoder following Gambatte's `libgambatte/src/cpu.cpp` at c29be25.
 //! Copyright (C) 2007 by sinamas `<sinamas at users.sourceforge.net>`, GPL-2.0-only.
 
-use super::{Bus, Cpu, FLAG_C, FLAG_H, FLAG_N, FLAG_Z, add_half_words, add_offset, flags};
+use super::{Bus, Cpu, FLAG_C, FLAG_H, FLAG_N, FLAG_Z, add_offset, flags};
 use retroflux_cpu::Word;
 
 struct AluResult<W: Word> {
@@ -41,6 +41,25 @@ fn rlc<W: Word<Bits = u8>>(value: W) -> (W, W::Flag) {
     (value.rotate_left(1), carry)
 }
 
+// The first four operations also rotate A. Return the outgoing bit;
+// only the CB forms test the result for zero.
+#[inline(always)]
+fn rotate_shift(op: u8, value: u8, carry: bool) -> (u8, bool) {
+    let low = value & 1 != 0;
+    let high = value.high_bit();
+    match op {
+        0 => rlc(value),
+        1 => (value.rotate_right(1), low),
+        2 => (value << 1 | u8::from(carry), high),
+        3 => (value >> 1 | u8::from(carry) << 7, low),
+        4 => (value << 1, high),
+        5 => ((value as i8 >> 1) as u8, low),
+        6 => (value.rotate_left(4), false), // SWAP, not a shift
+        7 => (value >> 1, low),
+        _ => unreachable!("three-bit shift selector"),
+    }
+}
+
 // Specialize instruction helpers along with the literal opcode. Otherwise
 // release builds can dispatch a second time on an already-known selector.
 impl Cpu {
@@ -53,29 +72,16 @@ impl Cpu {
         self.set_flags(out.zero, out.subtract, out.half, out.carry);
     }
 
-    // The same first four operations also rotate A without setting Z.
-    #[inline(always)]
-    fn rotate_shift(&mut self, op: u8, value: u8, test_zero: bool) -> u8 {
-        let incoming = u8::from(self.f & FLAG_C != 0);
-        let (result, carry) = match op {
-            0 => rlc(value),
-            1 => (value.rotate_right(1), value & 1 != 0),
-            2 => (value << 1 | incoming, value & 0x80 != 0),
-            3 => (value >> 1 | incoming << 7, value & 1 != 0),
-            4 => (value << 1, value & 0x80 != 0),
-            5 => ((value as i8 >> 1) as u8, value & 1 != 0),
-            6 => (value.rotate_left(4), false),
-            7 => (value >> 1, value & 1 != 0),
-            _ => unreachable!("three-bit shift selector"),
-        };
-        self.set_flags(test_zero && result == 0, false, false, carry);
-        result
-    }
-
     fn decimal_adjust(&mut self) {
         let subtract = self.f & FLAG_N != 0;
-        let carry = self.f & FLAG_C != 0 || (!subtract && self.a > 0x99);
-        let low = self.f & FLAG_H != 0 || (!subtract && self.a & 15 > 9);
+        // Subtraction undoes only the recorded borrows. Addition also
+        // corrects invalid digits, testing both against the original A.
+        let mut carry = self.f & FLAG_C != 0;
+        let mut low = self.f & FLAG_H != 0;
+        if !subtract {
+            carry |= self.a > 0x99;
+            low |= self.a & 0x0f > 9;
+        }
         let correction = (if carry { 0x60 } else { 0 }) | (if low { 6 } else { 0 });
         self.a = if subtract {
             self.a.wrapping_sub(correction)
@@ -161,10 +167,10 @@ impl Cpu {
     #[inline(always)]
     fn inc_dec(&mut self, bus: &mut Bus, dst: u8, dec: bool) {
         let value = self.read_operand(bus, dst);
-        let (result, half) = if dec {
-            (value.wrapping_sub(1), value & 15 == 0)
+        let (result, half, _) = if dec {
+            value.sub_with_borrow(1, false, 0x0f)
         } else {
-            (value.wrapping_add(1), value & 15 == 15)
+            value.add_with_carry(1, false, 0x0f)
         };
         self.f = (self.f & FLAG_C) | flags(result == 0, dec, half, false);
         self.write_operand(bus, dst, result);
@@ -241,7 +247,7 @@ impl Cpu {
                 self.set_pair(pair, value);
             }
             AddHl("00 pair:r2 1001") => {
-                let (sum, half, carry) = add_half_words(self.hl(), self.pair(pair));
+                let (sum, half, carry) = self.hl().add_with_carry(self.pair(pair), false, 0x0fff);
                 self.set_hl(sum);
                 self.f = (self.f & FLAG_Z) | flags(false, false, half, carry);
                 bus.idle();
@@ -257,7 +263,11 @@ impl Cpu {
                 let value = self.fetch(bus);
                 self.write_operand(bus, dst, value);
             }
-            RotateA("000 op:b2 111") => self.a = self.rotate_shift(op, self.a, false),
+            RotateA("000 op:b2 111") => {
+                let (result, carry) = rotate_shift(op, self.a, self.f & FLAG_C != 0);
+                self.a = result;
+                self.set_flags(false, false, false, carry);
+            }
             Daa(0x27) => self.decimal_adjust(),
             Complement(0x2f) => {
                 self.a = !self.a;
@@ -334,13 +344,19 @@ impl Cpu {
     #[retroflux_cpu::decoder(8)]
     fn execute_cb(&mut self, opcode: u8, value: u8) -> Option<u8> {
         match opcode {
-            Shift("00 op:b3 ...") => Some(self.rotate_shift(op, value, true)),
+            Shift("00 op:b3 ...") => {
+                let (result, carry) = rotate_shift(op, value, self.f & FLAG_C != 0);
+                self.set_flags(result == 0, false, false, carry);
+                Some(result)
+            }
             Bit("01 bit:u3 ...") => {
                 self.f = (self.f & FLAG_C) | flags(value & (1 << bit) == 0, false, true, false);
                 None
             }
-            Reset("10 bit:u3 ...") => Some(value & !(1 << bit)),
-            Set("11 bit:u3 ...") => Some(value | (1 << bit)),
+            WriteBit("1 set:bool bit:u3 ...") => {
+                let mask = 1 << bit;
+                Some(if set { value | mask } else { value & !mask })
+            }
         }
     }
 }
