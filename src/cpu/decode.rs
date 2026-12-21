@@ -2,7 +2,10 @@
 //! Copyright (C) 2007 by sinamas `<sinamas at users.sourceforge.net>`, GPL-2.0-only.
 
 use super::{Bus, Cpu, FLAG_C, FLAG_H, FLAG_N, FLAG_Z, add_offset, flags};
+use operand::{Operand, Pair};
 use retroflux_cpu::Word;
+
+mod operand;
 
 struct AluResult<W: Word> {
     write: Option<W>,
@@ -91,6 +94,7 @@ impl Cpu {
         self.set_flags(self.a == 0, subtract, false, carry);
     }
 
+    #[inline(always)]
     fn transfer_a(&mut self, bus: &mut Bus, address: u16, load: bool) {
         if load {
             self.a = Self::read(bus, address);
@@ -118,35 +122,14 @@ impl Cpu {
         bus.idle();
     }
 
-    fn indirect_a(&mut self, bus: &mut Bus, mode: usize, load: bool) {
-        // BC, DE, HL+, HL−. Update HL only after the access.
-        let address = self.pair(mode.min(2));
-        self.transfer_a(bus, address, load);
-        match mode {
-            2 => self.set_hl(address.wrapping_add(1)),
-            3 => self.set_hl(address.wrapping_sub(1)),
-            _ => {}
-        }
-    }
-
     #[inline(always)]
-    fn stack_pair(&mut self, bus: &mut Bus, pair: usize, push: bool) {
-        // The fourth stack pair is AF, not SP. set_af masks F.
+    fn stack_pair(&mut self, bus: &mut Bus, pair: Pair, push: bool) {
         if push {
             bus.idle();
-            let value = if pair == 3 {
-                self.af()
-            } else {
-                self.pair(pair)
-            };
-            self.push(bus, value);
+            self.push(bus, pair.read(self));
         } else {
             let value = self.pop(bus);
-            if pair == 3 {
-                self.set_af(value);
-            } else {
-                self.set_pair(pair, value);
-            }
+            pair.write(self, value);
         }
     }
 
@@ -165,24 +148,24 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn inc_dec(&mut self, bus: &mut Bus, dst: u8, dec: bool) {
-        let value = self.read_operand(bus, dst);
+    fn inc_dec(&mut self, bus: &mut Bus, dst: Operand, dec: bool) {
+        let value = dst.read(self, bus);
         let (result, half, _) = if dec {
             value.sub_with_borrow(1, false, 0x0f)
         } else {
             value.add_with_carry(1, false, 0x0f)
         };
         self.f = (self.f & FLAG_C) | flags(result == 0, dec, half, false);
-        self.write_operand(bus, dst, result);
+        dst.write(self, bus, result);
     }
 
     #[inline(always)]
-    fn move_or_halt(&mut self, bus: &mut Bus, dst: u8, src: u8) {
-        if dst == 6 && src == 6 {
+    fn move_or_halt(&mut self, bus: &mut Bus, dst: Operand, src: Operand) {
+        if dst == Operand::IndirectHl && src == Operand::IndirectHl {
             self.halt(bus);
         } else {
-            let value = self.read_operand(bus, src);
-            self.write_operand(bus, dst, value);
+            let value = src.read(self, bus);
+            dst.write(self, bus, value);
         }
     }
 
@@ -219,6 +202,10 @@ impl Cpu {
 
     #[cfg_attr(not(debug_assertions), inline(always))]
     #[retroflux_cpu::decoder(8, identify = base_row)]
+    #[expect(
+        clippy::cognitive_complexity,
+        reason = "keep conditional instruction effects beside their checked encodings"
+    )]
     fn execute(&mut self, opcode: u8, bus: &mut Bus) {
         match opcode {
             Nop(0x00) => {}
@@ -244,24 +231,35 @@ impl Cpu {
             }
             LoadPair("00 pair:r2 0001") => {
                 let value = self.fetch_word(bus);
-                self.set_pair(pair, value);
+                Pair::GENERAL[pair].write(self, value);
             }
             AddHl("00 pair:r2 1001") => {
-                let (sum, half, carry) = self.hl().add_with_carry(self.pair(pair), false, 0x0fff);
+                let rhs = Pair::GENERAL[pair].read(self);
+                let (sum, half, carry) = self.hl().add_with_carry(rhs, false, 0x0fff);
                 self.set_hl(sum);
                 self.f = (self.f & FLAG_Z) | flags(false, false, half, carry);
                 bus.idle();
             }
-            IndirectA("00 mode:r2 load:bool 010") => self.indirect_a(bus, mode, load),
+            IndirectA("000 de:bool load:bool 010") => {
+                let address = if de { self.de() } else { self.bc() };
+                self.transfer_a(bus, address, load);
+            }
+            PostUpdateA("001 dec:bool load:bool 010") => {
+                let address = self.hl();
+                self.transfer_a(bus, address, load);
+                self.set_hl(address.wrapping_add_signed(if dec { -1 } else { 1 }));
+            }
             IncDecPair("00 pair:r2 dec:bool 011") => {
                 let delta = if dec { -1 } else { 1 };
-                self.set_pair(pair, self.pair(pair).wrapping_add_signed(delta));
+                let pair = Pair::GENERAL[pair];
+                let value = pair.read(self).wrapping_add_signed(delta);
+                pair.write(self, value);
                 bus.idle();
             }
-            IncDec("00 dst:b3 10 dec:bool") => self.inc_dec(bus, dst, dec),
+            IncDec("00 dst:b3 10 dec:bool") => self.inc_dec(bus, Operand::decode(dst), dec),
             LoadByte("00 dst:b3 110") => {
                 let value = self.fetch(bus);
-                self.write_operand(bus, dst, value);
+                Operand::decode(dst).write(self, bus, value);
             }
             RotateA("000 op:b2 111") => {
                 let (result, carry) = rotate_shift(op, self.a, self.f & FLAG_C != 0);
@@ -276,9 +274,11 @@ impl Cpu {
             Scf(0x37) => self.f = (self.f & FLAG_Z) | FLAG_C,
             Ccf(0x3f) => self.f = (self.f & FLAG_Z) | (!self.f & FLAG_C),
 
-            Move("01 dst:b3 src:b3") => self.move_or_halt(bus, dst, src),
+            Move("01 dst:b3 src:b3") => {
+                self.move_or_halt(bus, Operand::decode(dst), Operand::decode(src))
+            }
             Register("10 op:b3 src:b3") => {
-                let value = self.read_operand(bus, src);
+                let value = Operand::decode(src).read(self, bus);
                 self.alu(op, value);
             }
             Immediate("11 op:b3 110") => {
@@ -293,16 +293,16 @@ impl Cpu {
                 }
             }
             Return("110 enable:bool 1001") => self.return_from_call(bus, enable),
-            Stack("11 pair:r2 0 push:bool 01") => self.stack_pair(bus, pair, push),
+            Stack("11 pair:r2 0 push:bool 01") => self.stack_pair(bus, Pair::STACK[pair], push),
             JumpIf("110 cc:b2 010") => self.absolute_jump(bus, self.condition(cc)),
             Jump(0xc3) => self.absolute_jump(bus, true),
             JumpHl(0xe9) => self.pc = self.hl(),
             CallIf("110 cc:b2 100") => self.absolute_call(bus, self.condition(cc)),
             Call(0xcd) => self.absolute_call(bus, true),
             Restart("11 vector:u3 111") => self.call_target(bus, (vector << 3) as u16),
-            HighA("111 load:bool 00 indirect:bool 0") => {
-                let offset = if indirect { self.c } else { self.fetch(bus) };
-                self.transfer_a(bus, 0xff00 | u16::from(offset), load);
+            HighA("111 load:bool 00 use_c:bool 0") => {
+                let offset = if use_c { self.c } else { self.fetch(bus) };
+                self.transfer_a(bus, u16::from_be_bytes([0xff, offset]), load);
             }
             AbsoluteA("111 load:bool 1010") => {
                 let address = self.fetch_word(bus);
@@ -333,10 +333,10 @@ impl Cpu {
     fn prefixed(&mut self, bus: &mut Bus) {
         let opcode = self.fetch_opcode(bus);
         // All CB operations read exactly once. Only BIT skips the write.
-        let dst = opcode & 7;
-        let value = self.read_operand(bus, dst);
+        let dst = Operand::decode(opcode & 7);
+        let value = dst.read(self, bus);
         if let Some(result) = self.execute_cb(opcode, value) {
-            self.write_operand(bus, dst, result);
+            dst.write(self, bus, result);
         }
     }
 

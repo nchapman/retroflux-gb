@@ -38,6 +38,26 @@ fn illegal_bytes_only_fetch_and_retire() {
 }
 
 #[test]
+fn immediate_pairs_select_sp_not_af_and_wrap_as_words() {
+    for (index, load, inc, dec) in [
+        (0, 0x01, 0x03, 0x0b),
+        (1, 0x11, 0x13, 0x1b),
+        (2, 0x21, 0x23, 0x2b),
+        (3, 0x31, 0x33, 0x3b),
+    ] {
+        let mut gb = machine(Model::Dmg, &[load, 0xff, 0xff, inc, dec]);
+        let mut expected = [0xc1af, 0xc280, 0xc023, 0xc9f9];
+        for value in [0xffff, 0, 0xffff] {
+            gb.cpu.step(&mut gb.bus);
+            expected[index] = value;
+            let cpu = &gb.cpu;
+            assert_eq!([cpu.bc(), cpu.de(), cpu.hl(), cpu.sp], expected);
+            assert_eq!(cpu.af(), 0x8ff0);
+        }
+    }
+}
+
+#[test]
 fn pop_af_discards_the_low_nibble() {
     let mut gb = machine(Model::Dmg, &[0xf1]);
     gb.bus.write(gb.cpu.sp, 0xab);
@@ -408,6 +428,181 @@ mod traced {
             .iter()
             .map(|e| (e.ticks, e.kind, e.address, e.data))
             .collect()
+    }
+
+    fn step_events(gb: &mut crate::GameBoy) -> Vec<(u64, Kind, u16, u8)> {
+        gb.bus.probe = Some(Probe::default());
+        gb.cpu.step(&mut gb.bus);
+        events(&gb.bus.probe.take().unwrap())
+    }
+
+    #[test]
+    fn move_matrix_uses_the_original_hl_and_halt_has_no_operand_access() {
+        let initial = [0xc1, 0xaf, 0xc2, 0x80, 0xc0, 0x23, 0x81, 0x8f];
+        for opcode in 0x40..=0x7f {
+            let mut gb = machine(Model::Dmg, &[opcode]);
+            let mut expected = initial;
+            let mut traffic = vec![(0, Fetch, 0x100, opcode)];
+            if opcode != 0x76 {
+                let src = usize::from(opcode & 7);
+                let dst = usize::from((opcode >> 3) & 7);
+                expected[dst] = initial[src];
+                if src == 6 {
+                    traffic.push((4, Read, 0xc023, initial[src]));
+                } else if dst == 6 {
+                    traffic.push((4, Write, 0xc023, initial[src]));
+                }
+            }
+            assert_eq!(step_events(&mut gb), traffic, "opcode {opcode:02x}");
+            let cpu = &gb.cpu;
+            let actual = [
+                cpu.b,
+                cpu.c,
+                cpu.d,
+                cpu.e,
+                cpu.h,
+                cpu.l,
+                gb.bus.peek_raw(0xc023),
+                cpu.a,
+            ];
+            assert_eq!(actual, expected, "opcode {opcode:02x}");
+            assert_eq!(cpu.halted, opcode == 0x76);
+            assert_eq!(cpu.f, 0xf0);
+        }
+    }
+
+    #[test]
+    fn indirect_a_uses_the_old_address_before_updating_hl() {
+        for (store, load, address, hl) in [
+            (0x02, 0x0a, 0xc1af, 0xc023),
+            (0x12, 0x1a, 0xc280, 0xc023),
+            (0x22, 0x2a, 0xc023, 0xc024),
+            (0x32, 0x3a, 0xc023, 0xc022),
+        ] {
+            for opcode in [store, load] {
+                let mut gb = machine(Model::Dmg, &[opcode]);
+                gb.bus.write(address, 0x52);
+                let (kind, data) = if opcode == store {
+                    (Write, 0x8f)
+                } else {
+                    (Read, 0x52)
+                };
+                assert_eq!(
+                    step_events(&mut gb),
+                    [(0, Fetch, 0x100, opcode), (4, kind, address, data)]
+                );
+                assert_eq!((gb.cpu.hl(), gb.cpu.a), (hl, data));
+                assert_eq!((gb.cpu.bc(), gb.cpu.de()), (0xc1af, 0xc280));
+            }
+        }
+        for (opcode, address, next) in [(0x22, 0xffff, 0), (0x32, 0, 0xffff)] {
+            let mut gb = machine(Model::Dmg, &[opcode]);
+            gb.cpu.set_hl(address);
+            assert_eq!(
+                step_events(&mut gb),
+                [(0, Fetch, 0x100, opcode), (4, Write, address, 0x8f)]
+            );
+            assert_eq!(gb.cpu.hl(), next);
+        }
+    }
+
+    #[test]
+    fn high_and_absolute_transfers_read_only_the_required_immediates() {
+        for (store, load, operands, address) in [
+            (0xe2, 0xf2, &[][..], 0xffaf),
+            (0xe0, 0xf0, &[0x92], 0xff92),
+            (0xea, 0xfa, &[0x64, 0xc3], 0xc364),
+        ] {
+            for opcode in [store, load] {
+                let mut code = vec![opcode];
+                code.extend_from_slice(operands);
+                let mut gb = machine(Model::Cgb, &code);
+                gb.bus.write(address, 0x42);
+                let mut expected = vec![(0, Fetch, 0x100, opcode)];
+                for (i, &byte) in operands.iter().enumerate() {
+                    expected.push((4 + i as u64 * 4, Read, 0x101 + i as u16, byte));
+                }
+                let (kind, data) = if opcode == store {
+                    (Write, 0x8f)
+                } else {
+                    (Read, 0x42)
+                };
+                expected.push((code.len() as u64 * 4, kind, address, data));
+                assert_eq!(step_events(&mut gb), expected);
+                assert_eq!((gb.cpu.pc, gb.cpu.a), (0x100 + code.len() as u16, data));
+            }
+        }
+    }
+
+    #[test]
+    fn memory_immediate_and_read_modify_write_have_distinct_read_cycles() {
+        for (opcode, address, input, output) in [
+            (0x36, 0x101, 0x57, 0x57),
+            (0x34, 0xc023, 0x81, 0x82),
+            (0x35, 0xc023, 0x81, 0x80),
+        ] {
+            let mut gb = machine(Model::Dmg, &[opcode, 0x57]);
+            assert_eq!(
+                step_events(&mut gb),
+                [
+                    (0, Fetch, 0x100, opcode),
+                    (4, Read, address, input),
+                    (8, Write, 0xc023, output),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn store_sp_wraps_the_second_write() {
+        let mut gb = machine(Model::Dmg, &[0x08, 0xff, 0xff]);
+        assert_eq!(
+            step_events(&mut gb),
+            [
+                (0, Fetch, 0x100, 8),
+                (4, Read, 0x101, 0xff),
+                (8, Read, 0x102, 0xff),
+                (12, Write, 0xffff, 0xf9),
+                (16, Write, 0, 0xc9),
+            ]
+        );
+    }
+
+    #[test]
+    fn stack_pairs_push_high_first_and_pop_low_first() {
+        for (index, push, pop, hi, lo) in [
+            (0, 0xc5, 0xc1, 0xc1, 0xaf),
+            (1, 0xd5, 0xd1, 0xc2, 0x80),
+            (2, 0xe5, 0xe1, 0xc0, 0x23),
+            (3, 0xf5, 0xf1, 0x8f, 0xf0),
+        ] {
+            let mut gb = machine(Model::Dmg, &[push, pop]);
+            assert_eq!(
+                step_events(&mut gb),
+                [
+                    (0, Fetch, 0x100, push),
+                    (8, Write, 0xc9f8, hi),
+                    (12, Write, 0xc9f7, lo),
+                ]
+            );
+            gb.cpu.set_bc(0);
+            gb.cpu.set_de(0);
+            gb.cpu.set_hl(0);
+            gb.cpu.set_af(0);
+            assert_eq!(
+                step_events(&mut gb),
+                [
+                    (0, Fetch, 0x101, pop),
+                    (4, Read, 0xc9f7, lo),
+                    (8, Read, 0xc9f8, hi),
+                ]
+            );
+            let mut expected = [0; 4];
+            expected[index] = u16::from_be_bytes([hi, lo]);
+            let cpu = &gb.cpu;
+            assert_eq!([cpu.bc(), cpu.de(), cpu.hl(), cpu.af()], expected);
+            assert_eq!(cpu.sp, 0xc9f9);
+        }
     }
 
     // Fixed vectors for 0x81 with carry clear and set. BIT preserves C,

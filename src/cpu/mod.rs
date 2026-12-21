@@ -120,26 +120,6 @@ impl Cpu {
         self.l = value as u8;
     }
 
-    /// Bits 4–5 select BC, DE, HL or SP. Stack opcodes use AF instead
-    /// of SP and decode their final pair separately.
-    fn pair(&self, index: usize) -> u16 {
-        match index {
-            0 => self.bc(),
-            1 => self.de(),
-            2 => self.hl(),
-            _ => self.sp,
-        }
-    }
-
-    fn set_pair(&mut self, index: usize, value: u16) {
-        match index {
-            0 => self.set_bc(value),
-            1 => self.set_de(value),
-            2 => self.set_hl(value),
-            _ => self.sp = value,
-        }
-    }
-
     // Share the full address decoder across specialized opcodes instead of
     // inlining it at every operand access. Keep instruction fetches inline.
     #[inline(never)]
@@ -173,7 +153,7 @@ impl Cpu {
     fn fetch_word(&mut self, bus: &mut Bus) -> u16 {
         let low = self.fetch(bus);
         let high = self.fetch(bus);
-        (high as u16) << 8 | low as u16
+        u16::from_le_bytes([low, high])
     }
 
     /// JR n: the taken jump spends a third M-cycle, like every other branch.
@@ -186,10 +166,11 @@ impl Cpu {
 
     #[inline(always)]
     fn push(&mut self, bus: &mut Bus, value: u16) {
+        let [high, low] = value.to_be_bytes();
         self.sp = self.sp.wrapping_sub(1);
-        Self::write(bus, self.sp, (value >> 8) as u8);
+        Self::write(bus, self.sp, high);
         self.sp = self.sp.wrapping_sub(1);
-        Self::write(bus, self.sp, value as u8);
+        Self::write(bus, self.sp, low);
     }
 
     #[inline(always)]
@@ -198,36 +179,7 @@ impl Cpu {
         self.sp = self.sp.wrapping_add(1);
         let high = Self::read(bus, self.sp);
         self.sp = self.sp.wrapping_add(1);
-        (high as u16) << 8 | low as u16
-    }
-
-    /// Register or `(HL)` selected by an opcode's low three bits.
-    #[inline(always)]
-    fn read_operand(&mut self, bus: &mut Bus, index: u8) -> u8 {
-        match index {
-            0 => self.b,
-            1 => self.c,
-            2 => self.d,
-            3 => self.e,
-            4 => self.h,
-            5 => self.l,
-            6 => Self::read(bus, self.hl()),
-            _ => self.a,
-        }
-    }
-
-    #[inline(always)]
-    fn write_operand(&mut self, bus: &mut Bus, index: u8, value: u8) {
-        match index {
-            0 => self.b = value,
-            1 => self.c = value,
-            2 => self.d = value,
-            3 => self.e = value,
-            4 => self.h = value,
-            5 => self.l = value,
-            6 => Self::write(bus, self.hl(), value),
-            _ => self.a = value,
-        }
+        u16::from_le_bytes([low, high])
     }
 
     #[inline(always)]
