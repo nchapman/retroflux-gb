@@ -8,7 +8,7 @@ mise run bench:compare -- HEAD~1 --pairs 6 --windows
 mise run lab:workload -- --case tetris | mise run bench:compare -- HEAD --workload
 ```
 
-The task runs `python3 tools/bench_compare.py <git-ref>` (Python 3, Git, tar and the project Rust toolchain). By default it uses four generated cartridges and no game files.
+The task runs `python3 tools/bench_compare.py <git-ref>` (Python 3, Git, tar and the project Rust toolchain). By default it uses five generated cartridges and no game files. Only the default JSON run includes `DMG CPU CB arithmetic`, which rotates and swaps register values between arithmetic operations and writes the results to WRAM. The optional synthetic modes retain the original four probes.
 
 For [frozen suite timings](../suites/gameplay/README.md), use
 `mise run lab -- suite bench --suite v1`. Lab owns selection, pins and

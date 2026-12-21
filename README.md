@@ -33,7 +33,7 @@ cargo test --locked --workspace
 cargo run --locked --release --example bench
 ```
 
-The [benchmark](docs/benchmarks.md) prints four JSON rows of SDK frame timings and verification digests, including a double-speed Color workload. Add `-- --median` to check five runs for repeatability. Neither mode compares against Gambatte. For native diagnostics see [frame profiling](docs/profiling.md) and [register coverage and physical WRAM writers](docs/registers.md).
+The [benchmark](docs/benchmarks.md) prints five JSON rows of SDK frame timings and verification digests, including a double-speed Color workload and a CB-prefixed arithmetic loop. Add `-- --median` to check five runs of the four original workloads for repeatability. Neither mode compares against Gambatte. For native diagnostics see [frame profiling](docs/profiling.md) and [register coverage and physical WRAM writers](docs/registers.md).
 
 ## Use the core
 

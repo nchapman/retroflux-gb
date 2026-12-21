@@ -58,6 +58,24 @@ fn workloads() -> [(&'static str, Vec<u8>); 4] {
     ]
 }
 
+fn cpu_probe() -> Vec<u8> {
+    synthetic(
+        false,
+        &[
+            0x21, 0x00, 0xc0, // LD HL,$C000
+            0x06, 0x01, // LD B,1
+            0xaf, // XOR A
+            0xcb, 0x00, // RLC B
+            0x88, // ADC A,B
+            0xcb, 0x37, // SWAP A
+            0xc6, 0x03, // ADD A,3
+            0x77, // LD (HL),A
+            0x2c, // INC L (wrap within the WRAM page)
+            0x18, 0xf5, // JR back to RLC B
+        ],
+    )
+}
+
 // Historical --windows metric: time complete non-overlapping 30-step blocks
 // on a separate fresh session, never perturbing SDK frame timings.
 fn blocks(rom: &[u8], inputs: Inputs<'_>) -> Result<u128, CoreError> {
@@ -179,6 +197,9 @@ fn main() -> Result<(), CoreError> {
     } else if paths.is_empty() {
         for (name, rom) in workloads() {
             measure(mode, name, &rom, synthetic)?;
+        }
+        if mode == Mode::Json {
+            measure(mode, "DMG CPU CB arithmetic", &cpu_probe(), synthetic)?;
         }
     } else {
         for (index, path) in paths.iter().enumerate() {
@@ -348,4 +369,20 @@ fn synthetic_workloads_reach_their_steady_states() {
         gb.cpu().instructions - before
     };
     assert!(instructions(double) > instructions(busy));
+}
+
+#[test]
+fn cb_arithmetic_keeps_writing_wram() {
+    let mut gb = GameBoy::new(&cpu_probe(), retroflux_gb::ModelPreference::Auto).unwrap();
+    gb.run_cycles(256);
+    assert_eq!(
+        [0xc000, 0xc001, 0xc002].map(|addr| gb.peek_raw(addr)),
+        [35, 117, 218]
+    );
+    let sample = |gb: &GameBoy| [0xc000, 0xc080, 0xc0ff].map(|addr| gb.peek_raw(addr));
+    gb.run_cycles(retroflux_gb::DOTS_PER_FRAME as u32);
+    let before = sample(&gb);
+    gb.run_cycles(retroflux_gb::DOTS_PER_FRAME as u32);
+    assert!(!gb.cpu().halted);
+    assert_ne!(before, sample(&gb));
 }
