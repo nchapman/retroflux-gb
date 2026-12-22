@@ -150,6 +150,29 @@ custom palette files and the TWB64 and PixelShift packs aren't supported.
   bank and leaky integrator. The host drains newly available stereo samples
   at each blit: ceil(total ticks / 64) cumulatively, not per step. No
   padding or trimming. Phase, DAC history and filter tail cross steps.
+
+  The [kernel tests](../src/apu/sinc/reference.rs) complement the APU
+  differential tests, which share the production filter. Run
+  `cargo test --locked --lib apu::sinc`. The scalar reference checks the
+  bank against the little-endian i16 coefficients from Gambatte `c29be25`
+  (`libgambatte/libretro/blipper_filter_bank.h`), then uses absolute output
+  positions and Euclidean division to check deposits, feedback and PCM.
+  Signed single-tick impulses exercise all 64 phases on each side, together
+  and in opposition. A second stream takes mid-sample edges and reloads
+  live tails after each change. Held DC tests leakage; near-rail initial
+  feedback forces clipping without exceeding the DAC input range.
+
+  **SDK batch count.** A release `NativeSession` probe counted each
+  `AudioSink::write_samples` length, accepting every pair, for the first
+  120 neutral steps of each [synthetic benchmark](../examples/bench.rs).
+  All 600 steps made one write. In a separate 120-step run of the
+  [long LCD restart fixture](../tests/headless.rs), the first step wrote
+  2,195 then 1,367 pairs, five duplicates wrote nothing and the remaining
+  114 steps each wrote once. The first batch is the prefix collected after
+  four frame budgets without a blit. The final queue supplies its head
+  and, only if wrapped, its tail. These runs saw no wrapped tail. There is
+  no ordinary-case batch saving here to justify copying or changing where
+  a short write stops submission.
 - **Save states.** Version 8 stores the DMG palette source and shade of each
   pixel, not the selected display colors. It retains the resampler and noise
   divider alongside the next blit, blanking flag, signed pacing carry,
