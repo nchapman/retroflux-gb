@@ -52,5 +52,5 @@ mise run lab -- profile breakdown --input target/profiles/tetris.json --counter 
 
 These are work counts, not time shares. A duplicated presentation may have no
 new guest work, and one SDK step can cover more or less than a full LCD scan.
-See the [SDK profiling guide](https://github.com/nchapman/retroflux/blob/19eada9736986bad05ca0400e7838cba22669ae2/docs/profiling.md)
+See the [SDK profiling guide](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/docs/profiling.md)
 for interpretation and Lab's capture format.
