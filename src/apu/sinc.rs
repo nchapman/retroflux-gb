@@ -30,6 +30,7 @@ mod bank;
 
 use crate::state::{Reader, StateError, StateValue, Writer};
 use bank::BANK;
+use retroflux_dsp::{round_shift, wrapping_round_shift};
 
 const TAPS: usize = 32;
 pub(super) const PHASES: u64 = BANK.len() as u64;
@@ -186,7 +187,7 @@ impl Sinc {
             || self
                 .sum
                 .iter()
-                .any(|&s| i16::try_from((i64::from(s) + 0x4000) >> 15).is_err())
+                .any(|&s| i16::try_from(round_shift::<15>(i64::from(s))).is_err())
         {
             return Err(StateError::Corrupt);
         }
@@ -211,7 +212,8 @@ impl Sinc {
 /// On clipping, clamp the integrator itself as well as the output.
 fn integrate(sum: &mut i32, delta: i32) -> i16 {
     let next = i64::from(*sum) + i64::from(delta >> 1) - i64::from(*sum >> 9);
-    let quant = (next + 0x4000) >> 15;
+    // Three i32 terms leave ample headroom for the Q15 rounding bias.
+    let quant = wrapping_round_shift::<15>(next);
     let sample = quant.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16;
     *sum = if i64::from(sample) == quant {
         next as i32
@@ -224,6 +226,15 @@ fn integrate(sum: &mut i32, delta: i32) -> i16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_steps_round_up_without_quantizing_feedback() {
+        for (delta, expected) in [(-32832, -1), (-32768, 0), (32704, 0), (32768, 1)] {
+            let mut sum = 0;
+            assert_eq!(integrate(&mut sum, delta), expected);
+            assert_eq!(sum, delta >> 1);
+        }
+    }
 
     #[test]
     fn clipping_limits_feedback_as_well_as_the_output() {
