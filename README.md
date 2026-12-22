@@ -1,6 +1,6 @@
 # Retroflux GB
 
-[Source v0.2.0](https://github.com/nchapman/retroflux-gb/tree/v0.2.0) · [Binaries v0.1.0](https://github.com/nchapman/retroflux-gb/releases/tag/v0.1.0) · [Core installation](RELEASE.md)
+[Download v0.2.0](https://github.com/nchapman/retroflux-gb/releases/tag/v0.2.0) · [Core installation](RELEASE.md)
 
 A Game Boy and Game Boy Color emulator core written in safe Rust. It runs natively in [Retroflux](https://github.com/nchapman/retroflux) and exports the same machine as a libretro core. It’s a port of [Gambatte](https://github.com/libretro/gambatte-libretro), not a standalone player.
 
