@@ -24,7 +24,7 @@ off when measuring performance.
 
 ## Run without a game ROM
 
-Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). Cargo fetches the pinned [Retroflux SDK and Lab revision](https://github.com/nchapman/retroflux/commit/5f0edbb64e400f819bf04ff0456f3364cce81fd8) from GitHub.
+Use Rust with Cargo (the [project toolchain](mise.toml) pins Rust 1.99.0). Cargo fetches the pinned [Retroflux SDK and Lab revision](https://github.com/nchapman/retroflux/commit/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032) from GitHub.
 
 From this repository’s root, run the tests and try the native core with generated cartridges:
 

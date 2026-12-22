@@ -18,8 +18,9 @@ mod playback;
 mod sinc;
 mod snapshot;
 
+use retroflux_dsp::StereoQueue;
 use sinc::Sinc;
-use std::{collections::VecDeque, ops::Range};
+use std::ops::Range;
 
 use crate::clock::Dots;
 use crate::model::Model;
@@ -349,7 +350,7 @@ pub struct Apu {
     noise: Noise,
     sinc: Sinc,
     /// Stereo samples ready for the host, in order.
-    samples: VecDeque<[i16; 2]>,
+    samples: StereoQueue<MAX_QUEUED_SAMPLES>,
 }
 
 impl Apu {
@@ -391,7 +392,7 @@ impl Apu {
                 envelope_timer: 0,
             },
             sinc: Sinc::default(),
-            samples: VecDeque::new(),
+            samples: StereoQueue::default(),
         }
     }
 
@@ -612,9 +613,7 @@ impl Apu {
     #[cfg(any(test, feature = "stats"))]
     pub fn drain_samples(&mut self, count: usize) -> Vec<[i16; 2]> {
         self.flush();
-        self.samples
-            .drain(..count.min(self.samples.len()))
-            .collect()
+        self.samples.drain(count).collect()
     }
 
     /// Toggling the power bit: off writes zero to every register first, as

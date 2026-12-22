@@ -8,10 +8,7 @@ impl Apu {
         // A timer edge at the end of a tick changes the *next* mix.
         let (left, right) = self.mix();
         if let Some(sample) = self.sinc.push(self.now, [left, right]) {
-            if self.samples.len() == MAX_QUEUED_SAMPLES {
-                self.samples.pop_front();
-            }
-            self.samples.push_back(sample);
+            self.samples.push_latest(sample);
         }
         self.now += 1;
         // Channel3::update includes reads due on the length-expiry tick.

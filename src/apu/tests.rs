@@ -683,7 +683,18 @@ fn the_full_pending_queue_round_trips_in_order() {
     apu.write(NR51, 0x10);
     apu.write(NR12, 0xF0);
     apu.write(NR14, 0x80);
+    // A host draining the first 100 pairs should see the same remaining
+    // audio as a late host that lets those pairs overflow.
+    let mut timely = apu.clone();
+    timely.tick(DOTS_PER_SAMPLE * 100);
+    let first = timely.drain_samples(100);
+    timely.tick(DOTS_PER_SAMPLE * MAX_QUEUED_SAMPLES as u32);
+    let expected = timely.drain_samples(usize::MAX);
+    assert_ne!(first, expected[..100]);
+
     apu.tick(DOTS_PER_SAMPLE * (MAX_QUEUED_SAMPLES as u32 + 100));
+    let (head, tail) = apu.flush_and_slices();
+    assert!(head.iter().chain(tail).eq(&expected));
     assert_eq!(apu.samples.len(), MAX_QUEUED_SAMPLES);
     let mut bytes = vec![0; Apu::STATE_BYTES];
     apu.save(&mut Writer::new(&mut bytes));

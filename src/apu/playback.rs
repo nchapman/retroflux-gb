@@ -205,10 +205,7 @@ impl Apu {
             work.mix_changes += u64::from(self.sinc.last_input() != input);
         }
         if let Some(sample_out) = self.sinc.push(self.now, input) {
-            if self.samples.len() == MAX_QUEUED_SAMPLES {
-                self.samples.pop_front();
-            }
-            self.samples.push_back(sample_out);
+            self.samples.push_latest(sample_out);
         }
     }
 

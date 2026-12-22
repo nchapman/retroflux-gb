@@ -65,7 +65,7 @@ impl Apu {
         // A frame can overshoot by a sample, and run_cycles can leave the
         // entire queue pending. Store FIFO order, not the deque's layout.
         writer.put(self.samples.len() as u16);
-        for &[left, right] in &self.samples {
+        for &[left, right] in self.samples.iter() {
             writer.put(left);
             writer.put(right);
         }
@@ -194,7 +194,7 @@ impl Apu {
         }
         self.samples.clear();
         for _ in 0..pending {
-            self.samples.push_back([reader.get()?, reader.get()?]);
+            self.samples.push_latest([reader.get()?, reader.get()?]);
         }
         reader.get_slice((MAX_QUEUED_SAMPLES - pending) * Self::SAMPLE_BYTES)?;
         Ok(())
