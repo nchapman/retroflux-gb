@@ -2,6 +2,21 @@
 
 Start with the cheapest check that can disprove your change. A green build, matching output on a recorded route and acceptable speed on a handheld answer different questions.
 
+## Audio qualification
+
+- **Hardware fidelity.** APU writes run on the two-dot clock. Compare the deferred path against single ticks in `src/apu/differential.rs`; this is not a measurement of a physical DAC. Independent hardware captures are still needed.
+- **Signal integrity.** `src/apu/tests.rs` checks routing, cadence and the next stereo pairs after a mid-phase restore. `src/apu/sinc.rs` also checks feedback at clipping. Keep the pending sinc tail and the fractional clock.
+- **Playback quality.** Capture the 32,768 Hz guest output before host conversion. Check queue depth, underruns, drops and latency separately on desktop and handheld. Level-matched listening during pause, resume and rate changes is still needed.
+
+For an output-preserving change require identical sample counts, PCM digests
+and restored output, and no new steady-state allocations. The historical
+[paired calibration](https://github.com/nchapman/retroflux/blob/c3f47c0b7dec7b9ec516ce0c4f8c6b4bda75ba4e/docs/dsp.md#post-review-calibration)
+measured 58,729 ns p95 per synthetic frame on `CGB busy 2x`.
+Use that result as a reference, not a portable time limit. Recalibrate with
+identical builds on the test host, then alternate base and candidate.
+Investigate repeatable slowdowns outside the same-build noise on each
+workload. Record intentional sound changes against a separate audio baseline.
+
 ## Without game files
 
 From the repository root, review [mise.toml](../mise.toml), then run `mise trust`, `mise install` and `mise run doctor`. The ordinary check needs the pinned Rust toolchain with Clippy and rustfmt, Python 3.11+ for the tool tests and access to the locked Cargo dependencies on first build. On Ubuntu install `pkg-config libasound2-dev libudev-dev` for host dependencies.
