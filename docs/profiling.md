@@ -5,12 +5,13 @@ native SDK, not libretro or Gambatte. It neither records inputs nor replaces
 [parity verification](../suites/gameplay/README.md) or the [release benchmark](benchmarks.md).
 
 ```sh
-mise run profile -- --case tetris --first 300 --frames 120 --output target/profiles/tetris.json
-mise run profile -- --suite cgb-v1 --output target/profiles/color.json
+mise run profile -- --case tetris --first 300 --frames 120 --output target/profiles/tetris
+mise run profile -- --suite cgb-v1 --output target/profiles/color
 ```
 
-The task uses the same verified Lab workload and model checks as `mise run
-bench`. Without a selector, it captures the acceptance group. `--first` is
+The task runs the pinned Lab’s `profile capture` with the GB positional
+protocol and the same verified workload and model checks as `mise run bench`.
+Without a selector, it captures the acceptance group. `--first` is
 one-based and `--frames` defaults to the rest of each recording. It starts each
 pass at power-on and steps the earlier inputs outside the measured window.
 Use `--trials` to change the number of timing trials (default three). If a
@@ -28,13 +29,15 @@ the capture.
 
 ## Read the capture offline
 
-Use the pinned Lab to render an offline report or inspect a counter across
-routes. Use new output files for the report. Treat the captures and reports as
-private: they identify routes even though they do not include local input paths.
+Use a new, private `--output` **directory**. Lab writes `capture.json`,
+`report.json`, `report.md` and `index.html` there. Open the HTML locally or
+query the capture offline. Even without local paths, reports identify routes.
+For paired timings, add `--base HEAD` (or another trusted compatible commit;
+both revisions execute native code). For stacks on one `--case`, add `--sample`
+with macOS `sample` or Linux `perf`; increase `--repeat` for short windows.
 
 ```sh
-mise run lab -- profile report --input target/profiles/tetris.json --output target/profiles/report.json --html target/profiles/index.html
-mise run lab -- profile breakdown --input target/profiles/tetris.json --counter dist.bus.early_barrier.lcd_poll
+mise run lab -- profile breakdown --input target/profiles/tetris/capture.json --counter dist.bus.early_barrier.lcd_poll
 ```
 
 ## What is counted

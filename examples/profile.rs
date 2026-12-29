@@ -13,7 +13,10 @@ use retroflux_test_host::{
 };
 use retroflux_trace::recording::Frame;
 use serde_json::{Value, json};
-use std::{io, io::Write, ops::Range};
+use std::{
+    io::{self, BufRead, Read, Write},
+    ops::Range,
+};
 
 fn window(first: usize, frames: usize, total: usize) -> Result<Range<usize>, CoreError> {
     let start = first.checked_sub(1).ok_or("first frame must be positive")?;
@@ -115,25 +118,151 @@ fn observe(
     return Ok(json!({"ns": ns}));
 }
 
+// Lab uses positional windows for ordinary passes and a two-line handshake for sampling.
+fn arguments(args: &[&str]) -> Result<(usize, Option<usize>, Option<usize>), CoreError> {
+    match args {
+        [first] => Ok((first.parse()?, None, None)),
+        [first, frames] => Ok((first.parse()?, Some(frames.parse()?), None)),
+        [
+            "--mode",
+            "sample",
+            "--first",
+            first,
+            "--repeat",
+            repeat,
+            rest @ ..,
+        ] if !cfg!(feature = "profile") => {
+            let frames = match rest {
+                [] => None,
+                ["--frames", n] => Some(n.parse()?),
+                _ => return Err("expected optional --frames N".into()),
+            };
+            let repeat = repeat.parse()?;
+            if !(1..=1000).contains(&repeat) {
+                return Err("expected 1-1000 sample repetitions".into());
+            }
+            Ok((first.parse()?, frames, Some(repeat)))
+        }
+        _ => Err("expected FIRST [FRAMES] or Lab sample arguments".into()),
+    }
+}
+
+#[test]
+fn sample_arguments_match_lab_protocol() {
+    let mut args = vec!["--mode", "sample", "--first", "2", "--repeat", "3"];
+    if cfg!(feature = "profile") {
+        assert!(arguments(&args).is_err());
+    } else {
+        assert_eq!(arguments(&args).unwrap(), (2, None, Some(3)));
+        args.extend(["--frames", "4"]);
+        assert_eq!(arguments(&args).unwrap(), (2, Some(4), Some(3)));
+    }
+    args[5] = "0";
+    assert!(arguments(&args).is_err());
+}
+
+struct Player {
+    session: NativeSession<GameBoy>,
+    video: VideoCount,
+    audio: AudioCount,
+    av: LatestAv,
+}
+
+impl Player {
+    fn step(&mut self, mut input: Frame) -> Result<(), CoreError> {
+        let mut host = std::hint::black_box(Host {
+            input: &mut input,
+            video: &mut self.video,
+            audio: &mut self.audio,
+            av: &mut self.av,
+        });
+        if self.session.step(&mut host)? != Step::Continue {
+            return Err("unexpected shutdown during sampling".into());
+        }
+        Ok(())
+    }
+}
+
+// Lab recognizes this non-generic symbol even without a Rust demangler.
+#[inline(never)]
+fn profile_window(player: &mut Player, frames: &[Frame]) -> Result<(), CoreError> {
+    for &frame in frames {
+        player.step(frame)?;
+    }
+    Ok(())
+}
+
+fn sample(
+    stdin: &mut impl BufRead,
+    content: Content<'_>,
+    frames: &[Frame],
+    skip: usize,
+    repeat: usize,
+) -> Result<(), CoreError> {
+    println!("READY");
+    io::stdout().flush()?;
+    if stdin.fill_buf()?.first() != Some(&b'\n') {
+        return Err("missing sampler acknowledgement".into());
+    }
+    for _ in 0..repeat {
+        let mut player = Player {
+            session: NativeSession::<GameBoy>::load(content)?,
+            video: VideoCount::default(),
+            audio: AudioCount::default(),
+            av: LatestAv::default(),
+        };
+        for &frame in &frames[..skip] {
+            player.step(frame)?;
+        }
+        profile_window(&mut player, &frames[skip..])?;
+    }
+    println!("DONE");
+    Ok(())
+}
+
 fn main() -> Result<(), CoreError> {
-    let [first, frames]: [String; 2] = std::env::args()
-        .skip(1)
-        .collect::<Vec<_>>()
-        .try_into()
-        .map_err(|_| "expected FIRST FRAMES (0 frames means through end), and Lab workload JSON on stdin")?;
-    let first: usize = first.parse()?;
-    let frames: usize = frames.parse()?;
-    let mut output = io::stdout().lock();
-    for route in inputs::read(io::stdin().lock())? {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let (first, frames, repeat) = arguments(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let mut stdin = io::stdin().lock();
+    let routes = if repeat.is_some() {
+        // Leave the sampler's acknowledgement on stdin for the READY handshake.
+        let mut line = Vec::new();
+        stdin
+            .by_ref()
+            .take(inputs::LIMITS.max_json + 1)
+            .read_until(b'\n', &mut line)?;
+        if line.last() != Some(&b'\n') {
+            return Err("missing sample workload line".into());
+        }
+        let routes = inputs::read(&line[..])?;
+        if routes.len() != 1 {
+            return Err("sample requires one route".into());
+        }
+        routes
+    } else {
+        inputs::read(&mut stdin)?
+    };
+    for route in routes {
         let (rom, script) = route.load(inputs::resolve_zip(&route.content_id))?;
         let content = Content::Bytes(&rom);
         inputs::check_model(GameBoy::load(content)?.model(), &route.mode)?;
+        let frames = frames.unwrap_or(0);
         let count = if frames == 0 {
             script.len().saturating_sub(first.saturating_sub(1))
         } else {
             frames
         };
-        let mut row = observe(content, &script, window(first, count, script.len())?)?;
+        let range = window(first, count, script.len())?;
+        if let Some(repeat) = repeat {
+            return sample(
+                &mut stdin,
+                content,
+                &script[..range.end],
+                range.start,
+                repeat,
+            );
+        }
+        let mut row = observe(content, &script, range)?;
         let name = format!("{}/{}", route.suite, route.id);
         // The pinned host exposes its full replay digest through bench::run only.
         // Discard its timing results in both builds; hash the full route, not the window.
@@ -143,7 +272,7 @@ fn main() -> Result<(), CoreError> {
         row["first"] = json!(first);
         row["content_id"] = json!(route.content_id);
         row["recording_checksum"] = json!(route.recording_checksum);
-        writeln!(output, "{row}")?;
+        writeln!(io::stdout().lock(), "{row}")?;
     }
     Ok(())
 }

@@ -183,7 +183,7 @@ mod tests {
         let replay = Replay::open(&movie).unwrap();
         let case = json!({"suite":"v1","group":"acceptance","mode":"cgb","id":"writer",
             "content":path,"zip_member":null,"content_id":blake3::Hash::from(id).to_string(),
-            "recording":movie,"encoding":replay.encoding(),"recording_checksum":blake3::Hash::from(replay.checksum).to_string(),
+            "recording":movie,"encoding":replay.encoding(),"recording_checksum":blake3::Hash::from(replay.checksum()).to_string(),
             "frames":2,"candidate_options":[],"reference_options":{}});
         let mut data =
             json!({"schema":"retroflux.workload.v1","project":"retroflux-gb","cases":[case]});

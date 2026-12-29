@@ -55,7 +55,7 @@ fn group_fixture(dir: &Path, group: &str, plans: [(&str, &str, &str); 2]) -> Val
         }
         movie.publish(3, |_| Ok(())).unwrap();
         let movie = Replay::open(&recording).unwrap();
-        let checksum = blake3::Hash::from(movie.checksum);
+        let checksum = blake3::Hash::from(movie.checksum());
         let plan: Value = serde_json::from_str(plan).unwrap();
         for case in plan["cases"].as_array().unwrap() {
             cases.push(json!({

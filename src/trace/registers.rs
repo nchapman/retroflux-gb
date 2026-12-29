@@ -31,7 +31,7 @@ pub(super) fn observe(rows: &mut Rows, event: Event) {
 /// (headless stepping cannot supply the SDK's real-time persistence).
 pub fn replay(rom: &[u8], mut movie: Replay) -> Result<(Model, Rows), CoreError> {
     movie.check_content(content_id(Some(rom))?)?;
-    if movie.frames == 0 || movie.remaining_frames() != movie.frames {
+    if movie.frames() == 0 || movie.remaining_frames() != movie.frames() {
         return Err("expected a complete recording from step one".into());
     }
     let options: Vec<_> = GameBoy::OPTIONS
@@ -46,7 +46,7 @@ pub fn replay(rom: &[u8], mut movie: Replay) -> Result<(Model, Rows), CoreError>
         registers: Some(Rows::new()),
         ..Probe::default()
     });
-    for _ in 0..movie.frames {
+    for _ in 0..movie.frames() {
         let frame = movie.read_frame()?;
         let pad = Joypad(u16::from_le_bytes([frame[0], frame[1]]));
         // Like SDK playback, poll before advance_frame decides whether to
