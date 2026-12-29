@@ -19,7 +19,7 @@ retroflux-trace = { git = "https://github.com/nchapman/retroflux.git", rev = "96
 retroflux-video = { git = "https://github.com/nchapman/retroflux.git", rev = "9685e26ec49bc7ca65b957d2e7d945cc77246497" }
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-2.0-only"
 publish = false

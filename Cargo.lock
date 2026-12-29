@@ -1377,7 +1377,7 @@ source = "git+https://github.com/nchapman/retroflux.git?rev=9685e26ec49bc7ca65b9
 
 [[package]]
 name = "retroflux-gb"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "retroflux-compare",
@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-gb-libretro"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "retroflux-audio",
