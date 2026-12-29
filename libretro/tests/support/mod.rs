@@ -116,7 +116,7 @@ pub fn sample_names() -> Vec<String> {
 }
 
 /// One sample ROM by zip name. ROMs are found under `$RETROFLUX_GB_ROMS`
-/// (default `~/Desktop`) and checked against their pinned digests.
+/// (default `~/Code/ROMs`) and checked against their pinned digests.
 pub fn sample_rom(zip: &str) -> Vec<u8> {
     let digest = include_str!("../../../tests/smoke-games.txt")
         .lines()
@@ -154,7 +154,7 @@ pub fn sample_rom(zip: &str) -> Vec<u8> {
 
 fn rom_root() -> PathBuf {
     std::env::var_os("RETROFLUX_GB_ROMS").map_or_else(
-        || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join("Desktop"),
+        || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join("Code/ROMs"),
         PathBuf::from,
     )
 }

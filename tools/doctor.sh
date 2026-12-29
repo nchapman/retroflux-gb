@@ -43,7 +43,7 @@ check 'Gambatte reference' test -f ../retroflux/target/compatibility/gambatte/ga
 sample() {
     while read -r hash zip; do
         case $hash in ''|'#'*) continue ;; esac
-        test -f "${RETROFLUX_GB_ROMS:-$HOME/Desktop}/$zip" || return 1
+        test -f "${RETROFLUX_GB_ROMS:-$HOME/Code/ROMs}/$zip" || return 1
     done < tests/smoke-games.txt
 }
 check 'Smoke sample archives' sample

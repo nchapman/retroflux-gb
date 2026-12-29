@@ -1,6 +1,6 @@
 //! Playability gate: every game in [`SMOKE_GAMES`] boots and runs for 600
 //! frames through the native core. ROMs come from the host's No-Intro sets
-//! under `$RETROFLUX_GB_ROMS` (default `~/Desktop`); nothing is committed.
+//! under `$RETROFLUX_GB_ROMS` (default `~/Code/ROMs`); nothing is committed.
 
 use std::{collections::HashSet, fs, io::Read, path::PathBuf};
 
@@ -32,7 +32,7 @@ fn sample() -> impl Iterator<Item = Sample> {
 
 fn rom_root() -> PathBuf {
     std::env::var_os("RETROFLUX_GB_ROMS").map_or_else(
-        || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join("Desktop"),
+        || PathBuf::from(std::env::var_os("HOME").expect("HOME")).join("Code/ROMs"),
         PathBuf::from,
     )
 }
@@ -70,7 +70,7 @@ fn load(sample: Sample) -> Vec<u8> {
 /// Tab-separated totals, not averages: ratios can be weighted across games.
 #[cfg(feature = "stats")]
 #[test]
-#[ignore = "mise run stats (needs the Desktop ROM set)"]
+#[ignore = "mise run stats (needs the sample ROMs)"]
 fn execution_work() {
     use retroflux_gb::Buttons;
 
@@ -128,7 +128,7 @@ fn sample_covers_every_mapper_and_both_models() {
 }
 
 #[test]
-#[ignore = "mise run verify (needs the Desktop ROM set)"]
+#[ignore = "mise run verify (needs the sample ROMs)"]
 fn sample_boots_and_runs_for_600_frames() {
     let mut failures = Vec::new();
     let mut table = Vec::new();

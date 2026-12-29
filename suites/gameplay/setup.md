@@ -96,7 +96,7 @@ are generation recipes, not the approved recordings.
 To link private game collections, copy [macos-arm64.toml](macos-arm64.toml)
 to an ignored `retroflux.local.toml` in the repository root. Add
 `content = "/absolute/path/to/collections"` under `[paths]`, pointing
-to the parent of `Nintendo - Game Boy` and `Nintendo - Game Boy Color`.
+to the parent of `Game Boy` and `Game Boy Color`.
 Use Lab directly with this reviewed file. For new gameplay, authorize a
 [trusted model endpoint](https://github.com/nchapman/retroflux/blob/main/docs/playtest.md)
 to receive goals, actions and screen previews. Set `DECISION_URL` to that

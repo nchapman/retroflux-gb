@@ -11,11 +11,11 @@ revision = "c0d68b5558324305da54bd5d1a31af66c4b0bf5a"
 sha256 = "fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1"
 
 [modes.dmg]
-content = "Nintendo - Game Boy"
+content = "Game Boy"
 presets = "suites/gameplay/presets/dmg.json"
 
 [modes.cgb]
-content = "Nintendo - Game Boy Color"
+content = "Game Boy Color"
 presets = "suites/gameplay/presets/cgb.json"
 player = "model"
 
