@@ -121,7 +121,7 @@ visible even when a performance change preserves every native digest.
    [generated cartridges](examples/oracle-probes.rs). No downloaded test ROMs.
 3. Run the 15 BLAKE3-pinned games in `tests/smoke-games.txt` for 600 native
    steps each, checking drawn content and continued execution. Supply local
-   ZIPs under `$RETROFLUX_GB_ROMS` (default `~/Desktop`).
+   ZIPs under `$RETROFLUX_GB_ROMS` (default `~/Code/ROMs`).
 4. Check SDK persistence and native/export agreement, including frames, audio,
    physical WRAM and VRAM at load and every step, all eight buttons as read
    by the guest, state and cross-restore

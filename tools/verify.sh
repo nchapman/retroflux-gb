@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fast oracle probes plus integration gates. Run both frozen suites separately.
 # Sample ROMs come from the host's No-Intro set under $RETROFLUX_GB_ROMS
-# (default ~/Desktop); nothing is committed.
+# (default ~/Code/ROMs); nothing is committed.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -27,7 +27,7 @@ core=target/release/libretroflux_gb_libretro.dylib
 cargo build --locked --release --target-dir target --lib -p retroflux-gb-libretro
 test -f "$core"
 cli=${RETROFLUX_CLI:-../retroflux/target/release/retroflux}
-roms=${RETROFLUX_GB_ROMS:-"$HOME/Desktop"}
+roms=${RETROFLUX_GB_ROMS:-"$HOME/Code/ROMs"}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/retroflux-gb-verify.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 grep -v '^#' tests/smoke-games.txt | grep -v '^[[:space:]]*$' \

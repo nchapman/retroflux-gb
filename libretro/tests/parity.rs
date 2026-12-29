@@ -1,6 +1,6 @@
 //! End-to-end gate: the exported cdylib must behave exactly like the native
 //! core, frame by frame, on a purpose-built cartridge and on the tracked
-//! sample (ROMs under `$RETROFLUX_GB_ROMS`, default `~/Desktop`).
+//! sample (ROMs under `$RETROFLUX_GB_ROMS`, default `~/Code/ROMs`).
 
 mod support;
 

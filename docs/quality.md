@@ -29,7 +29,7 @@ From the repository root, review [mise.toml](../mise.toml), then run `mise trust
 | `mise run audit` | [Dependency review](dependencies.md), including license exceptions. Needs Python 3.11+, cargo-deny and advisory data. |
 | `mise run bench:compare -- HEAD` | [Paired timings](benchmarks.md) against a trusted revision, with full digest checks. Use an idle machine. |
 
-[Linux CI](../.github/workflows/ci.yml) installs Lab at the Cargo pin and runs `doctor --public` (public plans and pin structure), the ordinary check, a release build and coverage on pushes and pull requests. It needs neither a sibling checkout nor private files. A workflow change can be linted locally with `actionlint`. The generated [snapshot tests](save-states.md) and device differential tests run without a reference binary; they are not independent hardware validation.
+[Linux CI](../.github/workflows/ci.yml) installs Lab at the Cargo pin and runs `doctor --public` (public plans and pin structure), the ordinary check, [export conformance](../RELEASE.md#check-the-actual-export), a release build and coverage on pushes and pull requests. It needs neither a sibling checkout nor private files. A workflow change can be linted locally with `actionlint`. The generated [snapshot tests](save-states.md) and device differential tests run without a reference binary; they are not independent hardware validation.
 
 ## Inspect existing gameplay
 

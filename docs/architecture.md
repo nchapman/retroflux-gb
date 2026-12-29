@@ -89,6 +89,19 @@ Compared with [the pinned Gambatte options](https://github.com/libretro/gambatte
 audio is fixed to sinc, and boot ROMs, link networking,
 custom palette files and the TWB64 and PixelShift packs aren't supported.
 
+## SM83 execution
+
+The [SM83](../src/cpu/mod.rs) uses checked instruction families for its entire
+instruction set. A compile-time check covers 245 defined base bytes (including
+the CB prefix) and all 256 CB bytes. The other 11 base bytes take one
+machine cycle, as in the pinned Gambatte build.
+
+The CB prefix fetches its second byte at execution time, reads the operand
+once and skips writeback only for BIT. The toolkit specializes a whole step,
+including retirement. For example, `IncDec("00 dst:b3 10 dec:bool")` in the
+[decoder](../src/cpu/decode.rs) supplies a byte and a boolean directly to the
+handler. Recording is not part of frame execution.
+
 ## Step boundaries and interrupts
 
 - **Frontend steps.** Playback and movie tracing stop at the first instruction

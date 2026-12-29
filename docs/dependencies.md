@@ -32,7 +32,7 @@ If one appears, resolve its use and license obligations before distribution. A p
 
 ## Duplicate and unused dependencies
 
-Multiple versions warn rather than fail. The locked development graph has seven pairs: `hashbrown` (graphics and indexing), `libloading` (graphics and libretro), `jni-sys` (Android), `windows-link` (JNI and Windows bindings), `syn` (proc macros), and `thiserror` with `thiserror-impl` (Android NDK versus newer consumers). Inspect changes with:
+Multiple versions warn rather than fail. The locked development graph has eight pairs: `hashbrown` (graphics and indexing), `libloading` (graphics and libretro), `mach2` (`audio_thread_priority` and `cpal`), `jni-sys` (Android), `windows-link` (JNI and Windows bindings), `syn` (proc macros), and `thiserror` with `thiserror-impl` (Android NDK versus newer consumers). Inspect changes with:
 
 ```sh
 cargo tree --locked --workspace --all-features --target all -d
