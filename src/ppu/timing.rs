@@ -414,7 +414,7 @@ impl Ppu {
         // and line rollover to the single-dot clock (except the common
         // drained-HBlank and dot-0..4 fast paths below).
         while dots != 0 {
-            if self.stat_events.imminent() {
+            if self.stat_events.imminent() || self.held_lcdc.dots != 0 {
                 self.tick(interrupts);
                 dots -= 1;
                 continue;
@@ -424,7 +424,7 @@ impl Ppu {
                 if self.line < VISIBLE_LINES - 1
                     && !self.brief_hblank
                     && self.stat & STAT_HBLANK_INT == 0
-                    && (self.model.is_cgb() || (!self.window_active && self.wx != LAST_WX))
+                    && (self.model.is_cgb() || (!self.window_carried && self.wx != LAST_WX))
                 {
                     if self.dmg_pixels.is_some() {
                         self.render_full_dmg_line(interrupts);

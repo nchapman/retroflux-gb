@@ -120,13 +120,9 @@ impl Ppu {
         writer.put(self.irq_lead);
         writer.put(self.mode);
         writer.put(self.window_line);
-        for flag in [
-            self.window_triggered,
-            self.window_active,
-            self.latched_coincidence(),
-        ] {
-            writer.put(flag);
-        }
+        writer.put(self.window_triggered);
+        writer.put(self.window_byte());
+        writer.put(self.latched_coincidence());
         writer.put(self.stat_events_byte());
         writer.put(self.brief_hblank);
         writer.put(self.hblank_dot);
@@ -153,6 +149,40 @@ impl Ppu {
         writer.put(self.fetch_delay | (u16::from(self.latched_wx.unwrap_or(0)) << 8));
         self.bg_fifo.save(writer);
         self.obj_fifo.save(writer);
+    }
+
+    /// The byte that has always held `window_active`: bit 1 is a carried
+    /// window, bits 2-3 the held LCDC changes and bits 4-5 their dots.
+    fn window_byte(&self) -> u8 {
+        u8::from(self.window_active)
+            | u8::from(self.window_carried) << 1
+            | self.held_lcdc.changed << 2
+            | self.held_lcdc.dots << 4
+    }
+
+    fn load_window_byte(&mut self, byte: u8) -> Result<(), StateError> {
+        let held = HeldLcdc {
+            changed: byte >> 2 & HeldLcdc::BITS,
+            dots: byte >> 4,
+        };
+        let carried = byte & 2 != 0;
+        if held.dots > HeldLcdc::DOTS
+            || (held.dots == 0) != (held.changed == 0)
+            || (if self.model.is_cgb() {
+                carried
+            } else {
+                held.dots != 0
+            })
+        {
+            return Err(StateError::Corrupt);
+        }
+        // Older DMG states marked a carried window active between lines.
+        let between_lines = matches!(self.mode, Mode::OamScan | Mode::Vblank);
+        let old_carry = !self.model.is_cgb() && between_lines && byte & 1 != 0;
+        self.window_active = byte & 1 != 0 && !old_carry;
+        self.window_carried = carried || old_carry;
+        self.held_lcdc = held;
+        Ok(())
     }
 
     pub fn load(&mut self, reader: &mut Reader<'_>) -> Result<(), StateError> {
@@ -215,7 +245,7 @@ impl Ppu {
         self.mode = reader.get()?;
         self.window_line = reader.get()?;
         self.window_triggered = reader.get()?;
-        self.window_active = reader.get()?;
+        self.load_window_byte(reader.get()?)?;
         self.lyc_match = reader.get()?;
         let stat_events = reader.get::<u8>()?;
         self.brief_hblank = reader.get()?;
@@ -255,7 +285,6 @@ impl Ppu {
             || !(self.irq_lead == NORMAL_IRQ_LEAD_DOTS
                 || (self.model.is_cgb() && self.irq_lead == DOUBLE_IRQ_LEAD_DOTS))
             || self.hblank_dot >= DOTS_PER_LINE
-            || self.window_line > VISIBLE_LINES
             || sprite_count > MAX_SPRITES
             || next_sprite > sprite_count
             || !self.valid_object_pipeline(next_sprite)

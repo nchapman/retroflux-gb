@@ -268,6 +268,10 @@ pub struct Ppu {
     /// line can also open the window directly; see `window_open`.
     window_triggered: bool,
     window_active: bool,
+    /// DMG only: WX=166 matched too late to draw, so the window starts with
+    /// the next drawn line instead (Gambatte win_draw_start).
+    window_carried: bool,
+    held_lcdc: HeldLcdc,
     /// STAT bit 2 as last seen before the LCD was turned off, which keeps it.
     lyc_match: bool,
     stat_events: stat::StatEvents,
@@ -294,6 +298,26 @@ pub struct Ppu {
     /// Extra eight-dot passes of the fine-scroll comparator after an SCX
     /// write moved the target behind it.
     start_wraps: u8,
+}
+
+/// LCDC.0 and LCDC.1 changes that CGB pixel output has yet to see. Our output
+/// runs a few dots behind the reference's, whose pixels use the bits directly.
+#[derive(Clone, Copy, Debug, Default)]
+struct HeldLcdc {
+    changed: u8,
+    dots: u8,
+}
+
+impl HeldLcdc {
+    const BITS: u8 = LCDC_OBJ_ENABLE | LCDC_BG_ENABLE;
+    const DOTS: u8 = 3;
+
+    fn tick(&mut self) {
+        self.dots = self.dots.saturating_sub(1);
+        if self.dots == 0 {
+            self.changed = 0;
+        }
+    }
 }
 
 impl Ppu {
@@ -344,6 +368,8 @@ impl Ppu {
             window_line: 0,
             window_triggered: false,
             window_active: false,
+            window_carried: false,
+            held_lcdc: HeldLcdc::default(),
             lyc_match: true,
             stat_events: stat::StatEvents::default(),
             hblank_dot: OAM_SCAN_DOTS + DRAW_DOTS,
@@ -537,20 +563,15 @@ impl Ppu {
         self.start_wraps = 0;
         self.latched_wx = None;
         self.window_active = false;
+        self.window_carried = false;
     }
 
     /// Begin the line `self.line` has just become.
     fn start_line(&mut self) {
-        // At WX=166 DMG keeps the start request until the next M3Start,
-        // including across VBlank. No new comparator match is needed.
-        let carry = !self.model.is_cgb()
-            && self.window_active
-            && (((self.window_triggered || self.wy.wrapping_add(1) == self.line)
-                && self.wx == LAST_WX)
-                || self.line == 0
-                || self.line > VISIBLE_LINES);
+        // The request lasts until the next M3Start, including across VBlank.
+        let carried = self.window_carried;
         self.reset_line();
-        self.window_active = carry;
+        self.window_carried = carried;
         if self.line < VISIBLE_LINES {
             self.mode = Mode::OamScan;
             if self.scanned_entries(0) != 0 {
@@ -657,6 +678,7 @@ impl Ppu {
         if self.line < VISIBLE_LINES {
             self.tick_visible(interrupts);
         }
+        self.held_lcdc.tick();
         if self.dot == DOTS_PER_LINE {
             self.dot = 0;
             self.line = (self.line + 1) % LINE_COUNT;
@@ -774,7 +796,9 @@ impl Ppu {
             let first_line = self.brief_hblank;
             self.brief_hblank = false;
             self.mode = Mode::Drawing;
-            if self.window_active && self.lcdc & LCDC_WIN_ENABLE != 0 {
+            let carried = core::mem::take(&mut self.window_carried);
+            if carried && self.lcdc & LCDC_WIN_ENABLE != 0 {
+                self.window_active = true;
                 // M3Start uses wscx = 8 + (SCX & 7) on a carried start.
                 self.fetch_column = 1;
                 self.discarded = self.scx & 7;
@@ -1061,7 +1085,7 @@ impl Ppu {
     fn sprite_at_column(&self) -> Option<SpritePixel> {
         let fetched = self.obj_fifo.len() / TILE_PIXELS;
         if fetched == 0
-            || self.lcdc & LCDC_OBJ_ENABLE == 0
+            || self.pixel_lcdc() & LCDC_OBJ_ENABLE == 0
             || self.sprites[fetched - 1].x <= self.pixel_x
         {
             return None;
@@ -1175,15 +1199,11 @@ impl Ppu {
         } else if self.discarding_fine_scroll() {
             self.discarded += 1;
             return;
-        } else if self.window_starts_in(self.pixel_x..=self.pixel_x) {
-            if !self.model.is_cgb() && self.line_wx() == LAST_WX {
-                // handleWinDrawStartReq rejects this start at raw X=167, but
-                // keeps the request for the next line.
-                self.window_active = true;
-            } else {
-                self.start_window(0);
-                return;
-            }
+        } else if self.pixel_x <= self.last_window_column()
+            && self.window_starts_in(self.pixel_x..=self.pixel_x)
+        {
+            self.start_window(0);
+            return;
         }
         let sprite = self
             .sprite_at_column()
@@ -1225,9 +1245,24 @@ impl Ppu {
             self.bg_fifo.clear();
             self.obj_fifo.clear();
             self.cgb_obj_synced = 0;
+            self.carry_last_column_window();
             if self.window_active {
                 self.window_line = self.window_line.wrapping_add(1);
             }
+        }
+    }
+
+    /// DMG rejects a window at WX=166 but remembers the match, even with
+    /// LCDC.5 clear. With it set, this line also uses up a window row.
+    #[inline]
+    fn carry_last_column_window(&mut self) {
+        if self.model.is_cgb() || self.line_wx() != LAST_WX {
+            return;
+        }
+        let window_enabled = self.lcdc & LCDC_WIN_ENABLE != 0;
+        if self.window_triggered || (window_enabled && self.window_open()) {
+            self.window_carried = true;
+            self.window_active |= window_enabled;
         }
     }
 
@@ -1235,11 +1270,15 @@ impl Ppu {
     /// to sit behind it (DMG) or the background carries CGB priority.
     #[inline(always)]
     fn sprite_wins(&self, sprite: &SpritePixel, bg: &render::BgPixel) -> bool {
-        let bg_hidden = self.lcdc & LCDC_BG_ENABLE == 0;
+        let bg_hidden = self.pixel_lcdc() & LCDC_BG_ENABLE == 0;
         if bg_hidden || bg.shade == 0 {
             return true;
         }
         !(sprite.behind_background || bg.priority)
+    }
+
+    fn pixel_lcdc(&self) -> u8 {
+        self.lcdc ^ self.held_lcdc.changed
     }
 
     #[inline(always)]

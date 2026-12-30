@@ -94,7 +94,7 @@ fn rejects_wrong_model_and_invalid_render_state() {
         |p| p.irq_lead = 0,
         |p| p.irq_lead = 2,
         |p| p.hblank_dot = u16::MAX,
-        |p| p.window_line = VISIBLE_LINES + 1,
+        |p| p.held_lcdc.dots = 1,
         |p| p.sprite_count = MAX_SPRITES + 1,
         |p| p.next_sprite = 1,
         |p| p.sprites[0].index = 40,

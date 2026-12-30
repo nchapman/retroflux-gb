@@ -917,3 +917,176 @@ fn initial_scx_write_tolerates_an_inconsistent_restored_deadline() {
         }
     }
 }
+
+/// Save and reload, so that anything a raster write leaves pending must be
+/// part of the state.
+fn restored(ppu: &Ppu) -> Ppu {
+    let mut restored = Ppu::new(ppu.model);
+    restored.load(&mut Reader::new(&snapshot(ppu))).unwrap();
+    restored
+}
+
+fn cgb_ppu() -> Ppu {
+    let mut ppu = Ppu::new(Model::Cgb);
+    for color in 1..4 {
+        ppu.bg_palette.set_color(color, 0);
+        ppu.obj_palette.set_color(color, 0x001f);
+    }
+    ppu
+}
+
+/// Which of `lines` show row 3 of the window, its only solid one.
+fn lines_showing_window_row_three(ppu: &Ppu, x: usize) -> Vec<usize> {
+    let blank = ppu.frame[0][x];
+    (1..12).filter(|&y| ppu.frame[y][x] != blank).collect()
+}
+
+fn mark_window_row_three(ppu: &mut Ppu) {
+    ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+    ppu.bgp = 0xe4;
+    ppu.vram[0x1c00..0x1c20].fill(1);
+    ppu.vram[16 + 6] = 0xff;
+}
+
+#[test]
+fn cgb_scx_write_redirects_the_next_tile_until_its_map_read() {
+    for (dot, expected) in [
+        (92, Some(16)),
+        (96, Some(16)),
+        (100, Some(24)),
+        (104, Some(24)),
+        (108, Some(32)),
+        (112, Some(32)),
+    ] {
+        let mut ppu = cgb_ppu();
+        let mut irq = Interrupts::default();
+        // Dark tiles in odd map columns; the scroll moves them one tile left.
+        for column in (1..32).step_by(2) {
+            ppu.vram[0x1800 + column] = 1;
+        }
+        ppu.vram[16..32].fill(0xff);
+        ppu.advance(Dots(456 + dot), &mut irq);
+        ppu.write(0xff43, 8, &mut irq);
+        let mut ppu = restored(&ppu);
+        ppu.advance(Dots(300), &mut irq);
+        let row = &ppu.frame[1];
+        // Two neighbouring tiles look alike only where the scroll changed.
+        let seam = (8..WIDTH).step_by(8).find(|&x| row[x] == row[x - 8]);
+        assert_eq!(seam, expected, "dot {dot}");
+    }
+}
+
+#[test]
+fn cgb_tile_select_applies_to_unread_window_tile_data() {
+    for (dot, expected) in [
+        (92, Some(0)),
+        (96, Some(8)),
+        (100, Some(8)),
+        (104, Some(16)),
+        (108, Some(16)),
+        (112, Some(24)),
+    ] {
+        let mut ppu = cgb_ppu();
+        let mut irq = Interrupts::default();
+        ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_BG_UNSIGNED;
+        ppu.wx = 7;
+        ppu.vram[0x1000..0x1010].fill(0xff);
+        ppu.advance(Dots(456 + dot), &mut irq);
+        let lcdc = ppu.lcdc & !LCDC_BG_UNSIGNED;
+        ppu.write(0xff40, lcdc, &mut irq);
+        let mut ppu = restored(&ppu);
+        ppu.advance(Dots(300), &mut irq);
+        let row = &ppu.frame[1];
+        assert_eq!(
+            row.iter().position(|&p| p == cgb_to_rgb565(0)),
+            expected,
+            "dot {dot}"
+        );
+    }
+}
+
+#[test]
+fn cgb_object_enable_applies_behind_the_pixels_already_drawn() {
+    for (lead, dot, expected) in [
+        (4, 100, 0),
+        (4, 104, 4),
+        (4, 108, 8),
+        (4, 120, 9),
+        (4, 124, 13),
+        (4, 128, 16),
+    ] {
+        let mut ppu = cgb_ppu();
+        let mut irq = Interrupts::default();
+        ppu.irq_lead = lead;
+        ppu.lcdc |= LCDC_OBJ_ENABLE;
+        ppu.vram[..16].fill(0);
+        ppu.vram[16..32].fill(0xff);
+        for (entry, x) in ppu
+            .oam
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip([8, 16, 24, 32])
+        {
+            entry.copy_from_slice(&[16, x, 1, 0]);
+        }
+        ppu.advance(Dots(456 + dot), &mut irq);
+        let lcdc = ppu.lcdc & !LCDC_OBJ_ENABLE;
+        ppu.write(0xff40, lcdc, &mut irq);
+        let mut ppu = restored(&ppu);
+        ppu.advance(Dots(300), &mut irq);
+        let row = &ppu.frame[1];
+        let shown = row
+            .iter()
+            .take_while(|&&p| p == cgb_to_rgb565(0x001f))
+            .count();
+        assert_eq!(shown, expected, "lead {lead} dot {dot}");
+    }
+}
+
+#[test]
+fn a_cgb_window_hidden_just_after_its_match_still_uses_up_a_row() {
+    // WX=67 matches on line 2 before our output reaches it.
+    for (dot, expected) in [(144, 4), (148, 4), (152, 3)] {
+        let mut ppu = cgb_ppu();
+        let mut irq = Interrupts::default();
+        mark_window_row_three(&mut ppu);
+        ppu.wx = 67;
+        let shown = ppu.lcdc;
+        ppu.advance(Dots(2 * 456 + dot), &mut irq);
+        ppu.write(0xff40, shown & !LCDC_WIN_ENABLE, &mut irq);
+        let mut ppu = restored(&ppu);
+        ppu.advance(Dots(456 - dot), &mut irq);
+        ppu.write(0xff40, shown, &mut irq);
+        ppu.advance(Dots(12 * 456), &mut irq);
+        assert_eq!(
+            lines_showing_window_row_three(&ppu, 70),
+            [expected],
+            "dot {dot}"
+        );
+    }
+}
+
+#[test]
+fn dmg_wx_166_remembers_its_match_without_the_window_enabled() {
+    // The window is hidden during lines 2 and 3, then shown again at `show`.
+    for (show, expected) in [(420, 3), (456, 3), (516, 3), (656, 4), (876, 4)] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        mark_window_row_three(&mut ppu);
+        ppu.wx = 166;
+        let shown = ppu.lcdc;
+        ppu.advance(Dots(2 * 456 + 40), &mut irq);
+        ppu.write(0xff40, shown & !LCDC_WIN_ENABLE, &mut irq);
+        ppu.advance(Dots(show - 40), &mut irq);
+        let mut ppu = restored(&ppu);
+        ppu.write(0xff40, shown, &mut irq);
+        let mut ppu = restored(&ppu);
+        ppu.advance(Dots(8 * 456), &mut irq);
+        assert_eq!(
+            lines_showing_window_row_three(&ppu, 4),
+            [expected],
+            "shown at {show}"
+        );
+    }
+}

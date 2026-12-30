@@ -328,7 +328,33 @@ impl Ppu {
             + self.sprite_fetch_dots_before(x.saturating_sub(fine), false)
     }
 
-    fn latch_cgb_tile(&mut self) {
+    /// The window's first map read follows the WX match. Its next tile is due
+    /// once that fetch completes, and later ones every eight dots.
+    fn cgb_window_map_dot(&self, tile: u8) -> u16 {
+        let wx = self.line_wx();
+        let start = self.cgb_first_map_dot()
+            + self.start_wrap_dots()
+            + u16::from(self.latched_fine.unwrap_or(self.scx & 7))
+            + u16::from(wx)
+            + 1;
+        let Some(drawn) = tile.checked_sub(1) else {
+            return start + self.sprite_fetch_dots_before(wx + 1, true);
+        };
+        let x = wx + 1 + drawn * TILE_PIXELS as u8;
+        start + WINDOW_FETCH_DOTS + u16::from(x - wx - 1) + self.sprite_fetch_dots_before(x, true)
+    }
+
+    fn cgb_fetch_dot(&self, ahead: u8) -> u16 {
+        if self.window_active {
+            self.cgb_window_map_dot(self.fetch_column + ahead)
+        } else {
+            self.cgb_map_dot(self.tiles_pushed + ahead)
+        }
+    }
+
+    /// Finish the reads Gambatte's fetcher has made by `dot`, before a
+    /// register they depend on changes.
+    fn latch_cgb_tile(&mut self, dot: u16) {
         if self.tiles_pushed >= LINE_TILES || self.pixel_x == WIDTH as u8 {
             return;
         }
@@ -340,15 +366,15 @@ impl Ppu {
             && !self.sprite_fetcher.busy()
             && self.fetch_delay + u16::from(pending) <= CGB_DRAW_START_DELAY
             && usize::from(pending) <= self.bg_fifo.len() + 1
-            && self.dot >= self.cgb_map_dot(self.tiles_pushed + 1)
+            && dot >= self.cgb_fetch_dot(1)
         {
             for _ in 0..pending {
                 self.fetch_background(false);
             }
             self.fetch_delay += u16::from(pending);
         }
-        let map_dot = self.cgb_map_dot(self.tiles_pushed);
-        let Some(elapsed) = self.dot.checked_sub(map_dot) else {
+        let map_dot = self.cgb_fetch_dot(0);
+        let Some(elapsed) = dot.checked_sub(map_dot) else {
             return;
         };
         // M3Start runs before the first object fetch.
@@ -357,8 +383,11 @@ impl Ppu {
             2..=3 => 4, // low plane latched
             _ => 2,     // both planes latched
         };
-        let y = self.line.wrapping_add(self.scy);
-        let layout = self.bg_layout();
+        let (layout, y) = if self.window_active {
+            (self.window_layout(), self.window_line)
+        } else {
+            (self.bg_layout(), self.line.wrapping_add(self.scy))
+        };
         let read = |bank: u8, addr: u16| {
             self.vram[usize::from(bank) * 0x2000 + usize::from(addr & 0x1fff)]
         };
@@ -372,7 +401,7 @@ impl Ppu {
     fn latch_background(&mut self) {
         if self.mode == Mode::Drawing && !self.window_active {
             if self.model.is_cgb() {
-                self.latch_cgb_tile();
+                self.latch_cgb_tile(self.dot);
             } else if self.fetch_delay == 0 {
                 // DMG Tile::f0 sampled the map at the tile boundary. Only
                 // the following data-plane reads see the new registers.
@@ -380,6 +409,26 @@ impl Ppu {
                 let layout = self.bg_layout();
                 self.fetcher.latch_dmg_map(&self.vram[..], layout, row);
             }
+        }
+    }
+
+    /// CGB switches the tile-data area one dot before the tile map.
+    fn latch_cgb_lcdc(&mut self, changed: u8) {
+        if self.mode != Mode::Drawing {
+            return;
+        }
+        if self.irq_lead == NORMAL_IRQ_LEAD_DOTS && changed & HeldLcdc::BITS != 0 {
+            self.held_lcdc = HeldLcdc {
+                changed: changed & HeldLcdc::BITS,
+                dots: HeldLcdc::DOTS,
+            };
+        }
+        if changed & LCDC_BG_UNSIGNED != 0 {
+            self.latch_cgb_tile(self.dot - 1);
+            self.lcdc ^= LCDC_BG_UNSIGNED;
+        }
+        if changed & (LCDC_BG_MAP | LCDC_WIN_MAP | LCDC_WIN_ENABLE) != 0 {
+            self.latch_cgb_tile(self.dot);
         }
     }
 
@@ -424,6 +473,46 @@ impl Ppu {
         self.wx = value;
     }
 
+    /// Address the background from the window's tile grid, which stays in
+    /// place for the rest of the line.
+    fn resume_background(&mut self) {
+        // A carried DMG window began at the left edge with its second column.
+        let carried = self.pixel_x + WX_OFFSET < self.line_wx();
+        let start = if carried { 0 } else { self.line_wx() + 1 };
+        let next_x =
+            (start + self.fetch_column * TILE_PIXELS as u8).wrapping_sub(TILE_PIXELS as u8);
+        let map_x = next_x
+            .wrapping_add(self.scx)
+            .wrapping_add(u8::from(!self.model.is_cgb()));
+        self.fetch_column = map_x / TILE_PIXELS as u8;
+        if self.model.is_cgb() && self.fetcher.at_tile_start() {
+            self.fetcher.restart(self.fetch_column);
+        }
+    }
+
+    /// Whether the CGB comparator, which runs ahead of our output, has already
+    /// met WX on this line. The window then uses up its row even if LCDC.5
+    /// falls before we draw it.
+    fn window_matched_ahead(&self) -> bool {
+        if !self.model.is_cgb()
+            || self.mode != Mode::Drawing
+            || self.window_active
+            || !self.window_open()
+            || self.line_wx() >= WIDTH as u8 + WX_OFFSET
+            || self.pixel_x > self.line_wx().saturating_sub(WX_OFFSET)
+        {
+            return false;
+        }
+        let wx = self.line_wx();
+        let fine = self.latched_fine.unwrap_or(self.scx & 7);
+        let matched = self.cgb_first_map_dot()
+            + self.start_wrap_dots()
+            + u16::from(fine)
+            + u16::from(wx)
+            + self.sprite_fetch_dots_before(wx + 1, false);
+        self.dot >= matched
+    }
+
     fn write_scx(&mut self, value: u8) {
         let old_fine = self.scx & 7;
         if self.mode != Mode::Drawing || self.window_active {
@@ -449,6 +538,9 @@ impl Ppu {
             self.move_fine_scroll(value, comparison, old_start);
             return;
         };
+        if self.model.is_cgb() && self.scx != value {
+            self.latch_cgb_tile(self.dot);
+        }
         self.scx = value;
         // A tile push already put the next map address in the fetcher.
         // Rebase the column counter, not that address or the queued pixels.
@@ -460,6 +552,9 @@ impl Ppu {
             .wrapping_sub(fine)
             .wrapping_add(u8::from(!self.model.is_cgb()));
         self.fetch_column = map_x / TILE_PIXELS as u8;
+        if self.model.is_cgb() && self.fetcher.at_tile_start() {
+            self.fetcher.restart(self.fetch_column);
+        }
     }
 
     pub(super) fn start_wrap_dots(&self) -> u16 {
@@ -509,11 +604,12 @@ impl Ppu {
             let (line, dot) = self.lcd_sample(double_speed);
             self.lyc_match = self.visible_coincidence(double_speed, line, dot);
         }
-        if was_enabled
-            && value & LCDC_LCD_ENABLE != 0
-            && changed & (LCDC_BG_MAP | LCDC_BG_UNSIGNED) != 0
-        {
-            self.latch_background();
+        if was_enabled && value & LCDC_LCD_ENABLE != 0 {
+            if self.model.is_cgb() {
+                self.latch_cgb_lcdc(changed);
+            } else if changed & (LCDC_BG_MAP | LCDC_BG_UNSIGNED) != 0 {
+                self.latch_background();
+            }
         }
         self.lcdc = value;
         if was_enabled
@@ -536,7 +632,22 @@ impl Ppu {
         {
             self.window_active = false;
             self.window_line = self.window_line.wrapping_add(1);
-            self.write_scx(self.scx);
+            self.resume_background();
+        } else if was_enabled
+            && self.enabled()
+            && changed & LCDC_WIN_ENABLE != 0
+            && self.window_matched_ahead()
+        {
+            if value & LCDC_WIN_ENABLE == 0 {
+                self.window_line = self.window_line.wrapping_add(1);
+            } else {
+                self.latched_wx = Some(WIDTH as u8 + WX_OFFSET);
+            }
+        }
+        if was_enabled && changed & value & LCDC_WIN_ENABLE != 0 && self.window_carried {
+            // Between lines a remembered WX=166 match starts at once. It
+            // uses up a row here and another when the next line begins.
+            self.window_line = self.window_line.wrapping_add(1);
         }
         match (was_enabled, self.enabled()) {
             (true, false) => self.turn_off(),
