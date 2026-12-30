@@ -313,6 +313,10 @@ fn version_eight_restores_overlapping_dma_during_timer_reload() {
     let tile = 63070;
     assert_eq!(&bytes[tile..tile + 2], &[0x5a, 0xff]);
     bytes[tile..tile + 2].fill(0);
+    // The OAM copy now picks up the bytes of the VRAM copy it overlaps.
+    let oam = 16513;
+    assert_eq!(bytes[oam..oam + 6], [0; 6]);
+    bytes[oam..oam + 6].fill(0xff);
     assert_eq!(
         blake3::hash(&bytes).to_hex().as_str(),
         "57090ae8328ae62fe353c1790a8352913c5514e611a0a0acff16fe3df89181da"

@@ -4,8 +4,9 @@
 //! leaving one intervening M-cycle before the first byte contends with
 //! CPU accesses. Contention lasts through the cycle copying the final byte.
 //!
-//! Writing again during a transfer does not stop it; the running copy goes on
-//! until the new one begins. The register reads back the last value written.
+//! Writing again during a transfer ends it at once: OAM is accessible for the
+//! M-cycle before the new copy begins (Gambatte's endOamDma). The register
+//! reads back the last value written.
 //!
 //! The CPU is not halted: it keeps fetching and executing, and OAM reads
 //! return `$FF` while the copy runs. A VRAM source contends only VRAM;
@@ -70,6 +71,7 @@ impl OamDma {
 
     pub fn start(&mut self, page: u8) {
         self.register = page;
+        self.running = false;
         self.start_delay = START_DELAY;
     }
 
@@ -197,17 +199,14 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_lets_the_running_copy_continue_until_the_new_one_begins() {
+    fn a_restart_ends_the_running_copy_and_frees_oam_for_a_cycle() {
         let mut dma = OamDma::default();
         dma.start(0xC0);
         dma.step();
         assert_eq!(dma.step(), Some((0xC000, 0)));
         dma.start(0x80);
-        assert_eq!(
-            dma.step(),
-            Some((0xC001, 1)),
-            "previous transfer keeps going"
-        );
+        assert_eq!(dma.step(), None);
+        assert!(!dma.is_blocking(), "OAM is accessible between the copies");
         assert_eq!(
             dma.step(),
             Some((0x8000, 0)),

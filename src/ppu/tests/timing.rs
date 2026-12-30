@@ -364,20 +364,23 @@ fn lyc_write_between_request_and_mode_change_cannot_repeat_stat() {
 }
 
 #[test]
-fn a_window_on_the_last_pixel_delays_both_dmg_hblank_edges() {
+fn a_window_on_the_last_pixel_does_not_delay_dmg_hblank() {
     let mut ppu = Ppu::new(Model::Dmg);
     ppu.stat = STAT_HBLANK_INT;
     ppu.lcdc |= LCDC_WIN_ENABLE;
     ppu.wx = 166;
     let mut irq = Interrupts::default();
-    ppu.advance(Dots(250), &mut irq);
+    ppu.advance(Dots(245), &mut irq);
     assert_eq!(irq.flagged & STAT, 0);
-    assert_eq!(ppu.read(0xff41) & 3, 3);
-    ppu.advance(Dots(4), &mut irq);
+    ppu.tick(&mut irq);
     assert_eq!(irq.flagged & STAT, STAT);
-    assert_eq!(ppu.read(0xff41) & 3, 3);
+    irq.flagged = 0;
     ppu.advance(Dots(2), &mut irq);
+    assert_eq!(ppu.read(0xff41) & 3, 3);
+    ppu.tick(&mut irq);
     assert_eq!(ppu.read(0xff41) & 3, 0);
+    ppu.advance(Dots(100), &mut irq);
+    assert_eq!(irq.flagged & STAT, 0, "one request per line");
 }
 
 #[test]
@@ -575,7 +578,7 @@ fn full_dmg_lines_match_dot_pipeline_for_scroll_window_and_sprites() {
         assert_eq!(batched.window_line, reference.window_line);
         assert_eq!(batched.window_triggered, reference.window_triggered);
         assert_eq!(batched.lyc_match, reference.lyc_match);
-        assert_eq!(batched.stat_line, reference.stat_line);
+        assert_eq!(batched.stat_events, reference.stat_events);
     }
 }
 
@@ -843,8 +846,8 @@ fn cgb_hblank_irq_fast_path_matches_dot_pipeline_for_sprites_and_scroll() {
                     sprites.len()
                 );
                 assert_eq!(
-                    batched.stat_line,
-                    reference.stat_line,
+                    batched.stat_events,
+                    reference.stat_events,
                     "scx={scx} sprites={}",
                     sprites.len()
                 );
@@ -993,7 +996,8 @@ fn hblank_deadline_does_not_underflow_past_hblank_dot() {
     ppu.mode = Mode::Drawing;
     ppu.hblank_dot = 250;
     ppu.dot = 400;
-    assert_eq!(ppu.dots_to_interrupt(), 1);
+    // This line's request is past, so only the next one counts.
+    assert_eq!(ppu.dots_to_interrupt(), 456 - 400 + 246);
 }
 
 #[test]
@@ -1025,7 +1029,7 @@ fn full_line_skips_latch_lyc_for_the_landing_line() {
         assert_eq!(actual_irq, expected_irq);
         assert_eq!(batched.read(0xFF41), reference.read(0xFF41));
         assert_eq!(batched.lyc_match, reference.lyc_match);
-        assert_eq!(batched.stat_line, reference.stat_line);
+        assert_eq!(batched.stat_events, reference.stat_events);
     }
 }
 
@@ -1180,7 +1184,7 @@ fn full_cgb_lines_match_dot_pipeline_for_scroll_window_and_sprites() {
         assert_eq!(batched.window_line, reference.window_line);
         assert_eq!(batched.window_triggered, reference.window_triggered);
         assert_eq!(batched.lyc_match, reference.lyc_match);
-        assert_eq!(batched.stat_line, reference.stat_line);
+        assert_eq!(batched.stat_events, reference.stat_events);
     }
 }
 

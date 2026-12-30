@@ -63,8 +63,7 @@ impl Timer {
         self.tac | !TAC_MASK
     }
 
-    /// Distance in CPU T-cycles, not LCD dots. A write can move the
-    /// deadline, including starting a reload while disabling the clock.
+    /// Distance in CPU T-cycles, not LCD dots. A write can move the deadline.
     pub fn ticks_to_interrupt(&self) -> CpuTicks {
         CpuTicks(if let Reload::Pending(ticks) = self.reload {
             ticks
@@ -95,14 +94,13 @@ impl Timer {
                 self.counter = self.counter.wrapping_add(1);
                 self.reload = match self.reload {
                     Reload::Pending(1) => {
-                        self.tima = self.tma;
-                        interrupts.request(TIMER);
+                        self.reload_now(interrupts);
                         Reload::Reloading
                     }
                     Reload::Pending(remaining) => Reload::Pending(remaining - 1),
                     Reload::Reloading | Reload::Idle => Reload::Idle,
                 };
-                self.detect_edge(interrupts);
+                self.detect_edge();
                 ticks -= 1;
             } else if self.tac & TAC_ENABLE == 0 {
                 self.counter = self.counter.wrapping_add(ticks as u16);
@@ -143,8 +141,31 @@ impl Timer {
     }
 
     pub fn write_tac(&mut self, value: u8, interrupts: &mut Interrupts) {
-        self.tac = value & TAC_MASK;
-        self.detect_edge(interrupts);
+        let value = value & TAC_MASK;
+        if value == self.tac {
+            return;
+        }
+        // Tima::setTac rewinds the running clock by half a period plus three
+        // cycles before stopping or reselecting it. That completes a pending
+        // reload, or a tick whose selected bit was high, whatever the new
+        // value selects. An overflow from that tick has no reload delay.
+        if matches!(self.reload, Reload::Pending(_)) {
+            self.reload_now(interrupts);
+        }
+        if self.edge_was_high {
+            self.tima = self.tima.wrapping_add(1);
+            if self.tima == 0 {
+                self.reload_now(interrupts);
+            }
+        }
+        self.reload = Reload::Idle;
+        self.tac = value;
+        self.edge_was_high = self.input_high();
+    }
+
+    fn reload_now(&mut self, interrupts: &mut Interrupts) {
+        self.tima = self.tma;
+        interrupts.request(TIMER);
     }
 
     fn input_high(&self) -> bool {
@@ -153,7 +174,7 @@ impl Timer {
 
     /// TIMA ticks when the selected bit of the counter, gated by the enable
     /// flag, goes from high to low.
-    fn detect_edge(&mut self, _interrupts: &mut Interrupts) {
+    fn detect_edge(&mut self) {
         let high = self.input_high();
         if self.edge_was_high && !high {
             self.increment_tima();
@@ -217,7 +238,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interrupt_prediction_includes_reload_even_when_tac_stops_the_clock() {
+    fn a_tac_write_completes_a_pending_reload_at_once() {
         for tac in 4..8 {
             let mut irq = Interrupts::default();
             let mut timer = Timer::post_boot(Model::Dmg);
@@ -227,10 +248,36 @@ mod tests {
             assert_eq!(irq.flagged, 0);
             assert_eq!(timer.ticks_to_interrupt().0, 1);
             timer.write_tac(0, &mut irq);
-            assert_eq!(timer.ticks_to_interrupt().0, 1);
-            timer.advance(CpuTicks(1), &mut irq);
             assert_eq!(irq.flagged, TIMER);
             assert_eq!(timer.ticks_to_interrupt().0, u32::MAX);
+        }
+    }
+
+    #[test]
+    fn rewriting_the_same_tac_leaves_a_pending_reload_alone() {
+        let mut irq = Interrupts::default();
+        let mut timer = Timer::post_boot(Model::Dmg);
+        timer.write_tac(5, &mut irq);
+        timer.advance(CpuTicks(timer.ticks_to_interrupt().0 - 1), &mut irq);
+        timer.write_tac(5, &mut irq);
+        assert_eq!(irq.flagged, 0);
+        assert_eq!(timer.ticks_to_interrupt().0, 1);
+    }
+
+    #[test]
+    fn a_tac_write_ticks_tima_when_the_old_bit_was_high() {
+        // The tick follows the old selection, even when the new one is
+        // also high. An overflow reloads without the usual delay.
+        for (tima, expected, request) in [(7, 8, 0), (0xff, 0x42, TIMER)] {
+            let mut irq = Interrupts::default();
+            let mut timer = Timer::post_boot(Model::Dmg);
+            timer.counter = 0x0208; // bits 3 and 9 are both high
+            timer.write_tac(5, &mut irq);
+            timer.tima = tima;
+            timer.tma = 0x42;
+            timer.write_tac(4, &mut irq);
+            assert_eq!(timer.tima, expected);
+            assert_eq!(irq.flagged, request);
         }
     }
 
@@ -248,7 +295,7 @@ mod tests {
             } else {
                 reference.reload = Reload::Idle;
             }
-            reference.detect_edge(expected_irq);
+            reference.detect_edge();
         }
     }
 

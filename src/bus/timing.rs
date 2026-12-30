@@ -247,20 +247,19 @@ impl Bus {
                 huc3.advance(elapsed);
             }
         }
+        let vram_dma_byte = if self.dma.pending() {
+            self.vram_dma.next(elapsed)
+        } else {
+            None
+        };
         if let Some((source, index)) = self.dma.step() {
             #[cfg(feature = "stats")]
             {
                 self.work.oam_dma_bytes += 1;
             }
-            // CGB excludes the WRAM echo. Only DMG page $FF has a zero
-            // source; other invalid pages use Gambatte's disabled RAM.
-            let data = match source {
-                0xE000.. if self.is_cgb() => 0xFF,
-                0xFF00.. => 0,
-                0xFE00.. => 0xFF,
-                _ => self.peek_raw(source),
-            };
-            self.ppu.write_oam_byte(index, data);
+            let (index, data) =
+                vram_dma_byte.unwrap_or_else(|| (index, self.oam_dma_source(source)));
+            self.write_dma_byte(index, data);
         }
         // Discard unarmed requests immediately: an HDMA5 write later in
         // this instruction must not retroactively claim an earlier edge.
@@ -268,6 +267,28 @@ impl Bus {
             self.service_hblank();
         }
         self.window.deadline = self.next_deadline();
+    }
+
+    /// CGB excludes the WRAM echo. Only DMG page $FF has a zero source; other
+    /// invalid pages use Gambatte's disabled RAM. The copy reads VRAM through
+    /// a direct pointer, so drawing does not lock it out.
+    fn oam_dma_source(&self, source: u16) -> u8 {
+        match source {
+            0x8000..=0x9FFF => self.ppu.read_vram_unlocked(source),
+            0xE000.. if self.is_cgb() => 0xFF,
+            0xFF00.. => 0,
+            0xFE00.. => 0xFF,
+            _ => self.peek_raw(source),
+        }
+    }
+
+    /// VRAM DMA can redirect a byte past the 160 of OAM proper.
+    fn write_dma_byte(&mut self, index: usize, data: u8) {
+        if let Some(tail) = index.checked_sub(crate::dma::LENGTH.into()) {
+            self.oam_tail[tail] = data;
+        } else {
+            self.ppu.write_oam_byte(index, data);
+        }
     }
 
     fn advance_lcd(&mut self, elapsed: Dots, requests: &mut super::Interrupts) {

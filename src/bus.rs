@@ -17,7 +17,7 @@ use crate::apu::Apu;
 use crate::cartridge::Cartridge;
 use crate::clock::{CpuTicks, Dots};
 use crate::dma::OamDma;
-use crate::hdma::Hdma;
+use crate::hdma::{Hdma, VramDmaBlock, VramDmaBus};
 use crate::interrupt::{Interrupts, VBLANK};
 use crate::joypad::Joypad;
 use crate::model::Model;
@@ -118,10 +118,12 @@ pub struct Bus {
     hdma: Hdma,
     // Transient: save states are only captured between instructions.
     defer_hdma: bool,
+    /// What an OAM DMA copies while VRAM DMA holds the bus. Also transient.
+    vram_dma: VramDmaBus,
     first_pending: u8,
     repeated_irqs: u8,
     model: Model,
-    /// CGB registers nothing is mapped to ($FF72-$FF77); plain RAM.
+    /// CGB registers nothing is mapped to ($FF72-$FF77).
     cgb_unused: [u8; CGB_UNUSED_BYTES],
     /// RP bits 7, 6 and 0. With no infrared peer the receiver stays dark.
     infrared: u8,
@@ -169,6 +171,7 @@ impl Bus {
             dma: OamDma::post_boot(model),
             hdma: Hdma::default(),
             defer_hdma: false,
+            vram_dma: VramDmaBus::default(),
             first_pending: 0,
             repeated_irqs: 0,
             model,
@@ -255,6 +258,17 @@ impl Bus {
             0xFF
         } else {
             self.peek_raw(address)
+        }
+    }
+
+    /// Charge the time for one VRAM DMA block, plus `completion` dots.
+    pub(crate) fn pass_vram_dma_block(&mut self, block: VramDmaBlock, completion: Dots) {
+        self.vram_dma.block = Some(block);
+        self.pass_dots(VramDmaBlock::DOTS);
+        self.vram_dma.block = None;
+        if completion.0 != 0 {
+            self.pass_dots(completion.0);
+            self.vram_dma.late_byte = None;
         }
     }
 
@@ -441,10 +455,9 @@ impl Bus {
         self.settle_lcd_interrupts(Access::Write(address));
         // Overwrite IF at the write start, before any new request during
         // this cycle. Serial and timer writes use the same sampling point.
-        // A DMG LYC write can cancel the comparison due at cycle end.
+        // STAT and LYC writes also race the events due by the end of it.
         if TIMER_REGISTERS.contains(&address)
-            || matches!(address, 0xff01 | 0xff02 | 0xff0f)
-            || (address == 0xff45 && !self.model.is_cgb())
+            || matches!(address, 0xff01 | 0xff02 | 0xff0f | LCD_STATUS | 0xff45)
         {
             self.synchronize();
             self.poke_at(address, value, write_dot);
@@ -637,7 +650,7 @@ impl Bus {
                 return;
             }
             0xFF72..=0xFF77 if self.model.is_cgb() => {
-                self.cgb_unused[usize::from(address - 0xFF72)] = value;
+                self.write_cgb_unused(address, value);
                 return;
             }
             _ => {}
@@ -702,6 +715,16 @@ impl Bus {
             }
             _ => {}
         }
+    }
+
+    /// Only bits 4-6 of $FF75 are writable. $FF76 and $FF77 are read-only.
+    fn write_cgb_unused(&mut self, address: u16, value: u8) {
+        let stored = match address {
+            0xFF72..=0xFF74 => value,
+            0xFF75 => value | 0x8F,
+            _ => return,
+        };
+        self.cgb_unused[usize::from(address - 0xFF72)] = stored;
     }
 
     /// Set the joypad state, requesting the interrupt on a press.

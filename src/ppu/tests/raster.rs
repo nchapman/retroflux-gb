@@ -885,13 +885,14 @@ fn the_first_object_is_read_before_the_line_starts() {
 }
 
 #[test]
-fn dmg_stat_write_sees_hblank_one_dot_after_a_read() {
-    for (dot, request) in [(249, 0), (250, STAT)] {
+fn dmg_stat_write_requests_only_once_hblank_has_begun() {
+    // The write is sampled at the start of its cycle, four dots before the
+    // matching read would be.
+    for (dot, request) in [(245, 0), (246, STAT)] {
         let mut ppu = Ppu::new(Model::Dmg);
         let mut irq = Interrupts::default();
         ppu.advance(Dots(456 + dot), &mut irq);
         irq.flagged = 0;
-        assert_eq!(ppu.read(0xff41) & 3, 0);
         ppu.write(0xff41, STAT_OAM_INT, &mut irq);
         assert_eq!(irq.flagged & STAT, request, "dot {dot}");
     }

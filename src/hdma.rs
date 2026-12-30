@@ -7,11 +7,11 @@
 //! once per HBlank block. Only that final cycle depends on CPU speed.
 
 use crate::bus::Bus;
+use crate::clock::Dots;
 use crate::state::{Reader, StateError, StateValue, Writer};
 
 const BLOCK: usize = 16;
-/// Base dots per block, excluding the request's completion cycle.
-const BLOCK_DOTS: u32 = 32;
+const DOTS_PER_BYTE: u32 = 2;
 /// HDMA5 value once nothing is pending: length $7F, bit 7 set.
 const IDLE: u8 = 0xFF;
 
@@ -25,6 +25,44 @@ pub struct Hdma {
     remaining: u8,
     /// An HBlank transfer is in progress.
     active: bool,
+}
+
+/// The bytes one block puts on the bus. An OAM DMA running at the same time
+/// copies these instead of its own source, to the OAM address given by the
+/// low byte of the VRAM DMA source (Gambatte's intevent_dma).
+#[derive(Clone, Debug)]
+pub(crate) struct VramDmaBlock {
+    source: u16,
+    data: [u8; BLOCK],
+    elapsed: u32,
+}
+
+impl VramDmaBlock {
+    /// Base dots per block, excluding the request's completion cycle.
+    pub const DOTS: u32 = BLOCK as u32 * DOTS_PER_BYTE;
+
+    /// OAM address and value of the last byte moved in the next M-cycle.
+    fn next(&mut self, m_cycle: Dots) -> Option<(usize, u8)> {
+        self.elapsed += m_cycle.0;
+        let byte = (self.elapsed / DOTS_PER_BYTE) as usize - 1;
+        let data = *self.data.get(byte)?;
+        Some((usize::from(self.source as u8) + byte, data))
+    }
+}
+
+/// OAM DMA first finishes the ordinary byte due when the request is
+/// dispatched, so each byte of a block reaches it one M-cycle late.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct VramDmaBus {
+    pub block: Option<VramDmaBlock>,
+    pub late_byte: Option<(usize, u8)>,
+}
+
+impl VramDmaBus {
+    pub fn next(&mut self, m_cycle: Dots) -> Option<(usize, u8)> {
+        let arriving = self.block.as_mut().and_then(|block| block.next(m_cycle));
+        core::mem::replace(&mut self.late_byte, arriving)
+    }
 }
 
 impl Default for Hdma {
@@ -121,8 +159,14 @@ impl Hdma {
             {
                 bus.work.vram_dma_blocks += 1;
             }
+            let mut moved = VramDmaBlock {
+                source: self.source,
+                data: [0; BLOCK],
+                elapsed: 0,
+            };
             for byte in 1..=BLOCK {
                 let data = bus.hdma_source(self.source);
+                moved.data[byte - 1] = data;
                 bus.ppu
                     .dma_write_vram(self.destination, data, byte as u16 * 2);
                 self.source = self.source.wrapping_add(1);
@@ -140,10 +184,10 @@ impl Hdma {
                 };
                 self.remaining = left.wrapping_sub(1) & 0x7F;
                 self.active = left != 0 && self.destination != 0;
-                bus.pass_dots(BLOCK_DOTS + bus.m_cycle_dots().0);
+                bus.pass_vram_dma_block(moved, bus.m_cycle_dots());
                 break;
             }
-            bus.pass_dots(BLOCK_DOTS);
+            bus.pass_vram_dma_block(moved, Dots(0));
         }
     }
 }

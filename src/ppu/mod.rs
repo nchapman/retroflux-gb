@@ -10,6 +10,7 @@ pub(crate) mod palette;
 mod registers;
 mod render;
 mod snapshot;
+mod stat;
 mod timing;
 
 use crate::clock::{CpuTicks, Dots};
@@ -267,13 +268,9 @@ pub struct Ppu {
     /// line can also open the window directly; see `window_open`.
     window_triggered: bool,
     window_active: bool,
-    /// Latched LYC == LY comparison, updated when the line counter advances
-    /// and frozen while the LCD is off.
+    /// STAT bit 2 as last seen before the LCD was turned off, which keeps it.
     lyc_match: bool,
-    /// True while the STAT interrupt line is asserted; the interrupt is
-    /// requested on its rising edges only, so a source that stays active
-    /// blocks the next one until the line has gone low.
-    stat_line: bool,
+    stat_events: stat::StatEvents,
     /// Nominal end of drawing. The renderer, STAT request and readable
     /// mode use distinct edges relative to this dot.
     hblank_dot: u16,
@@ -348,7 +345,7 @@ impl Ppu {
             window_triggered: false,
             window_active: false,
             lyc_match: true,
-            stat_line: false,
+            stat_events: stat::StatEvents::default(),
             hblank_dot: OAM_SCAN_DOTS + DRAW_DOTS,
             brief_hblank: false,
             sprites: [Sprite::default(); MAX_SPRITES],
@@ -523,88 +520,6 @@ impl Ppu {
 
     // ----- Scheduling ---------------------------------------------------------
 
-    /// Refresh the latched LYC comparison, re-evaluating the interrupt line.
-    fn compare_lyc(&mut self, interrupts: &mut Interrupts) {
-        self.latch_lyc();
-        self.evaluate_stat(interrupts);
-    }
-
-    fn line_coincidence(&mut self, interrupts: &mut Interrupts) {
-        self.latch_lyc();
-        // LycIrq::doEvent tests the incoming mode, not the outgoing
-        // HBlank level. A matching visible line can request a second
-        // interrupt even when the combined STAT signal never fell.
-        if self.lyc_match
-            && self.line < VISIBLE_LINES - 1
-            && self.stat & (STAT_LYC_INT | STAT_OAM_INT) == STAT_LYC_INT
-        {
-            interrupts.request(STAT);
-        }
-    }
-
-    fn latch_lyc(&mut self) {
-        // The coincidence interrupt follows the line clock, not the
-        // renderer's delayed LY latch. Line 153 compares as zero after
-        // eight dots. Adapted from Gambatte video/lyc_irq.cpp,
-        // Copyright (C) 2007 by sinamas, GPL-2.0-only.
-        let next_line = self.in_line_lead();
-        let line = if self.line == LINE_COUNT - 1 && self.dot >= self.lyc_zero_dot() {
-            0
-        } else {
-            self.line + u8::from(next_line)
-        };
-        self.lyc_match = self.lyc == line;
-    }
-
-    /// Whether the STAT interrupt line is asserted in `mode` with the enable
-    /// bits in `stat`.
-    fn line_high(&self, mode: Mode, stat: u8) -> bool {
-        let mode_source = match mode {
-            Mode::Hblank => !self.brief_hblank && stat & STAT_HBLANK_INT != 0,
-            Mode::Vblank => stat & STAT_VBLANK_INT != 0,
-            // CGB mode 2 is an edge, not a source that can be re-enabled
-            // partway through the scan (LCD::lcdstatChange).
-            Mode::OamScan => {
-                stat & STAT_OAM_INT != 0
-                    && (!self.model.is_cgb() || self.dot == 0 || self.dot >= self.oam_irq_dot())
-            }
-            Mode::Drawing => false,
-        };
-        mode_source || (self.lyc_match && stat & STAT_LYC_INT != 0)
-    }
-
-    /// Track the STAT interrupt line, requesting the interrupt on a rising edge.
-    fn evaluate_stat(&mut self, interrupts: &mut Interrupts) {
-        self.evaluate_line_as(self.stat_source(), interrupts);
-    }
-
-    fn stat_source(&self) -> Mode {
-        // A register write in the lead interval must not drop an
-        // already-high source and synthesize another rising edge.
-        if self.dot >= self.oam_irq_dot() {
-            if self.line < VISIBLE_LINES - 1 || self.line == LINE_COUNT - 1 {
-                Mode::OamScan
-            } else {
-                Mode::Vblank
-            }
-        } else if self.mode == Mode::Drawing
-            && self.dot >= self.hblank_irq_dot()
-            && !self.window_pending()
-        {
-            Mode::Hblank
-        } else {
-            self.mode
-        }
-    }
-
-    fn evaluate_line_as(&mut self, mode: Mode, interrupts: &mut Interrupts) {
-        let high = self.enabled() && self.line_high(mode, self.stat);
-        if high && !self.stat_line {
-            interrupts.request(STAT);
-        }
-        self.stat_line = high;
-    }
-
     /// Clear the per-line fetch state; the window's own line counter carries on.
     fn reset_line(&mut self) {
         self.bg_fifo.clear();
@@ -624,8 +539,8 @@ impl Ppu {
         self.window_active = false;
     }
 
-    /// Begin the line `self.line` has just become, requesting its interrupts.
-    fn start_line(&mut self, interrupts: &mut Interrupts) {
+    /// Begin the line `self.line` has just become.
+    fn start_line(&mut self) {
         // At WX=166 DMG keeps the start request until the next M3Start,
         // including across VBlank. No new comparator match is needed.
         let carry = !self.model.is_cgb()
@@ -638,13 +553,9 @@ impl Ppu {
         self.window_active = carry;
         if self.line < VISIBLE_LINES {
             self.mode = Mode::OamScan;
-            self.evaluate_stat(interrupts);
             if self.scanned_entries(0) != 0 {
                 self.scan_sprite(0);
             }
-        } else if self.line == VISIBLE_LINES {
-            self.mode = Mode::Vblank;
-            self.evaluate_stat(interrupts);
         } else {
             self.mode = Mode::Vblank;
         }
@@ -662,7 +573,9 @@ impl Ppu {
     // visible lines, except at the frame wrap.
     fn oam_irq_dot(&self) -> u16 {
         let line_clock = DOTS_PER_LINE - self.irq_lead;
-        if self.line < VISIBLE_LINES - 1 && self.stat & STAT_OAM_INT != 0 {
+        if self.line < VISIBLE_LINES - 1
+            && self.stat & (STAT_OAM_INT | STAT_HBLANK_INT) == STAT_OAM_INT
+        {
             line_clock
                 - if self.double_speed() {
                     DOUBLE_IRQ_LEAD_DOTS
@@ -714,16 +627,17 @@ impl Ppu {
         if !self.enabled() {
             return;
         }
+        self.advance_lyc_write(1, interrupts);
         self.dot += 1;
         if self.dot == LY_UPDATE_DOT {
             self.latch_line();
         }
         self.latch_window(self.dot - 1, self.dot);
         if self.line == LINE_COUNT - 1 && self.dot == self.lyc_zero_dot() {
-            self.compare_lyc(interrupts);
+            self.coincidence_event(0, interrupts);
         }
         if self.dot == self.oam_irq_dot() && !self.in_line_lead() {
-            self.evaluate_line_as(Mode::OamScan, interrupts);
+            self.oam_event(self.line + 1, interrupts);
         }
         // Both ends of VBlank lead the readable mode by the LCDC
         // write cycle. Line 144 has no OAM request on either model: the
@@ -731,21 +645,13 @@ impl Ppu {
         // (mode2IrqSchedule), unlike DMG hardware in Mooneye
         // vblank_stat_intr-GS and intr_1_2_timing-GS.
         if self.dot == DOTS_PER_LINE - self.irq_lead {
-            self.line_coincidence(interrupts);
-            // A new match can raise STAT now. When a match ends, let
-            // the incoming mode evaluate the combined line: coincidence
-            // blocks an adjacent OAM interrupt (video.cpp doMode2IrqEvent).
-            // Within VBlank there is no mode change to do that for us.
-            if self.lyc_match || self.line >= VISIBLE_LINES {
-                self.evaluate_stat(interrupts);
+            if self.line == LINE_COUNT - 1 {
+                self.oam_event(0, interrupts);
+            } else {
+                self.coincidence_event(self.line + 1, interrupts);
             }
             if self.line == VISIBLE_LINES - 1 {
-                interrupts.request(VBLANK);
-                self.evaluate_line_as(Mode::Vblank, interrupts);
-            } else if self.line == LINE_COUNT - 1 || self.line < VISIBLE_LINES {
-                // The OAM source leads the readable mode on both models.
-                // Only CGB spends an extra M-cycle waking from HALT.
-                self.evaluate_line_as(Mode::OamScan, interrupts);
+                self.vblank_event(interrupts);
             }
         }
         if self.line < VISIBLE_LINES {
@@ -757,7 +663,7 @@ impl Ppu {
             if self.line == 0 {
                 self.start_frame();
             }
-            self.start_line(interrupts);
+            self.start_line();
         }
     }
 
@@ -802,45 +708,48 @@ impl Ppu {
     }
 
     fn hblank_irq_dot(&self) -> u16 {
+        if self.stat & STAT_HBLANK_INT != 0 || self.stat_events.hblank_armed() {
+            self.hblank_request_dot()
+        } else if self.model.is_cgb() && self.irq_lead == NORMAL_IRQ_LEAD_DOTS {
+            // With STAT disabled only DMA limits batching.
+            self.hblank_dot.min(self.hdma_dot())
+        } else {
+            self.hblank_dot.saturating_sub(self.hblank_lead())
+        }
+    }
+
+    fn hblank_request_dot(&self) -> u16 {
         if self.model.is_cgb() && self.irq_lead == NORMAL_IRQ_LEAD_DOTS {
             // The renderer rounds stalls, but the request follows the
-            // unrounded gate. With STAT disabled only DMA limits batching.
-            if self.stat & STAT_HBLANK_INT == 0 {
-                return self.hblank_dot.min(self.hdma_dot());
-            }
+            // unrounded gate.
             // Double speed shifts X=166 three dots later and removes
             // the one-tick CGB delay (Gambatte m0IrqTimeFromXpos166Time).
             let delay = if self.double_speed() { 3 } else { 1 };
             return (self.cgb_vram_open_dot() + delay).saturating_sub(self.last_pixel_delay());
         }
-        let mut lead = self.hblank_lead();
-        if self.stat & STAT_HBLANK_INT != 0 {
-            // A sprite on the last pixel only stalls the VRAM gate and DMA.
-            lead += self.last_pixel_delay();
-        }
-        self.hblank_dot.saturating_sub(lead)
+        // A sprite on the last pixel only stalls the VRAM gate and DMA.
+        self.hblank_dot
+            .saturating_sub(self.hblank_lead() + self.last_pixel_delay())
     }
 
+    /// Dots spent on the last column, after the X=166 the request follows: a
+    /// window starting there, and any sprites that end there.
     fn last_pixel_delay(&self) -> u16 {
-        const LAST: u8 = WIDTH as u8 + OAM_X_OFFSET as u8 - 1;
+        let last = WIDTH as u8 - 1;
+        let window_started = self.model.is_cgb()
+            && self.window_active
+            && self.pixel_x >= last
+            && self.line_wx() == LAST_WX;
+        let window_dots = WINDOW_FETCH_DOTS * u16::from(window_started);
         // The scan is sorted left to right before drawing begins.
+        let last_x = last + OAM_X_OFFSET as u8;
         let sprites = &self.sprites[..self.sprite_count];
-        if sprites.last().is_none_or(|s| s.x < LAST) {
-            return 0;
+        if sprites.last().is_none_or(|sprite| sprite.x < last_x) {
+            return window_dots;
         }
-        let count = sprites.iter().filter(|s| s.x == LAST).count();
-        if count == 0 {
-            return 0;
-        }
-        let fine = self.scx & 7;
-        let phase = (LAST + fine) & 7;
-        let shared = sprites.iter().any(|s| (LAST - phase..LAST).contains(&s.x));
-        let wait = if shared {
-            0
-        } else {
-            MAX_SPRITE_WAIT_DOTS.saturating_sub(phase)
-        };
-        count as u16 * u16::from(render::SPRITE_FETCH_DOTS) + u16::from(wait)
+        let window = self.window_starts_in(0..=self.last_window_column());
+        window_dots + self.sprite_fetch_dots_before(last_x + 1, window)
+            - self.sprite_fetch_dots_before(last_x, window)
     }
 
     fn draw_start_delay(&self) -> u16 {
@@ -865,7 +774,6 @@ impl Ppu {
             let first_line = self.brief_hblank;
             self.brief_hblank = false;
             self.mode = Mode::Drawing;
-            self.evaluate_stat(interrupts);
             if self.window_active && self.lcdc & LCDC_WIN_ENABLE != 0 {
                 // M3Start uses wscx = 8 + (SCX & 7) on a carried start.
                 self.fetch_column = 1;
@@ -887,12 +795,11 @@ impl Ppu {
                 OAM_SCAN_DOTS + DRAW_DOTS + fine_scroll + self.sprite_fetch_dots()
             };
         }
-        if self.dot == self.hblank_irq_dot() && !self.window_pending() {
-            self.evaluate_line_as(Mode::Hblank, interrupts);
+        if self.dot == self.hblank_irq_dot() && !self.window_delays_request() {
+            self.hblank_event(interrupts);
         }
         if self.dot == self.hblank_dot + 1 {
             self.mode = Mode::Hblank;
-            self.evaluate_stat(interrupts);
         }
         if self.dot == self.hdma_dot() && !self.window_pending() {
             self.hdma_request = true;
@@ -925,7 +832,7 @@ impl Ppu {
         if self.sprite_count == 0 {
             return 0;
         }
-        let window = self.window_starts_in(0..=WIDTH as u8 - 1);
+        let window = self.window_starts_in(0..=self.last_window_column());
         self.sprite_fetch_dots_before(WIDTH as u8 + OAM_X_OFFSET as u8, window)
     }
 
@@ -1199,7 +1106,17 @@ impl Ppu {
     // The DMG HBlank edges can precede the last pixel. A window still
     // ahead of the beam will move both edges when the fetcher restarts.
     fn window_pending(&self) -> bool {
-        !self.window_active && self.window_starts_in(self.pixel_x..=WIDTH as u8 - 1)
+        !self.window_active && self.window_starts_in(self.pixel_x..=self.last_window_column())
+    }
+
+    /// The last column where a window can start. DMG rejects WX=166.
+    fn last_window_column(&self) -> u8 {
+        WIDTH as u8 - 1 - u8::from(!self.model.is_cgb())
+    }
+
+    /// A window at WX=166 starts too late to delay the HBlank request.
+    fn window_delays_request(&self) -> bool {
+        !self.window_active && self.window_starts_in(self.pixel_x..=WIDTH as u8 - 2)
     }
 
     fn window_starts_in(&self, columns: std::ops::RangeInclusive<u8>) -> bool {
@@ -1260,9 +1177,8 @@ impl Ppu {
             return;
         } else if self.window_starts_in(self.pixel_x..=self.pixel_x) {
             if !self.model.is_cgb() && self.line_wx() == LAST_WX {
-                // DMG predicts the restart, but handleWinDrawStartReq
-                // rejects it at raw X=167. Keep the last background pixel.
-                self.hblank_dot += WINDOW_FETCH_DOTS;
+                // handleWinDrawStartReq rejects this start at raw X=167, but
+                // keeps the request for the next line.
                 self.window_active = true;
             } else {
                 self.start_window(0);

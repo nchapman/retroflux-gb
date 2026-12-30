@@ -20,8 +20,8 @@ use super::{
     DOTS_PER_LINE, DRAW_DOTS, Dots, Interrupts, LAST_WX, LCDC_BG_ENABLE, LCDC_BG_MAP,
     LCDC_BG_UNSIGNED, LCDC_OBJ_8X16, LCDC_OBJ_ENABLE, LCDC_WIN_ENABLE, LCDC_WIN_MAP, LINE_COUNT,
     LINE_TILES, LY_UPDATE_DOT, MAP_COLUMNS, MAX_SPRITES, Mode, OAM_ENTRY_BYTES, OAM_SCAN_DOTS,
-    OAM_Y_OFFSET, Ppu, STAT_HBLANK_INT, STAT_LYC_INT, STAT_OAM_INT, STAT_VBLANK_INT, VISIBLE_LINES,
-    WIDTH, WX_OFFSET,
+    OAM_Y_OFFSET, Ppu, STAT_HBLANK_INT, STAT_LYC_INT, STAT_OAM_INT, VISIBLE_LINES, WIDTH,
+    WX_OFFSET,
 };
 
 const TILE_MAP_LOW: usize = 0x1800;
@@ -123,9 +123,12 @@ impl Ppu {
         if !self.enabled() {
             return u32::MAX;
         }
+        if self.stat_events.imminent() {
+            return 1;
+        }
         let line_irq_dot = DOTS_PER_LINE - self.irq_lead;
         let deadline_dot = if self.dot >= line_irq_dot {
-            DOTS_PER_LINE // start_line evaluates STAT again
+            DOTS_PER_LINE
         } else if self.line == LINE_COUNT - 1 && self.dot < self.lyc_zero_dot() {
             self.lyc_zero_dot()
         } else if self.line >= VISIBLE_LINES {
@@ -235,10 +238,10 @@ impl Ppu {
             return u32::MAX;
         }
         let line_irq_dot = DOTS_PER_LINE - self.irq_lead;
-        let mut dots = self.dots_to_position(VISIBLE_LINES - 1, line_irq_dot);
-        if self.stat & STAT_VBLANK_INT != 0 {
-            dots = dots.min(self.dots_to_position(VISIBLE_LINES, 0));
+        if self.stat_events.imminent() {
+            return 1;
         }
+        let mut dots = self.dots_to_position(VISIBLE_LINES - 1, line_irq_dot);
         if self.stat & STAT_LYC_INT != 0 && self.lyc < LINE_COUNT {
             let match_line = if self.lyc == 0 {
                 LINE_COUNT - 1
@@ -251,18 +254,15 @@ impl Ppu {
             }
         }
         if self.stat & STAT_OAM_INT != 0 {
-            if self.line < VISIBLE_LINES {
-                let target = if self.dot < self.oam_irq_dot() {
-                    self.oam_irq_dot()
-                } else if self.dot < line_irq_dot {
-                    line_irq_dot
-                } else {
-                    DOTS_PER_LINE
-                };
-                dots = dots.min(u32::from(target - self.dot));
+            let oam_dot = self.oam_irq_dot();
+            let next = if self.line >= VISIBLE_LINES - 1 || oam_dot == line_irq_dot {
+                self.dots_to_position(LINE_COUNT - 1, line_irq_dot)
+            } else if self.dot < oam_dot {
+                u32::from(oam_dot - self.dot)
             } else {
-                dots = dots.min(self.dots_to_position(LINE_COUNT - 1, line_irq_dot));
-            }
+                u32::from(DOTS_PER_LINE + oam_dot - self.dot)
+            };
+            dots = dots.min(next);
         }
         if self.stat & STAT_HBLANK_INT != 0 {
             let min_next = OAM_SCAN_DOTS + DRAW_DOTS - self.hblank_lead();
@@ -280,14 +280,8 @@ impl Ppu {
                 };
                 if self.dot < hblank_irq {
                     dots = dots.min(u32::from(hblank_irq - self.dot));
-                } else if self.window_pending() {
+                } else if self.window_delays_request() {
                     dots = 1;
-                } else if self.mode != Mode::Hblank && !self.stat_line {
-                    // If STAT is already high, entering mode 0 cannot
-                    // request a second interrupt on that same edge.
-                    dots = dots.min(u32::from(
-                        (self.hblank_dot + 1).saturating_sub(self.dot).max(1),
-                    ));
                 } else if self.line + 1 < VISIBLE_LINES {
                     // When the next scan has a known OAM mask, include its
                     // object stalls instead of waking at the sprite-free edge.
@@ -420,6 +414,11 @@ impl Ppu {
         // and line rollover to the single-dot clock (except the common
         // drained-HBlank and dot-0..4 fast paths below).
         while dots != 0 {
+            if self.stat_events.imminent() {
+                self.tick(interrupts);
+                dots -= 1;
+                continue;
+            }
             let last_batch_dot = self.oam_irq_dot() - 1;
             if self.dot == 0 && dots >= u32::from(DOTS_PER_LINE) {
                 if self.line < VISIBLE_LINES - 1
@@ -437,10 +436,9 @@ impl Ppu {
                 }
                 if self.line >= VISIBLE_LINES && self.line < LINE_COUNT - 1 {
                     self.latch_line();
-                    self.lyc_match = self.lyc == self.line + 1;
-                    self.evaluate_line_as(Mode::Vblank, interrupts);
                     self.line += 1;
-                    self.start_line(interrupts);
+                    self.coincidence_event(self.line, interrupts);
+                    self.start_line();
                     dots -= u32::from(DOTS_PER_LINE);
                     continue;
                 }
@@ -590,7 +588,7 @@ impl Ppu {
             return false;
         }
         if self.dot < self.hblank_irq_dot() {
-            self.evaluate_line_as(Mode::Hblank, interrupts);
+            self.hblank_event(interrupts);
         }
         if self.dot < self.hdma_dot() {
             self.hdma_request = true;
@@ -601,7 +599,6 @@ impl Ppu {
         }
         self.dot = end;
         self.mode = Mode::Hblank;
-        self.evaluate_stat(interrupts);
         true
     }
 
@@ -617,18 +614,15 @@ impl Ppu {
         }
         let rem = DOTS_PER_LINE - self.dot;
         self.latch_window(self.dot, DOTS_PER_LINE);
-        let irq_dot = DOTS_PER_LINE - self.irq_lead;
-        if self.dot < irq_dot {
-            self.dot = irq_dot;
-            self.line_coincidence(interrupts);
-            if self.lyc_match {
-                self.evaluate_stat(interrupts);
-            }
-            self.evaluate_line_as(Mode::OamScan, interrupts);
+        if self.dot < self.oam_irq_dot() {
+            self.oam_event(self.line + 1, interrupts);
+        }
+        if !self.in_line_lead() {
+            self.coincidence_event(self.line + 1, interrupts);
         }
         self.dot = 0;
         self.line += 1;
-        self.start_line(interrupts);
+        self.start_line();
         rem
     }
 
@@ -764,7 +758,7 @@ impl Ppu {
                     self.sprites[self.sprite_count] = Sprite {
                         index: entry as u8,
                         x,
-                        attributes,
+                        attributes: self.sprite_attributes(attributes),
                         tile,
                         row,
                     };

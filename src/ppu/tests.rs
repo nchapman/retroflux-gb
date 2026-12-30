@@ -10,6 +10,7 @@ fn snapshot(ppu: &Ppu) -> Vec<u8> {
 
 mod cgb;
 mod raster;
+mod stat;
 mod timing;
 
 #[test]
@@ -176,7 +177,9 @@ fn a_window_line_is_complete_before_hblank_palette_writes() {
                 break;
             }
         }
-        assert_eq!(ppu.dot, 253 + 6, "wx={wx}");
+        // DMG rejects a window start at WX=166.
+        let window_dots = if wx == 166 { 0 } else { 6 };
+        assert_eq!(ppu.dot, 253 + window_dots, "wx={wx}");
         while ppu.line == 0 {
             ppu.tick(&mut interrupts);
         }
@@ -275,9 +278,9 @@ fn window_resumes_after_being_hidden_and_restarts_each_frame() {
 fn stat_read_combines_mode_lyc_and_control_bits() {
     let mut ppu = Ppu::new(Model::Dmg);
     ppu.stat = 0x78;
+    ppu.line = 0x05;
     ppu.ly = 0x05;
     ppu.lyc = 0x05;
-    ppu.lyc_match = true;
     ppu.mode = Mode::Drawing;
     assert_eq!(ppu.read(0xFF41), 0x80 | 0x78 | 0x04 | 0x03);
     ppu.write(0xFF40, 0x00, &mut Interrupts::default());
@@ -514,12 +517,12 @@ fn line_153_coincidence_changes_to_zero_before_the_frame_wraps() {
         ppu.line = 152;
         ppu.dot = DOTS_PER_LINE - lead - 1;
         ppu.mode = Mode::Vblank;
-        ppu.write(0xff45, 153, &mut interrupts);
-        ppu.write(0xff41, STAT_LYC_INT, &mut interrupts);
+        ppu.lyc = 153;
+        ppu.stat = STAT_LYC_INT;
         ppu.tick(&mut interrupts);
         assert_eq!(interrupts.flagged & STAT, STAT);
         interrupts.flagged = 0;
-        ppu.write(0xff45, 0, &mut interrupts);
+        ppu.lyc = 0;
         for _ in 0..7 {
             ppu.tick(&mut interrupts);
         }

@@ -133,10 +133,9 @@ impl Ppu {
             return false;
         }
 
-        // Enter Drawing at dot 81 (evaluates STAT and sets hblank_dot).
+        // Enter Drawing at dot 81 (sets hblank_dot).
         self.dot = OAM_SCAN_DOTS + 1;
         self.mode = Mode::Drawing;
-        self.evaluate_stat(interrupts);
         self.hblank_dot = target_dot;
 
         let bg_y = self.line.wrapping_add(self.scy);
@@ -183,7 +182,7 @@ impl Ppu {
         self.fetch_delay = 0;
         self.dot = stop;
         if self.hblank_irq_dot() <= stop {
-            self.evaluate_line_as(Mode::Hblank, interrupts);
+            self.hblank_event(interrupts);
         }
         if self.hdma_dot() <= stop {
             self.hdma_request = true;
@@ -354,19 +353,17 @@ impl Ppu {
         self.scan_line_sprites(line, obj_8x16, true);
         self.render_dmg_line_pixels(line, obj_8x16);
 
-        // End of line: STAT_HBLANK_INT is off, so during Drawing/HBlank only
-        // LYC coincidence can hold the STAT line high before line_irq_dot.
         #[cfg(feature = "stats")]
         {
             self.work.fast_tiles += (WIDTH / TILE_PIXELS) as u64;
         }
         self.latch_window(0, DOTS_PER_LINE);
         self.hdma_request = true;
-        self.stat_line = self.lyc_match && self.stat & STAT_LYC_INT != 0;
-        self.lyc_match = self.lyc == line + 1;
-        self.evaluate_line_as(Mode::OamScan, interrupts);
+        self.finish_hblank_event();
         self.line += 1;
-        self.start_line(interrupts);
+        self.oam_event(self.line, interrupts);
+        self.coincidence_event(self.line, interrupts);
+        self.start_line();
     }
 
     fn render_dmg_line_pixels(&mut self, line: u8, obj_8x16: bool) {
@@ -602,11 +599,11 @@ impl Ppu {
         }
         self.latch_window(0, DOTS_PER_LINE);
         self.hdma_request = true;
-        self.stat_line = self.lyc_match && self.stat & STAT_LYC_INT != 0;
-        self.lyc_match = self.lyc == line + 1;
-        self.evaluate_line_as(Mode::OamScan, interrupts);
+        self.finish_hblank_event();
         self.line += 1;
-        self.start_line(interrupts);
+        self.oam_event(self.line, interrupts);
+        self.coincidence_event(self.line, interrupts);
+        self.start_line();
     }
 
     fn render_cgb_line_pixels(&mut self, line: u8, obj_8x16: bool) {

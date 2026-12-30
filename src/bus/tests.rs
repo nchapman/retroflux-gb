@@ -52,15 +52,19 @@ fn snapshots_preserve_key0_and_the_full_wram_bank_independently() {
 }
 
 #[test]
-fn cgb_misc_io_uses_six_distinct_bytes_and_is_unmapped_on_dmg() {
+fn unused_cgb_registers_keep_only_their_writable_bits() {
     for model in [Model::Cgb, Model::Dmg] {
         let mut bus = bus(model);
         for n in 0..6 {
             bus.write(0xFF72 + n, 0x30 + n as u8);
         }
         for n in 0..6 {
-            let expected = if model.is_cgb() { 0x30 + n as u8 } else { 0xFF };
-            assert_eq!(bus.read(0xFF72 + n), expected);
+            let expected = if model.is_cgb() {
+                [0x30, 0x31, 0x32, 0xBF, 0, 0][usize::from(n)]
+            } else {
+                0xFF
+            };
+            assert_eq!(bus.read(0xFF72 + n), expected, "{model:?} register {n}");
         }
     }
 }

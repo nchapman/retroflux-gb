@@ -61,7 +61,8 @@ impl Ppu {
         + 2 * u16::SIZE
         + Mode::SIZE
         + u8::SIZE
-        + 5 * bool::SIZE
+        + 4 * bool::SIZE
+        + u8::SIZE
         + u16::SIZE
         + MAX_SPRITES * Sprite::SIZE
         + 2 * u8::SIZE
@@ -122,12 +123,12 @@ impl Ppu {
         for flag in [
             self.window_triggered,
             self.window_active,
-            self.lyc_match,
-            self.stat_line,
-            self.brief_hblank,
+            self.latched_coincidence(),
         ] {
             writer.put(flag);
         }
+        writer.put(self.stat_events_byte());
+        writer.put(self.brief_hblank);
         writer.put(self.hblank_dot);
         for sprite in &self.sprites {
             writer.put(*sprite);
@@ -216,7 +217,7 @@ impl Ppu {
         self.window_triggered = reader.get()?;
         self.window_active = reader.get()?;
         self.lyc_match = reader.get()?;
-        self.stat_line = reader.get()?;
+        let stat_events = reader.get::<u8>()?;
         self.brief_hblank = reader.get()?;
         self.hblank_dot = reader.get()?;
         for sprite in &mut self.sprites {
@@ -268,6 +269,7 @@ impl Ppu {
         {
             return Err(StateError::Corrupt);
         }
+        self.restore_stat_events(stat_events)?;
         self.sprite_count = sprite_count;
         self.next_sprite = next_sprite;
         Ok(())

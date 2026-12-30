@@ -10,8 +10,9 @@
 //! not on completion. Some test ROMs write `SC=$83` and move on after a
 //! short timeout, so on a DMG, where one byte takes up to 4096 dots, the byte
 //! in flight would otherwise be overwritten by the next before it completed.
-//! Writing `SC` without both the start and internal-clock bits abandons the
-//! transfer, as Gambatte does.
+//! Writing `SC` without both the start and internal-clock bits leaves a running
+//! transfer on its old clock, as Gambatte does with a link cable attached. It
+//! then completes silently unless the start bit is still set.
 
 use crate::clock::CpuTicks;
 use crate::interrupt::{Interrupts, SERIAL};
@@ -79,8 +80,9 @@ impl Serial {
 
     pub fn write_sc(&mut self, value: u8) {
         self.sc = value & (INTERNAL_TRANSFER | SC_FAST);
-        self.remaining_edges = 0;
-        if value & INTERNAL_TRANSFER == INTERNAL_TRANSFER {
+        if value & INTERNAL_TRANSFER != INTERNAL_TRANSFER {
+            self.repeat_received_bits();
+        } else {
             self.record(self.sb);
             self.remaining_edges = 2 * TRANSFER_BITS;
             self.period = if self.cgb && value & SC_FAST != 0 {
@@ -91,7 +93,25 @@ impl Serial {
         }
     }
 
-    /// Whether a transfer is in progress (SC bit 7).
+    /// Every SC write restarts Gambatte's count of received bits without
+    /// moving the end of the transfer, so those already in SB arrive again.
+    fn repeat_received_bits(&mut self) {
+        if self.remaining_edges == 0 {
+            return;
+        }
+        let edges_per_bit = if self.half_bits() { 2 } else { 1 };
+        let received = TRANSFER_BITS - self.remaining_edges.div_ceil(edges_per_bit);
+        for _ in 0..received {
+            self.receive_bit();
+        }
+    }
+
+    /// Nothing drives the cable, so it reads as one.
+    fn receive_bit(&mut self) {
+        self.sb = (self.sb << 1) | 1;
+    }
+
+    /// Whether a transfer is in progress.
     #[cfg(test)]
     fn is_transferring(&self) -> bool {
         self.remaining_edges != 0
@@ -141,12 +161,14 @@ impl Serial {
             self.remaining_edges -= 1;
             // Gambatte's serialCntFrom rounds remaining time up to whole bits.
             if !half_bits || self.remaining_edges.is_multiple_of(2) {
-                self.sb = (self.sb << 1) | 1;
+                self.receive_bit();
             }
         }
         if self.remaining_edges == 0 {
+            if self.sc & SC_START != 0 {
+                interrupts.request(SERIAL);
+            }
             self.sc &= !SC_START;
-            interrupts.request(SERIAL);
         }
     }
 
@@ -352,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn writing_sc_without_a_start_abandons_the_transfer() {
+    fn clearing_the_start_bit_mid_transfer_only_silences_completion() {
         let mut serial = Serial::new(false);
         let interrupts = &mut Interrupts::default();
         serial.write_sc(0x81);
@@ -360,6 +382,23 @@ mod tests {
         serial.advance(CpuTicks(8 * TICKS_PER_BIT), interrupts);
         assert_eq!(serial.read_sc() & 0x80, 0);
         assert_eq!(interrupts.flagged & SERIAL, 0, "no completion interrupt");
+        assert_eq!(serial.sb, 0xff, "the bits still shifted in");
+    }
+
+    #[test]
+    fn selecting_the_external_clock_keeps_the_transfer_and_repeats_received_bits() {
+        let mut serial = Serial::new(false);
+        let interrupts = &mut Interrupts::default();
+        serial.write_sb(0);
+        serial.write_sc(0x81);
+        while serial.sb != 0b11 {
+            serial.advance(CpuTicks(1), interrupts);
+        }
+        serial.write_sc(0x80);
+        assert_eq!(serial.sb, 0b1111, "two received bits arrive again");
+        serial.advance(CpuTicks(6 * TICKS_PER_BIT), interrupts);
+        assert_eq!(interrupts.flagged & SERIAL, SERIAL);
+        assert_eq!(serial.read_sc() & 0x80, 0);
     }
 
     #[test]

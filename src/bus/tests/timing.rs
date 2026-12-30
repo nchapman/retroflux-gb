@@ -216,15 +216,17 @@ fn hblank_stall_does_not_reopen_an_invalidated_window() {
         assert!(cgb.dots() < DOTS_PER_FRAME as u64);
         cgb.idle();
     }
-    // Each M-cycle while armed is a DMA step. The nested block stall
-    // is one more synchronization, not an invalidation or a deadline.
+    // Each M-cycle while armed is a DMA step. The nested stall
+    // adds the block and its completion cycle, which OAM DMA sees apart. It
+    // is neither an invalidation nor a deadline.
+    const STALL_SPANS: u64 = 2;
     let dma_steps = cgb.work.dma_steps - before.dma_steps;
     assert!(dma_steps > 0);
     assert_eq!(
         cgb.work.synchronizations - before.synchronizations,
-        dma_steps + 1
+        dma_steps + STALL_SPANS
     );
-    assert_eq!(cgb.work.stall_spans - before.stall_spans, 1);
+    assert_eq!(cgb.work.stall_spans - before.stall_spans, STALL_SPANS);
     assert_eq!(cgb.work.closed_windows, before.closed_windows);
     assert_eq!(cgb.work.deadlines, before.deadlines);
 }

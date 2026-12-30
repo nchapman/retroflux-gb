@@ -24,7 +24,11 @@ impl Ppu {
     // the renderer at its end. A KEY1 switch changes the duration of
     // the read cycle, not the original write. Sample at bus start.
     fn lcd_sample(&self, double_speed: bool) -> (u8, u16) {
-        let cycle = CpuTicks::M_CYCLE.dots_ceil(double_speed).0 as u16;
+        self.lcd_position(CpuTicks::M_CYCLE.dots_ceil(double_speed).0 as u16)
+    }
+
+    /// Line-clock position `cycle` dots ago.
+    pub(super) fn lcd_position(&self, cycle: u16) -> (u8, u16) {
         let dot = self.dot + self.irq_lead;
         if dot < cycle {
             (
@@ -55,7 +59,7 @@ impl Ppu {
     // STAT and CPU VRAM accesses use the same line-clock boundary.
     // Gambatte's m2_ds_offset delays the pixel pipeline by three dots
     // in double speed. The renderer timing was latched at LCD enable.
-    fn cgb_access_dot(&self, double_speed: bool) -> u16 {
+    pub(super) fn cgb_access_dot(&self, double_speed: bool) -> u16 {
         let open = self.cgb_vram_open_dot() + self.irq_lead;
         match (self.irq_lead == DOUBLE_IRQ_LEAD_DOTS, double_speed) {
             (false, true) => open + 3,
@@ -149,37 +153,10 @@ impl Ppu {
     pub fn write(&mut self, address: u16, value: u8, interrupts: &mut Interrupts) {
         match address {
             0xFF40 => self.write_lcdc(value, interrupts, NORMAL_IRQ_LEAD_DOTS),
-            0xFF41 => {
-                let old = self.stat;
-                self.stat = value & 0x78;
-                if !self.model.is_cgb() && self.enabled() {
-                    // Gambatte's lcdstatChange pulses only coincidence before
-                    // HBlank. In the OAM lead it still checks the old HBlank
-                    // enable, not the incoming scan's interrupt line.
-                    // The write samples HBlank one dot later than a read.
-                    let mode = self.bus_mode_after(self.irq_lead - 1);
-                    let pulse =
-                        if self.brief_hblank || matches!(mode, Mode::OamScan | Mode::Drawing) {
-                            self.lyc_match && old & STAT_LYC_INT == 0
-                        } else {
-                            !self.line_high(mode, old)
-                        };
-                    if pulse {
-                        interrupts.request(STAT);
-                    }
-                    self.stat_line = self.line_high(self.stat_source(), self.stat);
-                } else {
-                    self.evaluate_stat(interrupts);
-                }
-            }
+            0xFF41 => self.write_stat(value, interrupts),
             0xFF42 => self.write_scy(value),
             0xFF43 => self.write_scx(value),
-            0xFF45 => {
-                self.lyc = value;
-                if self.enabled() {
-                    self.compare_lyc(interrupts);
-                }
-            }
+            0xFF45 => self.write_lyc(value, interrupts),
             0xFF47 => {
                 self.bgp = value;
                 if self.bg_palette.mapping.is_some() {
@@ -241,26 +218,21 @@ impl Ppu {
     // The coincidence source can already have raised STAT during the
     // one-cycle gap in bit 2. Line 153 compares as zero through the wrap.
     fn visible_coincidence(&self, double_speed: bool, line: u8, dot: u16) -> bool {
-        if self.enabled() && self.model.is_cgb() {
-            let gap = if double_speed {
-                0
-            } else {
-                NORMAL_IRQ_LEAD_DOTS
-            };
-            if line == LINE_COUNT - 1 {
-                if dot >= LINE_153_LYC_RESET_DOT {
-                    return self.lyc == 0;
-                }
-                return self.lyc == line && dot < LINE_153_LYC_RESET_DOT - gap;
-            }
-            return self.lyc == line && dot < DOTS_PER_LINE - gap;
+        if !self.enabled() {
+            return self.lyc_match;
         }
-        let gap = if self.line == LINE_COUNT - 1 {
-            (self.lyc_zero_dot()..LINE_153_LYC_RESET_DOT).contains(&self.dot)
+        let gap = if double_speed {
+            0
         } else {
-            self.in_line_lead()
+            NORMAL_IRQ_LEAD_DOTS
         };
-        self.lyc_match && !gap
+        if line == LINE_COUNT - 1 {
+            if dot >= LINE_153_LYC_RESET_DOT {
+                return self.lyc == 0;
+            }
+            return self.lyc == line && dot < LINE_153_LYC_RESET_DOT - gap;
+        }
+        self.lyc == line && dot < DOTS_PER_LINE - gap
     }
 
     // Mooneye lcdon_timing-GS and lcdon_write_timing-GS distinguish
@@ -284,6 +256,10 @@ impl Ppu {
         if self.vram_blocked(double_speed) {
             return 0xFF;
         }
+        self.read_vram_unlocked(address)
+    }
+
+    pub(crate) fn read_vram_unlocked(&self, address: u16) -> u8 {
         self.vram[((self.vram_bank as usize) * 0x2000) | (address as usize & 0x1FFF)]
     }
 
@@ -526,6 +502,13 @@ impl Ppu {
     pub(crate) fn write_lcdc(&mut self, value: u8, interrupts: &mut Interrupts, cycle_dots: u16) {
         let was_enabled = self.enabled();
         let changed = self.lcdc ^ value;
+        if was_enabled && value & LCDC_LCD_ENABLE == 0 {
+            // STAT bit 2 holds what the CPU last saw until the LCD is next
+            // turned on.
+            let double_speed = self.double_speed();
+            let (line, dot) = self.lcd_sample(double_speed);
+            self.lyc_match = self.visible_coincidence(double_speed, line, dot);
+        }
         if was_enabled
             && value & LCDC_LCD_ENABLE != 0
             && changed & (LCDC_BG_MAP | LCDC_BG_UNSIGNED) != 0
@@ -564,13 +547,11 @@ impl Ppu {
                 self.dot = 0;
                 self.ly = 0;
                 self.start_frame();
-                self.stat_line = false;
-
                 // Line zero starts in mode 0 instead of scanning OAM.
                 self.reset_line();
                 self.mode = Mode::Hblank;
                 self.brief_hblank = true;
-                self.compare_lyc(interrupts);
+                self.restart_stat_events(interrupts);
             }
             _ => {}
         }
@@ -603,7 +584,7 @@ impl Ppu {
         self.mode = Mode::Hblank;
         self.window_line = 0;
         self.window_triggered = false;
-        self.stat_line = false;
+        self.stat_events = Default::default();
         self.brief_hblank = false;
         self.bg_fifo.clear();
         self.obj_fifo.clear();
