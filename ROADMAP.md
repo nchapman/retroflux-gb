@@ -1,6 +1,6 @@
 # Retroflux GB roadmap
 
-**L4 — equivalent on the acceptance routes.** All 11 routes match Gambatte across 37,792 steps. The next milestone is L5: show that the core holds up across more games, longer sessions and the weakest supported handheld.
+**Reopen L4 for the expanded acceptance group.** Reproduce and fix differences in `shared-gb` and `shared-gbc` with the [replay commands](suites/gameplay/README.md). The original 11 routes match Gambatte across 37,792 steps. The next milestone is L5: show that the core holds up across more games, longer sessions and the weakest supported handheld.
 
 **v1.0 means a trustworthy replacement for the pinned Gambatte configuration within a reviewed scope.** It does not mean perfect hardware simulation. `v1`, `cgb-v1`, `v2` and `cgb-v2` are private suite names, not releases. See [the handoff](PLAN.md) for setup and pins, [gameplay history](suites/gameplay/history.md) for first differences, [timing](docs/timing.md) for measurement methods and [the retrospective](docs/porting.md) for lessons to carry into other ports.
 
@@ -25,7 +25,7 @@ compatibility routes read it over 1.7 million times.
 | L1 · Booting | Execute synthetic programs and boot representative software. | Done |
 | L2 · Playable | Real games respond to input with video and audio. | Done |
 | L3 · Integrated | Automate oracle probes, persistence and native/export comparisons. | Done; coverage is bounded |
-| L4 · Equivalent | Match both full acceptance suites on all agreed channels. | Done for the 11 acceptance routes |
+| L4 · Equivalent | Match video, audio and AV metadata on all four acceptance suites, plus WRAM on the original two. | Done for the original 11; 200 more required |
 | L5 · Production-ready | Close lifecycle, compatibility, target-device and release review gates below. | v1.0 finish line |
 
 **Gambatte defines guest-visible correctness.** Match the pinned emulator's deterministic guest-visible behavior, quirks included. When in doubt, read the pinned implementation and confirm with a trace. Choose our own architecture and optimizations. Host safety, save integrity and the SDK contract remain our responsibility. A faster run or a different hardware interpretation never waives a mismatch. Missing evidence is **blocked**, not passed.
@@ -45,7 +45,7 @@ The [acceptance results](PLAN.md#where-it-stands) are from macOS ARM64. They est
 
 Five routes have no persistent storage. Four of the six battery-backed routes left saves unchanged around the midpoint. [Save-change discovery](suites/gameplay/README.md#lifecycle-coverage) exercises them separately. [Tetris DX](docs/investigations/cgb-parity.md#tetris-dx-what-does-restore-include) still produces different video at step 1,794 if the host supplies newer battery data. Reproducing the old output requires the old data; loading machine state must not silently rewind saves.
 
-The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory comparisons and save discovery first used Lab `7025ff9`; the [project suites](retroflux.toml) now use the [Lab launcher](tools/lab.sh) at the [workspace SDK revision](Cargo.toml). After the [Git dependency switch](Cargo.toml) at `f364178`, the standalone build and all four `mise run verify` gates passed: project checks, generated Gambatte comparisons, the 15-game smoke sample and native/export integration. The private gameplay and transition suites run separately.
+The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory comparisons and save discovery first used Lab `7025ff9`; the [project suites](retroflux.toml) now use the [Lab launcher](tools/lab.sh) at the [workspace SDK revision](Cargo.toml). After the [Git dependency switch](Cargo.toml) at `f364178`, the standalone build and all four `mise run verify` gates passed: project checks, generated Gambatte comparisons, the 15-game smoke sample and native/export integration. `verify` now also requires frozen gameplay. Transitions still run separately.
 
 ## Release checklist, in priority order
 
@@ -64,9 +64,9 @@ The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory c
 - [x] Use [real time](docs/save-states.md#cartridge-clocks) by default for MBC3 and HuC3 playback. Keep dot-based time for explicit deterministic replay and raw execution.
 - [ ] Recheck the [two historical clock differences](docs/investigations/library-sweep.md#remaining-clock-differences) when the reference and port can share a controlled time source. Keep strict comparisons and deterministic emulated clocks.
 - [x] Acquire and review [50 recordings](suites/gameplay/history.md#selection-of-the-50-recordings). Freeze 19 DMG and 29 Color routes for compatibility checks. Keep Gold and Crystal as live RTC diagnostics because the reference observations changed.
-- [ ] Triage the [compatibility results](suites/gameplay/results.md) and review coverage across engines, mappers, model selection, speed changes, raster effects, sound and saves before considering promotion. The four fast routes and both acceptance locks remain unchanged.
+- [ ] Triage the [compatibility results](suites/gameplay/results.md) and review coverage across engines, mappers, model selection, speed changes, raster effects, sound and saves before considering promotion. Keep the original v1 locks intact.
 - [x] Resolve the [reduced source-audit differences](docs/investigations/library-sweep.md#source-audit-reduced-probes) in DMA, serial, HuC3 and CGB mode handling.
-- [ ] Probe DMG palette behavior after KEY0 writes and continue [HDMA edge-case checks](docs/architecture.md#step-boundaries-and-interrupts) against pinned Gambatte. For each confirmed mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and both acceptance locks after the fix.
+- [ ] Probe DMG palette behavior after KEY0 writes and continue [HDMA edge-case checks](docs/architecture.md#step-boundaries-and-interrupts) against pinned Gambatte. For each confirmed mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and all acceptance locks after the fix.
 - [ ] Run longer sessions on 5–10 representative games across both models. Exercise repeated reset and capture/restore at multiple checkpoints, native/export cross-restore, rejection without mutation and preservation of newer saves.
 - [x] Verify emulated MBC3 minute rollover, RTC ownership and checkpoint continuation in the native core and export with a [generated guest](libretro/tests/parity.rs).
 - [ ] Test fresh-process disk saves, interrupted writes and in-game resume with GB content. Verify clock-sensitive routes only with documented clock control on both sides.

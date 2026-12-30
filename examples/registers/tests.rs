@@ -12,9 +12,9 @@ fn fixture(dir: &Path) -> Value {
     group_fixture(dir, "acceptance", PLANS)
 }
 
-fn group_fixture(dir: &Path, group: &str, plans: [(&str, &str, &str); 2]) -> Value {
+fn group_fixture(dir: &Path, group: &str, plans: &[(&str, &str, &str)]) -> Value {
     let mut cases = Vec::new();
-    for (suite, mode, plan) in plans {
+    for &(suite, mode, plan) in plans {
         let color = mode == "cgb";
         let mut rom = vec![0; 32768];
         let program = [
@@ -45,7 +45,7 @@ fn group_fixture(dir: &Path, group: &str, plans: [(&str, &str, &str); 2]) -> Val
             fs::write(&content, &rom).unwrap();
         }
         let id = content_id(Some(&rom[..])).unwrap();
-        let recording = dir.join(if color { "cgb.rfr" } else { "dmg.rfm" });
+        let recording = dir.join(format!("{suite}.{}", if color { "rfr" } else { "rfm" }));
         let mut movie = Recording::create(&recording, id).unwrap();
         // Hold X: Turbo A is pressed twice then released. B only on the last step.
         for pad in [0x200u16, 0x200, 0x201] {
@@ -83,7 +83,7 @@ fn complete_report_combines_every_route_and_replays_turbo_through_last_step() {
     assert!(!result.to_string().contains(dir.path().to_str().unwrap()));
     assert_eq!(result["source"], "candidate-only");
     let routes = result["routes"].as_array().unwrap();
-    assert_eq!(routes.len(), 11);
+    assert_eq!(routes.len(), 211);
     let mut reads = 0;
     for route in routes {
         let rows = route["registers"].as_array().unwrap();
@@ -107,8 +107,31 @@ fn complete_report_combines_every_route_and_replays_turbo_through_last_step() {
     assert_eq!(rows[0]["reads"]["count"], reads);
     assert_eq!(
         rows[1]["writes"],
-        json!({"count":11,"seen_zero":254,"seen_one":129})
+        json!({"count":211,"seen_zero":254,"seen_one":129})
     );
+}
+
+#[test]
+fn full_acceptance_fits_both_budgets_and_requires_shared_suites() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = fixture(dir.path());
+    let cases = data["cases"].as_array_mut().unwrap();
+    assert_eq!(cases.len(), 211);
+    for case in cases.iter_mut() {
+        case["frames"] = json!(inputs::LIMITS.max_frames / 211);
+    }
+    let mut export = data.to_string();
+    // Leave room for real private paths and reference options.
+    export.extend(std::iter::repeat_n(
+        ' ',
+        414_000usize.saturating_sub(export.len()),
+    ));
+    assert_eq!(workload(export.as_bytes()).unwrap().len(), 211);
+    let mut over = data.clone();
+    over["cases"][0]["frames"] = json!(5_000);
+    assert!(workload(over.to_string().as_bytes()).is_err());
+    data["cases"].as_array_mut().unwrap().truncate(11);
+    assert!(workload(data.to_string().as_bytes()).is_err());
 }
 
 #[test]
@@ -120,6 +143,9 @@ fn compatibility_requires_its_own_complete_roster() {
     let result: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(result["group"], "compatibility");
     assert_eq!(result["routes"].as_array().unwrap().len(), 48);
+    data["cases"][0]["frames"] = json!(COMPATIBILITY_MAX_FRAMES);
+    assert!(workload(data.to_string().as_bytes()).is_err());
+    data["cases"][0]["frames"] = json!(3);
     data["cases"][1]["group"] = json!("acceptance");
     rejects(data.to_string().as_bytes());
     data["cases"][1]["group"] = json!("compatibility");
@@ -147,7 +173,7 @@ fn rejects_malformed_filtered_duplicate_and_over_budget_exports() {
         ("group", json!("compatibility")),
         ("candidate_options", json!(["model=dmg"])),
         ("frames", json!(0)),
-        ("frames", json!(MAX_FRAMES)),
+        ("frames", json!(inputs::LIMITS.max_frames)),
     ] {
         let mut bad = data.clone();
         bad["cases"][0][key] = value;
@@ -170,16 +196,16 @@ fn rejects_changed_inputs_and_late_errors_without_partial_output() {
         ("zip_member", json!("missing.gbc")),
     ] {
         let mut bad = data.clone();
-        bad["cases"][10][key] = value;
+        bad["cases"].as_array_mut().unwrap().last_mut().unwrap()[key] = value;
         rejects(bad.to_string().as_bytes());
     }
     let mut wrong = data.clone();
     wrong["cases"][0]["content"] = data["cases"][10]["content"].clone();
     wrong["cases"][0]["zip_member"] = json!("test.gbc");
     rejects(wrong.to_string().as_bytes());
-    fs::write(dir.path().join("cgb.rfr"), b"truncated").unwrap();
+    fs::write(dir.path().join("shared-gbc.rfr"), b"truncated").unwrap();
     rejects(data.to_string().as_bytes());
-    fs::remove_file(dir.path().join("cgb.rfr")).unwrap();
+    fs::remove_file(dir.path().join("shared-gbc.rfr")).unwrap();
     rejects(data.to_string().as_bytes());
 }
 
@@ -189,7 +215,7 @@ fn rejects_partly_consumed_movies_and_oversized_extracted_roms() {
     let data = fixture(dir.path());
     let routes = workload(data.to_string().as_bytes()).unwrap();
     let (rom, mut movie) = routes[0]
-        .open(inputs::resolve_zip(&routes[0].content_id))
+        .open(inputs::resolve_archive(&routes[0].content_id))
         .unwrap();
     movie.read_frame().unwrap();
     assert!(registers::replay(&rom, movie).is_err());
@@ -202,10 +228,14 @@ fn rejects_partly_consumed_movies_and_oversized_extracted_roms() {
         .unwrap();
     zip.finish().unwrap();
     assert!(
-        inputs::resolve_zip(&color.content_id)(&dir.path().join("test.zip"))
+        inputs::resolve_archive(&color.content_id)(&dir.path().join("test.zip"))
             .unwrap_err()
             .to_string()
             .contains("exceeds")
     );
-    assert!(color.open(inputs::resolve_zip(&color.content_id)).is_err());
+    assert!(
+        color
+            .open(inputs::resolve_archive(&color.content_id))
+            .is_err()
+    );
 }

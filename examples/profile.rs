@@ -243,7 +243,7 @@ fn main() -> Result<(), CoreError> {
         inputs::read(&mut stdin)?
     };
     for route in routes {
-        let (rom, script) = route.load(inputs::resolve_zip(&route.content_id))?;
+        let (rom, script) = route.load(inputs::resolve_archive(&route.content_id))?;
         let content = Content::Bytes(&rom);
         inputs::check_model(GameBoy::load(content)?.model(), &route.mode)?;
         let frames = frames.unwrap_or(0);

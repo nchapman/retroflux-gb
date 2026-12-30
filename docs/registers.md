@@ -1,7 +1,7 @@
 # Which registers do frozen routes touch?
 
 Use the [frozen gameplay inputs](../suites/gameplay/setup.md) and pinned Lab.
-Run from the port root, with both suites of the selected group available. This replays
+Run from the port root, with all suites of the selected group available. This replays
 **only the native Rust candidate**. No reference core, decision server,
 trace files or new gameplay are involved.
 
@@ -26,13 +26,15 @@ mise run lab:workload | cargo run --locked --release --features trace --example 
 The workload contains **private absolute paths**. Pipe it directly from
 Lab; don't log or commit it. Lab verifies the private locks. The example
 trusts Lab for those pins; it can't authenticate arbitrary JSON. It requires
-all routes in the public [DMG](../suites/gameplay/acceptance/dmg.json) and
-[CGB](../suites/gameplay/acceptance/cgb.json) plans for acceptance, or both
+all 211 routes in the public [DMG](../suites/gameplay/acceptance/dmg.json),
+[CGB](../suites/gameplay/acceptance/cgb.json),
+[shared GB](../suites/gameplay/acceptance/shared-gb.json) and
+[shared GBC](../suites/gameplay/acceptance/shared-gbc.json) plans for acceptance, or both
 [DMG](../suites/gameplay/compatibility/dmg.json) and [CGB](../suites/gameplay/compatibility/cgb.json) compatibility plans, exactly once. Don't filter
 the export with `--fast`, `--case` or `--suite`.
 
 Each route starts post-boot with fresh RAM and SDK defaults. The example
-reopens the raw ROM or named ZIP member and recording, checks their logical
+reopens the raw ROM, `.zst` file or named ZIP member and recording, checks their logical
 identities, encoding, step count and model, and consumes the complete movie
 from step one. Headless replay uses the native input mapper (including turbo
 and opposing directions) and presentation pacing, not a fixed cycle budget.
@@ -70,7 +72,7 @@ routes, not to drop cases or replace exact replay checks.
 
 ## Bounds and failures
 
-Limits: 256 KiB workload JSON, 100,000 acceptance or 300,000 compatibility steps, regular files
+Limits: 512 KiB workload JSON, 1,000,000 acceptance or 300,000 compatibility steps, regular files
 up to 16 MiB each and 8 MiB per extracted or raw ROM. The recording reader's
 format and checksum checks also apply. No trace history is stored; there are
 at most 129 register rows per route. Malformed, incomplete or unsupported
@@ -110,9 +112,9 @@ HRAM, cartridge RAM, initialization and restores are not CPU WRAM writes.
 Keep each watch to one uninterrupted observed run on one machine and model.
 Neither hooks nor the observer are compiled into default playback.
 
-All three native workload tools use the shared verifier: 256 KiB JSON,
-16 MiB per file, 8 MiB expanded cartridge, 300,000 steps total (100,000
-for the complete acceptance register report). ZIP selection requires one
+The native workload tools use the shared verifier: 512 KiB JSON,
+16 MiB per file, 8 MiB expanded cartridge, 1,000,000 steps total (300,000
+for the complete compatibility register report). ZIP selection requires one
 matching cartridge identity and the exact Lab member name. The scan expands
 at most 16 MiB in total and rejects duplicate names and ambiguous matches.
 Keep workload JSON private. Test without private inputs using

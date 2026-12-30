@@ -10,7 +10,7 @@ Provision the [pinned Gambatte library](../../PLAN.md#pin-the-experiment) with
 `(cd ../retroflux && mise run gambatte:fetch)`. Run `mise run doctor:public`
 (equivalently `mise run lab -- doctor --public`) to validate public plans and
 pins without private files or a candidate build. [The launcher](../../tools/lab.sh)
-installs Lab at the [Cargo pin](../../Cargo.toml), `b6e28c7`, on first use and
+installs Lab at the [launcher pin](../../tools/lab.sh) on first use and
 reuses it under `$XDG_CACHE_HOME` (default `~/.cache`). Set `RETROFLUX_LAB`
 only to override it with a trusted executable. This revision supports both
 legacy `.rfm` and compressed `.rfr` inputs.
@@ -36,6 +36,8 @@ paths for its archives and inputs.
 | --- | --- | --- | --- |
 | [Acceptance DMG](acceptance/dmg.json) | [SHA-256](acceptance/dmg.sha256) | `v1/` | 6 `movies/*.rfm` |
 | [Acceptance Color](acceptance/cgb.json) | [SHA-256](acceptance/cgb.sha256) | `cgb-v1/` | 5 `movies/*.rfm` |
+| [Shared DMG](acceptance/shared-gb.json) | [SHA-256](acceptance/shared-gb.sha256) | `shared-gb/` | 100 `recordings/*.rfr` |
+| [Shared Color](acceptance/shared-gbc.json) | [SHA-256](acceptance/shared-gbc.sha256) | `shared-gbc/` | 100 `recordings/*.rfr` |
 | [Compatibility DMG](compatibility/dmg.json) | [SHA-256](compatibility/dmg.sha256) | `v2/` | 19 `recordings/*.rfr` |
 | [Compatibility Color](compatibility/cgb.json) | [SHA-256](compatibility/cgb.sha256) | `cgb-v2/` | 29 `recordings/*.rfr` |
 | [Live RTC](diagnostics/rtc.json) | [SHA-256](diagnostics/rtc.sha256) | `cgb-v2/` | 2 more `recordings/*.rfr` |
@@ -47,7 +49,7 @@ hardware profiles. The `roms/` layout below applies only to the table above.
 
 1. Obtain the exact reviewed inputs from the corpus owner, for example
    `.retroflux/gameplay/v1/movies/tetris.rfm`. Never regenerate them in place.
-2. Supply the named ZIPs under each directory’s `roms/` (a symlink is fine).
+2. Supply the exact named games under each directory’s `roms/` (a symlink is fine).
    For `cgb-v2`, also link `dmg-roms/` to the DMG collection for Pokémon Yellow.
 3. Restore the approved `lock.json` in each frozen suite directory. **RTC has
    no lock**: Gold and Crystal share the Color directory but their checksums
@@ -55,6 +57,34 @@ hardware profiles. The `roms/` layout below applies only to the table above.
 4. Check paths and pins with `mise run lab -- doctor --group acceptance` (omit `--group acceptance` for all suites), then [run the selected checks](README.md). The frozen pins cover the plan and
    private lock, including content, inputs, effective options and observations
    such as WRAM. The controls, not the observations, are the replay data.
+
+### Restore the shared suites
+
+If `mise run lab -- doctor --group acceptance` reports pins OK, replay directly.
+For a new workspace, use [Retroflux at 239d4f8](https://github.com/nchapman/retroflux/tree/239d4f8/regressions)
+in the sibling checkout and set `LIBRARY` to your absolute library root:
+
+```sh
+(
+  set -eu
+  umask 077
+  mkdir -p .retroflux/gameplay
+  for id in gb gbc; do
+    src=../retroflux/regressions/$id
+    dir=.retroflux/gameplay/shared-$id
+    mkdir "$dir"
+    cp -R "$src/recordings" "$dir/"
+    cp "$src/baseline.json" "$dir/review.json"
+    case "$id" in gb) games="Game Boy";; gbc) games="Game Boy Color";; esac
+    ln -s "${LIBRARY:?}/$games" "$dir/roms"
+    mise run lab -- suite freeze --suite "shared-$id"
+  done
+)
+```
+
+Use the **port** plans: the first pilot in each is marked fast. This doesn't
+change the approved inputs, channels or expected observations. Freeze replays
+the reference and refuses any lock that doesn't reproduce the published pin.
 
 ### Recreate a missing lock
 

@@ -48,7 +48,9 @@ The [benchmark](docs/benchmarks.md) prints five JSON rows of SDK frame timings a
 
 **Public checks** use generated cartridges. `mise run check` skips ignored integration tests. The separate [`mise run conformance`](RELEASE.md#check-the-actual-export) task loads the host library and tests video, audio, saves, reset and reload without game files.
 
-**Private gameplay comparisons** target [one pinned Gambatte build](PLAN.md#upstream-gambatte), including its quirks. On macOS ARM64, all 11 acceptance routes matched the pinned reference on every step for video, stereo audio, audio/video metadata and system RAM.
+**Private gameplay comparisons** target [one pinned Gambatte build](PLAN.md#upstream-gambatte), including its quirks. Run `mise run verify` for the normal gates or `mise run lab -- verify` for all 211 acceptance recordings. To investigate one, run `mise run lab -- suite run --suite shared-gb --case pinball-dreams`. See [setup](suites/gameplay/setup.md#restore-the-shared-suites) for missing inputs.
+
+On macOS ARM64, the original 11 acceptance routes matched the pinned reference on every step for video, stereo audio, audio/video metadata and system RAM.
 
 | Model | Matching routes | Steps compared |
 | --- | ---: | ---: |

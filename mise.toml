@@ -113,7 +113,7 @@ description = "Run pinned Lab; build and select the macOS export for private pro
 run = "sh tools/project-lab.sh"
 
 [tasks."verify:full"]
-description = "Check acceptance inputs, both frozen suites, transitions and saves"
+description = "Check acceptance inputs, all frozen acceptance suites, transitions and saves"
 run = [
     "mise run lab -- doctor --group acceptance",
     "mise run lab -- verify",
@@ -122,5 +122,5 @@ run = [
 ]
 
 [tasks.verify]
-description = "Check code, Gambatte probes, playability, persistence and native/export parity"
+description = "Check code, Gambatte probes, playability, persistence, native/export parity and frozen acceptance"
 run = "sh tools/verify.sh"

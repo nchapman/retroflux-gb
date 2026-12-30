@@ -11,9 +11,9 @@ use retroflux_trace::registers::{merge, report as rows_json};
 use serde_json::json;
 use std::io::{self, Read, Write};
 
-const MAX_FRAMES: u64 = 100_000;
+const COMPATIBILITY_MAX_FRAMES: u64 = 300_000;
 
-const PLANS: [(&str, &str, &str); 2] = [
+const PLANS: &[(&str, &str, &str)] = &[
     (
         "v1",
         "dmg",
@@ -24,9 +24,19 @@ const PLANS: [(&str, &str, &str); 2] = [
         "cgb",
         include_str!("../suites/gameplay/acceptance/cgb.json"),
     ),
+    (
+        "shared-gb",
+        "dmg",
+        include_str!("../suites/gameplay/acceptance/shared-gb.json"),
+    ),
+    (
+        "shared-gbc",
+        "cgb",
+        include_str!("../suites/gameplay/acceptance/shared-gbc.json"),
+    ),
 ];
 
-const COMPATIBILITY: [(&str, &str, &str); 2] = [
+const COMPATIBILITY: &[(&str, &str, &str)] = &[
     (
         "v2",
         "dmg",
@@ -43,16 +53,16 @@ fn workload(reader: impl Read) -> Result<Vec<Route>, CoreError> {
     let routes = inputs::read(reader)?;
     let group = routes[0].group.as_str();
     let (plans, budget) = match group {
-        "acceptance" => (PLANS, MAX_FRAMES),
-        "compatibility" => (COMPATIBILITY, inputs::LIMITS.max_frames),
+        "acceptance" => (PLANS, inputs::LIMITS.max_frames),
+        "compatibility" => (COMPATIBILITY, COMPATIBILITY_MAX_FRAMES),
         _ => return Err("unsupported register coverage group".into()),
     };
-    require_complete(&routes, group, &plans, budget)?;
+    require_complete(&routes, group, plans, budget)?;
     Ok(routes)
 }
 
 fn run(case: &Route) -> Result<Rows, CoreError> {
-    let (rom, movie) = case.open(inputs::resolve_zip(&case.content_id))?;
+    let (rom, movie) = case.open(inputs::resolve_archive(&case.content_id))?;
     let (model, rows) = registers::replay(&rom, movie)?;
     inputs::check_model(model, &case.mode)?;
     Ok(rows)

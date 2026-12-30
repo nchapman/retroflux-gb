@@ -5,7 +5,7 @@ native SDK, not libretro or Gambatte. It neither records inputs nor replaces
 [parity verification](../suites/gameplay/README.md) or the [release benchmark](benchmarks.md).
 
 ```sh
-mise run profile -- --case tetris --first 300 --frames 120 --output target/profiles/tetris
+mise run profile -- --suite v1 --case tetris --first 300 --frames 120 --output target/profiles/tetris
 mise run profile -- --suite cgb-v1 --output target/profiles/color
 ```
 

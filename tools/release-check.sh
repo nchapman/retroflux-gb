@@ -14,7 +14,6 @@ mise run lab -- doctor --group acceptance
 mise run audit
 mise run verify
 mise run coverage
-mise run lab -- verify
 mise run lab -- suite transitions
 mise run lab -- suite saves
 shasum -a 256 Cargo.lock target/release/libretroflux_gb_libretro.dylib \

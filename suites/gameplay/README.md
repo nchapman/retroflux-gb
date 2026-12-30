@@ -1,8 +1,9 @@
 # Game Boy gameplay parity
 
 Lab replays identical inputs on pinned Gambatte and the Rust export.
-**Acceptance requires all 11 original routes to match** on video, stereo
-audio, AV metadata and system RAM at each step. The 48 compatibility
+**Acceptance requires all 211 routes to match.** All compare video, stereo
+audio and AV metadata at each step; the original 11 also compare system RAM.
+The 200 additional routes are separate recordings, not 200 unique new games. The 48 compatibility
 routes, two live clock probes and nine [TASVideos replays](diagnostics/tas.md)
 are separate. See [measured results](results.md).
 
@@ -14,19 +15,21 @@ From the repository root, private project checks build the release export, selec
 
 ```sh
 mise run lab -- suite list           # inventory and pin status; no export needed
+mise run verify                      # code, probes, integration and all acceptance replays
 mise run verify:full                 # acceptance preflight, replay, transitions and saves
 mise run lab -- doctor               # check paths and inputs without loading cores
 mise run lab -- doctor --group acceptance # release inputs only
-mise run lab -- suite run --fast     # four acceptance routes, two per model
-mise run lab -- suite run --case mario-golf
-mise run lab -- verify               # both acceptance locks, not the whole release checklist
+mise run lab -- suite run --fast     # six routes, three per model
+mise run lab -- suite run --suite shared-gb --case pinball-dreams
+mise run lab -- suite run --suite shared-gbc --case ghosts-n-goblins
+mise run lab -- verify               # all four acceptance locks, not the whole release checklist
 ```
 
 [retroflux.toml](../../retroflux.toml) defines the groups. Use `mise run lab -- suite run` with:
 
 | Selector | What runs |
 | --- | --- |
-| None | 6 Game Boy (DMG) and 5 Game Boy Color (CGB) acceptance routes |
+| None | 106 Game Boy (DMG) and 105 Game Boy Color (CGB) acceptance routes |
 | `--group compatibility` | 19 DMG and 29 CGB additional frozen recordings |
 | `--group diagnostics` | Nine frozen TAS replays plus live Pokémon Gold and Crystal |
 | `--suite rtc` | Just the two live clock probes |
@@ -41,9 +44,10 @@ selecting just one lock. Without private games, use [the ordinary checks](../../
 
 ## Select one lock
 
-Use `--suite v1` or `--suite cgb-v1` for acceptance, `--suite v2` or
-`--suite cgb-v2` for compatibility. A bare `--case` searches frozen routes,
-preferentially selecting the acceptance route when a title appears twice.
+Use `--suite shared-gb` or `--suite shared-gbc` for the 100-route sets,
+`--suite v1` or `--suite cgb-v1` for the originals and `--suite v2` or
+`--suite cgb-v2` for compatibility. Always specify the suite with a case:
+the same ID can appear in multiple acceptance locks.
 
 ```sh
 mise run lab -- suite run --suite v2 --fast
@@ -84,7 +88,7 @@ mise run lab -- suite saves
   of each selected lock, including explicitly selected compatibility locks.
   Check WRAM and VRAM at restore and after each of 60 steps from the midpoint.
   A single case or fast subset omits the whole-lock minimums.
-- `suite saves` is acceptance-only. Replay up to 60 steps **ending** at the
+- `suite saves` targets the original two locks with configured save minimums. Replay up to 60 steps **ending** at the
   first persistent change, comparing save RAM too. Require ownership, cold
   battery transfer and full-context replay on one DMG and five Color routes.
   The other five DMG games have no saves.

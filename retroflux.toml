@@ -47,6 +47,20 @@ pins = "suites/gameplay/acceptance/cgb.sha256"
 workspace = "gameplay/cgb-v1"
 saves = { minimum_routes = 5 }
 
+[suites.shared-gb]
+mode = "dmg"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/shared-gb.json"
+pins = "suites/gameplay/acceptance/shared-gb.sha256"
+workspace = "gameplay/shared-gb"
+
+[suites.shared-gbc]
+mode = "cgb"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/shared-gbc.json"
+pins = "suites/gameplay/acceptance/shared-gbc.sha256"
+workspace = "gameplay/shared-gbc"
+
 [suites.v2]
 mode = "dmg"
 group = "compatibility"

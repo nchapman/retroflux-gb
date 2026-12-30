@@ -1,0 +1,1312 @@
+{
+  "version": 1,
+  "reference_options": [
+    "gambatte_gb_colorization=internal",
+    "gambatte_gb_internal_palette=GB - DMG",
+    "gambatte_gbc_color_correction=disabled",
+    "gambatte_audio_resampler=sinc"
+  ],
+  "cases": [
+    {
+      "id": "tetris-dx",
+      "content": "roms/Tetris DX (World) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/tetris-dx.rfr",
+      "goal": "Keep the well alive: steer and rotate the falling tetrominoes so each one lands flat with a low, even stack, clearing complete horizontal rows.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2880,
+          "label": "The first piece has settled at the bottom right in Marathon and the score has risen to 12."
+        }
+      ],
+      "fast": true
+    },
+    {
+      "id": "mario-deluxe",
+      "content": "roms/Super Mario Bros. Deluxe (USA, Europe) (Rev 1).gbc.zst",
+      "recording": "recordings/mario-deluxe.rfr",
+      "goal": "Stay alive and interact nearby: move over the first ground, bump the nearby ? Block from below, and stomp a Goomba — small, visible progress without finishing stages.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3131,
+          "label": "Mario jumps toward a green pipe with Goombas below."
+        }
+      ]
+    },
+    {
+      "id": "zelda-dx",
+      "content": "roms/Legend of Zelda, The - Link's Awakening DX (USA, Europe) (Rev 2) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/zelda-dx.rfr",
+      "goal": "Move around the beach and press a! next to a sign, character, or rupee; try b! after equipping an item, and keep at least one heart full.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 9936,
+          "label": "Link has gotten out of bed and walked to the bottom right corner of the house."
+        }
+      ]
+    },
+    {
+      "id": "pokemon-pinball",
+      "content": "roms/Pokemon Pinball (USA, Australia) (Rumble Version) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/pokemon-pinball.rfr",
+      "goal": "Keep the ball in play and hit nearby bumpers to light arrows and score.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 7098,
+          "label": "The raised left flipper holds the ball."
+        }
+      ]
+    },
+    {
+      "id": "mario-golf",
+      "content": "roms/Mario Golf (USA).gbc.zst",
+      "recording": "recordings/mario-golf.rfr",
+      "goal": "Take a golf shot, or walk out of the clubhouse toward a course.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 12650,
+          "label": "The shot is in flight above the fairway with 161 yards on the display."
+        }
+      ]
+    },
+    {
+      "id": "donkey-kong-country",
+      "content": "roms/Donkey Kong Country (USA, Europe) (En,Fr,De,Es,It).gbc.zst",
+      "recording": "recordings/donkey-kong-country.rfr",
+      "goal": "Reach the next area safely by moving and jumping with the visible Kong on screen, then interact with nearby barrels or exits to progress.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1643,
+          "label": "Donkey Kong jumps above the jungle path."
+        }
+      ]
+    },
+    {
+      "id": "r-type-dx",
+      "content": "roms/R-Type DX (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/r-type-dx.rfr",
+      "goal": "Keep the R-9 alive: steer around shots and walls, hold b to shoot nearby enemies and clear them before they reach you.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3503,
+          "label": "The ship fires right toward a red enemy."
+        }
+      ]
+    },
+    {
+      "id": "mario-tennis",
+      "content": "roms/Mario Tennis (USA).gbc.zst",
+      "recording": "recordings/mario-tennis.rfr",
+      "goal": "Pick a court and stay alive: move under the ball, press a! or b! to return it, and keep the rally going.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4183,
+          "label": "The player on the lower court has moved to the right sideline to meet the ball."
+        }
+      ]
+    },
+    {
+      "id": "pokemon-puzzle-challenge",
+      "content": "roms/Pokemon Puzzle Challenge (USA, Australia).gbc.zst",
+      "recording": "recordings/pokemon-puzzle-challenge.rfr",
+      "goal": "Keep the stack below the top line by swapping adjacent blocks to clear lines of three or more; press b! only when you can handle the extra line.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6942,
+          "label": "The puzzle score rises to 30 as blocks clear."
+        }
+      ]
+    },
+    {
+      "id": "wario-land-2",
+      "content": "roms/Wario Land II (USA, Europe) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/wario-land-2.rfr",
+      "goal": "Wake Wario and break the walls outside his bedroom.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 8505,
+          "label": "Wario is jumping under the remaining line of coins in the dark chamber."
+        }
+      ]
+    },
+    {
+      "id": "game-and-watch-gallery-2",
+      "content": "roms/Game & Watch Gallery 2 (USA, Europe) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/game-and-watch-gallery-2.rfr",
+      "goal": "Catch the fallers in your boat and stay visible; pressing left or right shifts the boat so you can line up each catch.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2263,
+          "label": "The boat moves right toward a falling character."
+        }
+      ]
+    },
+    {
+      "id": "shantae",
+      "content": "roms/Shantae (USA).gbc.zst",
+      "recording": "recordings/shantae.rfr",
+      "goal": "Walk right into Scuttle Town and talk to a townsfolk with b! to advance the story; stay alive and explore the area.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3658,
+          "label": "Shantae runs right along the wooden pier."
+        }
+      ]
+    },
+    {
+      "id": "metal-gear-solid",
+      "content": "roms/Metal Gear Solid (USA).gbc.zst",
+      "recording": "recordings/metal-gear-solid.rfr",
+      "goal": "Walk through the jungle and approach the guard.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 9024,
+          "label": "Snake has reached the path just below the guard with the alert indicator lit."
+        }
+      ]
+    },
+    {
+      "id": "wendy",
+      "content": "roms/Wendy - Every Witch Way (USA, Europe).gbc.zst",
+      "recording": "recordings/wendy.rfr",
+      "goal": "Stay on safe ground, keep moving near enemies, jump over hazards and shoot nearby targets from a distance.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3888,
+          "label": "Wendy has jumped toward the stone platforms above a blue enemy."
+        }
+      ]
+    },
+    {
+      "id": "oracle-of-ages",
+      "content": "roms/Legend of Zelda, The - Oracle of Ages (USA, Australia).gbc.zst",
+      "recording": "recordings/oracle-of-ages.rfr",
+      "goal": "Walk around off the starting path to see Link move, then talk to a nearby character by facing them and pressing a! to stay alive and interact.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2635,
+          "label": "Link walks right across the forest clearing."
+        }
+      ]
+    },
+    {
+      "id": "oracle-of-seasons",
+      "content": "roms/Legend of Zelda, The - Oracle of Seasons (USA, Australia).gbc.zst",
+      "recording": "recordings/oracle-of-seasons.rfr",
+      "goal": "Move around the visible area to check signs, talk to people, cut grass, or open chests for hearts and rupees; keep hearts full and avoid enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2821,
+          "label": "Link walks up to the campfire."
+        }
+      ]
+    },
+    {
+      "id": "bomberman-quest",
+      "content": "roms/Bomberman Quest (USA) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/bomberman-quest.rfr",
+      "goal": "Walk out of the village, navigating around buildings and talking to villagers.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6720,
+          "label": "The player has walked along the village paths to the house with the bomb sign."
+        }
+      ]
+    },
+    {
+      "id": "dragon-warrior-monsters",
+      "content": "roms/Dragon Warrior Monsters (USA, Europe) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/dragon-warrior-monsters.rfr",
+      "goal": "Walk up to a nearby villager or object, press a! to talk or examine, and stay inside the starting town where no wild monsters can reach you.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5964,
+          "label": "Terry has crossed the bedroom to the far right wall by the doorway."
+        }
+      ]
+    },
+    {
+      "id": "pokemon-card-gb-2",
+      "content": "roms/Pokemon Card GB 2 - GR Dan Sanjou! (Japan).gbc.zst",
+      "recording": "recordings/pokemon-card-gb-2.rfr",
+      "goal": "After the intro drops you in Dr. Mason's lab, talk to him, accept, and receive a starter deck; talk to the scientist in the next room to duel for a booster pack. Every character keeps talking safely.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 9906,
+          "label": "The player walks right into the room with two terminals."
+        }
+      ]
+    },
+    {
+      "id": "river-king-2",
+      "content": "roms/Legend of the River King 2 (USA) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/river-king-2.rfr",
+      "goal": "Explore the nearby lake shore, stay fed and above zero HP, and find a visible spot to fish or a person to talk to with a; no need to win or finish anything.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4602,
+          "label": "The player walks right from the house toward Yuki."
+        }
+      ]
+    },
+    {
+      "id": "perfect-dark",
+      "content": "roms/Perfect Dark (USA, Europe) (En,Fr,De,Es,It) (Rumble Version).gbc.zst",
+      "recording": "recordings/perfect-dark.rfr",
+      "goal": "Walk into the first mission area, keep moving to dodge enemies, aim and press a! to fire, and use select! beside a fallen guard to search the body for supplies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3384,
+          "label": "The agent has entered a wood-floored room and moved to the barrel."
+        }
+      ]
+    },
+    {
+      "id": "alone-in-the-dark",
+      "content": "roms/Alone in the Dark - The New Nightmare (USA) (En,Fr,Es).gbc.zst",
+      "recording": "recordings/alone-in-the-dark.rfr",
+      "goal": "Stay in exploration mode and survive: step around with the d-pad and press b! while facing an object to examine or pick it up.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5964,
+          "label": "The player has moved away from the gate onto the open path near a yellow marker."
+        }
+      ]
+    },
+    {
+      "id": "fish-files",
+      "content": "roms/Fish Files, The (Europe) (En,Fr,De,Es,It).gbc.zst",
+      "recording": "recordings/fish-files.rfr",
+      "goal": "Move around the starting area and use the small arrow marker to find a nearby object or person to look at or interact with.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3888,
+          "label": "The player has crossed the room from the bed to the green door."
+        }
+      ]
+    },
+    {
+      "id": "mega-man-xtreme",
+      "content": "roms/Mega Man Xtreme (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/mega-man-xtreme.rfr",
+      "goal": "Run down the highway and fire at robots.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1920,
+          "label": "X is shooting beside the blue truck on the highway."
+        }
+      ]
+    },
+    {
+      "id": "street-fighter-alpha",
+      "content": "roms/Street Fighter Alpha - Warriors' Dreams (USA).gbc.zst",
+      "recording": "recordings/street-fighter-alpha.rfr",
+      "goal": "Stay alive against the nearest visible opponent by blocking, moving away, and hitting with kicks or punches when there is an opening.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2883,
+          "label": "Ryu strikes Adon at close range."
+        }
+      ]
+    },
+    {
+      "id": "pac-man",
+      "content": "roms/Pac-Man - Special Color Edition (USA) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/pac-man.rfr",
+      "goal": "Eat dots around the maze while steering clear of ghosts; grab a power pellet to turn ghosts blue and eat them for a bonus.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1147,
+          "label": "Pac-Man moves left through the lower corridor with 100 points."
+        }
+      ]
+    },
+    {
+      "id": "frogger",
+      "content": "roms/Frogger (USA) (Rev 2) (GB Compatible).gbc.zst",
+      "recording": "recordings/frogger.rfr",
+      "goal": "Stay on the bottom safe strip and hop safely between lanes; keep the frog alive while collecting flies or reaching open bays.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3384,
+          "label": "The frog has crossed the road and reached the river among the logs."
+        }
+      ]
+    },
+    {
+      "id": "1942",
+      "content": "roms/1942 (USA, Europe).gbc.zst",
+      "recording": "recordings/1942.rfr",
+      "goal": "Stay alive: keep moving to dodge bullets and planes, and shoot enemies to clear a nearby path.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1457,
+          "label": "The plane rolls to the left of the carrier."
+        }
+      ]
+    },
+    {
+      "id": "classic-bubble-bobble",
+      "content": "roms/Classic Bubble Bobble (USA) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/classic-bubble-bobble.rfr",
+      "goal": "Blow a bubble, hop onto it, and pop it for points while dodging enemies on the visible stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1953,
+          "label": "The green dragon jumps beside two bubbles."
+        }
+      ]
+    },
+    {
+      "id": "ghosts-n-goblins",
+      "content": "roms/Ghosts'n Goblins (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/ghosts-n-goblins.rfr",
+      "goal": "Immediately stay alive: keep Arthur away from zombies and graves, and use b! to throw lances at enemies as they approach. Interacting means moving and attacking in the visible stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1922,
+          "label": "Arthur throws a lance to the right across the graveyard."
+        }
+      ]
+    },
+    {
+      "id": "asteroids",
+      "content": "roms/Asteroids (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/asteroids.rfr",
+      "goal": "Stay alive in space: rotate and thrust to dodge drifting asteroids, fire to break them up, and use your ship's defense when a rock gets close.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2232,
+          "label": "The ship turns over the blue planet as two asteroids approach."
+        }
+      ]
+    },
+    {
+      "id": "centipede",
+      "content": "roms/Centipede (USA) (GB Compatible).gbc.zst",
+      "recording": "recordings/centipede.rfr",
+      "goal": "Stay mobile at the bottom of the garden and keep firing upward to clear nearby centipede segments before they reach your wand.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5076,
+          "label": "The player fires through the mushrooms with the centipede descending the left side."
+        }
+      ]
+    },
+    {
+      "id": "galaga-destination-earth",
+      "content": "roms/Galaga - Destination Earth (USA).gbc.zst",
+      "recording": "recordings/galaga-destination-earth.rfr",
+      "goal": "Keep your fighter alive at the bottom of the playfield by moving left/right and firing at aliens and incoming shots.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1178,
+          "label": "The fighter moves right beneath the incoming alien formation."
+        }
+      ]
+    },
+    {
+      "id": "paperboy",
+      "content": "roms/Paperboy (USA, Europe).gbc.zst",
+      "recording": "recordings/paperboy.rfr",
+      "goal": "Stay upright on the visible street: steer past hazards, keep pedaling with up, and tap a! to throw papers toward nearby houses.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1829,
+          "label": "The cyclist rides past a row of red-roofed houses."
+        }
+      ]
+    },
+    {
+      "id": "marble-madness",
+      "content": "roms/Marble Madness (USA, Europe).gbc.zst",
+      "recording": "recordings/marble-madness.rfr",
+      "goal": "Keep the marble rolling on the visible course so it stays alive and interacts with the course. Do not aim to win or finish.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2697,
+          "label": "The blue marble rolls down the red arrow on the sloping track."
+        }
+      ]
+    },
+    {
+      "id": "missile-command",
+      "content": "roms/Missile Command (USA) (Rumble Version).gbc.zst",
+      "recording": "recordings/missile-command.rfr",
+      "goal": "Keep at least one city building alive by aiming the crosshair and firing interceptors before enemy missiles land.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2480,
+          "label": "An interception explodes above the cities with the score at 250."
+        }
+      ]
+    },
+    {
+      "id": "q-bert",
+      "content": "roms/Q-bert (USA).gbc.zst",
+      "recording": "recordings/q-bert.rfr",
+      "goal": "Hop across the cube pyramid and avoid Coily and the rolling balls while touching cubes to change their colors.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3007,
+          "label": "Q*bert reaches the yellow top cube above a purple ball."
+        }
+      ]
+    },
+    {
+      "id": "rampage-world-tour",
+      "content": "roms/Rampage - World Tour (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/rampage-world-tour.rfr",
+      "goal": "Stay alive while smashing nearby buildings and people: use b! to punch, a! to jump, and eat food or people to restore health as the city scrolls.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2387,
+          "label": "The monster strides right past a car on the city street."
+        }
+      ]
+    },
+    {
+      "id": "space-invaders",
+      "content": "roms/Space Invaders (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/space-invaders.rfr",
+      "goal": "Hit invaders while evading shots.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5724,
+          "label": "Shots have cleared the middle of the formation and the cannon has moved right."
+        }
+      ]
+    },
+    {
+      "id": "super-breakout",
+      "content": "roms/Super Breakout! (USA) (GB Compatible).gbc.zst",
+      "recording": "recordings/super-breakout.rfr",
+      "goal": "Serve the ball, then slide the paddle under it to keep it bouncing and breaking bricks. Keep the ball in play and knock out remaining bricks.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1798,
+          "label": "The paddle moves to the left edge below the brick wall."
+        }
+      ]
+    },
+    {
+      "id": "joust-and-defender",
+      "content": "roms/Midway Presents Arcade Hits - Joust & Defender (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/joust-and-defender.rfr",
+      "goal": "In Joust, keep your ostrich airborne and gliding away from knights so you can stay alive and interact by flapping and turning to meet an enemy.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3069,
+          "label": "The blue rider flies above the central platform."
+        }
+      ]
+    },
+    {
+      "id": "moon-patrol-and-spy-hunter",
+      "content": "roms/Midway Presents Arcade Hits - Moon Patrol & Spy Hunter (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/moon-patrol-and-spy-hunter.rfr",
+      "goal": "Moon Patrol: keep your rover alive by jumping pits and boulders while shooting enemies; stay moving and react to what scrolls in.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1705,
+          "label": "The patrol buggy jumps above the lunar surface."
+        }
+      ]
+    },
+    {
+      "id": "mr-driller",
+      "content": "roms/Mr. Driller (USA).gbc.zst",
+      "recording": "recordings/mr-driller.rfr",
+      "goal": "Guide Mr. Driller through the falling colored blocks: drill a block in front of you to start matching blocks dropping away, and walk into the pink air capsules to refill your air meter.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2108,
+          "label": "The driller has dug a shaft through the colored blocks to 105 feet."
+        }
+      ]
+    },
+    {
+      "id": "bust-a-move-4",
+      "content": "roms/Bust-A-Move 4 (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/bust-a-move-4.rfr",
+      "goal": "Stay alive in Puzzle by popping bubbles: aim the pointer, launch bubbles, and keep the bubble stack from reaching the bottom deadline line.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2821,
+          "label": "A green bubble travels up the right side of the puzzle board."
+        }
+      ]
+    },
+    {
+      "id": "ballistic",
+      "content": "roms/Ballistic (USA) (GB Compatible).gbc.zst",
+      "recording": "recordings/ballistic.rfr",
+      "goal": "Keep the spiral of balls from reaching the center gate by rotating your launcher and shooting balls into the chain to match three or more of a kind.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2356,
+          "label": "The central launcher turns toward the upper left with a blue ball."
+        }
+      ]
+    },
+    {
+      "id": "denki-blocks",
+      "content": "roms/Denki Blocks! (Europe) (En,Fr,De,Es,It).gbc.zst",
+      "recording": "recordings/denki-blocks.rfr",
+      "goal": "Use the d-pad to slide the colored Gumblocks around the visible puzzle grid without filling it or hitting a dead end; you can always reset and try again.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2108,
+          "label": "The green blocks join in the upper right and the puzzle is marked complete."
+        }
+      ]
+    },
+    {
+      "id": "klax",
+      "content": "roms/Klax (USA, Europe).gbc.zst",
+      "recording": "recordings/klax.rfr",
+      "goal": "Stay alive: catch falling tiles by moving the paddle, then drop them into the five wells. Empty a well or keep tile drops off the meter.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1643,
+          "label": "A blue tile sits on a green tile in the far-right column."
+        }
+      ]
+    },
+    {
+      "id": "magical-drop",
+      "content": "roms/Magical Drop (USA).gbc.zst",
+      "recording": "recordings/magical-drop.rfr",
+      "goal": "Stay alive by grabbing falling balloons and throwing them back as vertical lines of three or more matching colors; keep columns from filling up and squashing your character.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2232,
+          "label": "The player carries blue drops to the far left."
+        }
+      ]
+    },
+    {
+      "id": "rampart",
+      "content": "roms/Rampart (USA).gbc.zst",
+      "recording": "recordings/rampart.rfr",
+      "goal": "Keep at least one castle completely enclosed by walls; in the attack phase aim your cannons and fire to sink ships, and in the repair phase place the offered wall pieces to close breaches before time runs out.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3888,
+          "label": "Cannons are positioned inside the walls around the coastal castle."
+        }
+      ]
+    },
+    {
+      "id": "spy-vs-spy",
+      "content": "roms/Spy vs Spy (USA).gbc.zst",
+      "recording": "recordings/spy-vs-spy.rfr",
+      "goal": "Explore rooms and interact with furniture.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5724,
+          "label": "The upper spy has crossed the green room to the desk beside the right door."
+        }
+      ]
+    },
+    {
+      "id": "bugs-bunny-crazy-castle-3",
+      "content": "roms/Bugs Bunny - Crazy Castle 3 (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/bugs-bunny-crazy-castle-3.rfr",
+      "goal": "Grab the visible keys on the same floor as Bugs, dodge the enemy, then reach the door it opens; the keys are the nearby way to interact.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2666,
+          "label": "Bugs runs to the far right of the garden by the water."
+        }
+      ]
+    },
+    {
+      "id": "bionic-commando-elite-forces",
+      "content": "roms/Bionic Commando - Elite Forces (USA, Australia).gbc.zst",
+      "recording": "recordings/bionic-commando-elite-forces.rfr",
+      "goal": "Move through the starting area, shoot nearby enemies, and grapple onto ledges or objects to keep the commando alive while exploring.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2790,
+          "label": "The commando extends a grappling line to the platform overhead."
+        }
+      ]
+    },
+    {
+      "id": "blaster-master-enemy-below",
+      "content": "roms/Blaster Master - Enemy Below (USA, Europe) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/blaster-master-enemy-below.rfr",
+      "goal": "Stay alive in your nearby starting area: shoot visible hostile creatures with b!, move away with left or right, and jump over danger with a!; Select lets Jason get out near a gate.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2046,
+          "label": "The tank jumps across a gap between grassy ledges."
+        }
+      ]
+    },
+    {
+      "id": "rayman",
+      "content": "roms/Rayman (USA) (En,Fr,De,Es,It,Nl).gbc.zst",
+      "recording": "recordings/rayman.rfr",
+      "goal": "Walk a short way right, jump the first small gap with a!, and punch a nearby critter with b! while keeping Rayman alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1891,
+          "label": "Rayman jumps onto the grassy ledge above the water."
+        }
+      ]
+    },
+    {
+      "id": "aladdin",
+      "content": "roms/Aladdin (USA).gbc.zst",
+      "recording": "recordings/aladdin.rfr",
+      "goal": "Stay alive by moving and jumping across the rooftops, and strike a nearby guard or throw an apple before it reaches you.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3007,
+          "label": "Aladdin jumps between the market stalls."
+        }
+      ]
+    },
+    {
+      "id": "spider-man",
+      "content": "roms/Spider-Man (USA, Europe).gbc.zst",
+      "recording": "recordings/spider-man.rfr",
+      "goal": "Stay alive on the city streets by moving, jumping, swinging, and punching nearby enemies; the visible city and status bar show you are in play.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2511,
+          "label": "Spider-Man runs across a rooftop with a gunman behind him."
+        }
+      ]
+    },
+    {
+      "id": "batman-chaos-in-gotham",
+      "content": "roms/Batman - Chaos in Gotham (USA).gbc.zst",
+      "recording": "recordings/batman-chaos-in-gotham.rfr",
+      "goal": "Stay alive in the opening street stage: walk to a safe spot near a visible thug or breakable object, then interact with a batarang or melee attack without taking damage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3627,
+          "label": "Batman runs past the police car beneath a gunman."
+        }
+      ]
+    },
+    {
+      "id": "tomb-raider",
+      "content": "roms/Tomb Raider (USA, Europe) (En,Fr,De,Es,It).gbc.zst",
+      "recording": "recordings/tomb-raider.rfr",
+      "goal": "Move Lara safely around this first room: keep her on solid ground and press a! near a ledge or enemy-free spot to grab or interact.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2759,
+          "label": "Lara runs past hanging vines on the stone platform."
+        }
+      ]
+    },
+    {
+      "id": "earthworm-jim",
+      "content": "roms/Earthworm Jim - Menace 2 the Galaxy (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/earthworm-jim.rfr",
+      "goal": "Run through the junkyard shooting enemies and jumping over obstacles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5565,
+          "label": "Jim is airborne at the fence to the right of the trash can."
+        }
+      ]
+    },
+    {
+      "id": "commander-keen",
+      "content": "roms/Commander Keen (USA, Europe).gbc.zst",
+      "recording": "recordings/commander-keen.rfr",
+      "goal": "Move Keen around safely, use a nearby switch or teleporter, and stun enemies with b! to stay alive and interact.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2263,
+          "label": "Keen crosses to the left side of the circular platform."
+        }
+      ]
+    },
+    {
+      "id": "conkers-pocket-tales",
+      "content": "roms/Conker's Pocket Tales (USA, Europe) (En,Fr,De) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/conkers-pocket-tales.rfr",
+      "goal": "Move Conker around the first map.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6720,
+          "label": "Conker is moving along the wooden wall beside the armchair."
+        }
+      ]
+    },
+    {
+      "id": "grand-theft-auto",
+      "content": "roms/Grand Theft Auto (USA) (GB Compatible).gbc.zst",
+      "recording": "recordings/grand-theft-auto.rfr",
+      "goal": "Stay alive in the city: explore on foot, grab a nearby car, and practice driving or entering it.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3813,
+          "label": "The character walks along the sidewalk beside the blue building."
+        }
+      ]
+    },
+    {
+      "id": "aliens-thanatos-encounter",
+      "content": "roms/Aliens - Thanatos Encounter (USA, Europe).gbc.zst",
+      "recording": "recordings/aliens-thanatos-encounter.rfr",
+      "goal": "In the first room, move the marine around the docks and fire at a nearby alien while keeping space to back off; interact and survive in this visible area.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3131,
+          "label": "The marine moves along the lower edge of the corridor."
+        }
+      ]
+    },
+    {
+      "id": "project-s-11",
+      "content": "roms/Project S-11 (USA).gbc.zst",
+      "recording": "recordings/project-s-11.rfr",
+      "goal": "Keep the S-11 alive: steer left or right and hold b! so your shots strike the visibly approaching enemy formations while you avoid their fire.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2759,
+          "label": "The ship fires up the screen beside an explosion."
+        }
+      ]
+    },
+    {
+      "id": "swiv",
+      "content": "roms/SWiV (Europe) (En,Fr,De,Es,It).gbc.zst",
+      "recording": "recordings/swiv.rfr",
+      "goal": "Stay alive by avoiding enemies and hazards such as swamp water and electrical ground; attack when needed and interact with switches, doors, and movable objects.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3193,
+          "label": "The helicopter flies past two tanks."
+        }
+      ]
+    },
+    {
+      "id": "duke-nukem",
+      "content": "roms/Duke Nukem (USA) (En,Fr,De,Es,It).gbc.zst",
+      "recording": "recordings/duke-nukem.rfr",
+      "goal": "Keep Duke alive in the nearby playable area by moving or jumping clear of visible hazards and enemies while firing back with b!.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2604,
+          "label": "Duke advances past the barred door toward a green enemy."
+        }
+      ]
+    },
+    {
+      "id": "battletanx",
+      "content": "roms/BattleTanx (USA).gbc.zst",
+      "recording": "recordings/battletanx.rfr",
+      "goal": "Keep your tank moving and fire at nearby enemies to stay alive; collect visible power-ups and use them to survive the fight.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2759,
+          "label": "The blue tank turns diagonally across the street."
+        }
+      ]
+    },
+    {
+      "id": "mortal-kombat-4",
+      "content": "roms/Mortal Kombat 4 (USA, Europe) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/mortal-kombat-4.rfr",
+      "goal": "Stay on the arena floor by moving, blocking, punching and kicking so your fighter keeps control while the clock runs.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2759,
+          "label": "The red fighter strikes the blue fighter at close range."
+        }
+      ]
+    },
+    {
+      "id": "ready-2-rumble-boxing",
+      "content": "roms/Ready 2 Rumble Boxing (USA) (Rumble Version).gbc.zst",
+      "recording": "recordings/ready-2-rumble-boxing.rfr",
+      "goal": "Box against an opponent and land punches.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6720,
+          "label": "The boxers exchange punches at the left ropes with 20 seconds on the clock."
+        }
+      ]
+    },
+    {
+      "id": "star-wars-episode-i-racer",
+      "content": "roms/Star Wars Episode I - Racer (USA, Europe) (Rumble Version).gbc.zst",
+      "recording": "recordings/star-wars-episode-i-racer.rfr",
+      "goal": "Stay alive in the race: keep on the track, avoid hazards and the rival's podracer, and watch your engine status and power.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2387,
+          "label": "The pod swings diagonally across the sandy track."
+        }
+      ]
+    },
+    {
+      "id": "colin-mcrae-rally",
+      "content": "roms/Colin McRae Rally (Europe).gbc.zst",
+      "recording": "recordings/colin-mcrae-rally.rfr",
+      "goal": "Stay on the road near the start: tap a and b to keep the car alive and moving, steering around roadside obstacles while interacting with the stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2759,
+          "label": "The rally car runs onto the grass beside the road."
+        }
+      ]
+    },
+    {
+      "id": "micro-machines-v3",
+      "content": "roms/Micro Machines V3 (USA, Europe).gbc.zst",
+      "recording": "recordings/micro-machines-v3.rfr",
+      "goal": "Keep your car on the visible tabletop track, steer around hazards and other cars, and stay near the leader so your car remains on screen.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3286,
+          "label": "The cars race along the straight with the checkered line behind them."
+        }
+      ]
+    },
+    {
+      "id": "mickeys-speedway-usa",
+      "content": "roms/Mickey's Speedway USA (USA, Europe) (En,Fr,De,Es).gbc.zst",
+      "recording": "recordings/mickeys-speedway-usa.rfr",
+      "goal": "Accelerate along the nearby visible course and steer; stay on the road to avoid hazards and interact with barrels for power-ups.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2108,
+          "label": "The kart crosses the checkered start line."
+        }
+      ]
+    },
+    {
+      "id": "road-rash",
+      "content": "roms/Road Rash (USA, Europe).gbc.zst",
+      "recording": "recordings/road-rash.rfr",
+      "goal": "Keep your rider moving upright on the road; steer around traffic, stay clear of the edge, and attack a nearby rival to stay alive and interact.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1209,
+          "label": "The bike reaches 99 mph on the highway."
+        }
+      ]
+    },
+    {
+      "id": "san-francisco-rush-2049",
+      "content": "roms/San Francisco Rush 2049 (USA, Europe).gbc.zst",
+      "recording": "recordings/san-francisco-rush-2049.rfr",
+      "goal": "Stay on the track by steering around corners while holding accelerate; keep moving so the course stays under your wheels and the car responds to your steering.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2356,
+          "label": "The pink car turns across a painted road arrow."
+        }
+      ]
+    },
+    {
+      "id": "motocross-maniacs-2",
+      "content": "roms/Motocross Maniacs 2 (USA).gbc.zst",
+      "recording": "recordings/motocross-maniacs-2.rfr",
+      "goal": "Stay alive by landing jumps and collecting fuel; use nitro and wheelies to interact with the course and keep riding.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1581,
+          "label": "The bike goes airborne over a dirt mound."
+        }
+      ]
+    },
+    {
+      "id": "tony-hawks-pro-skater-2",
+      "content": "roms/Tony Hawk's Pro Skater 2 (USA, Europe).gbc.zst",
+      "recording": "recordings/tony-hawks-pro-skater-2.rfr",
+      "goal": "Stay upright and keep moving: steer with left/right, slow down with b!, and ollie with a! to clear small gaps and keep the run going.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1953,
+          "label": "The skater grinds along a rail."
+        }
+      ]
+    },
+    {
+      "id": "dave-mirra-freestyle-bmx",
+      "content": "roms/Dave Mirra Freestyle BMX (USA, Europe).gbc.zst",
+      "recording": "recordings/dave-mirra-freestyle-bmx.rfr",
+      "goal": "Ride the bike across ramps and perform a jump.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5565,
+          "label": "The rider has crashed by the edge of the dirt track."
+        }
+      ]
+    },
+    {
+      "id": "boarder-zone",
+      "content": "roms/Boarder Zone (USA).gbc.zst",
+      "recording": "recordings/boarder-zone.rfr",
+      "goal": "Keep your boarder upright on the visible piste: steer around oncoming obstacles, jump or grab for style, and stay alive to keep playing.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3503,
+          "label": "The snowboarder carves past a course marker, spraying snow."
+        }
+      ]
+    },
+    {
+      "id": "nba-jam-2001",
+      "content": "roms/NBA Jam 2001 (USA, Europe).gbc.zst",
+      "recording": "recordings/nba-jam-2001.rfr",
+      "goal": "Stay on the court and react to the visible ball: move into open space, pass to your teammate, and shoot when near the hoop.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3131,
+          "label": "A blue player dribbles out of the painted area."
+        }
+      ]
+    },
+    {
+      "id": "nhl-2000",
+      "content": "roms/NHL 2000 (USA, Europe) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/nhl-2000.rfr",
+      "goal": "Skate from the faceoff and play the puck.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5883,
+          "label": "The skaters have moved down the rink to the goal mouth between the faceoff circles."
+        }
+      ]
+    },
+    {
+      "id": "fifa-2000",
+      "content": "roms/FIFA 2000 (USA, Europe) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/fifa-2000.rfr",
+      "goal": "Pass the ball and run toward the opposing goal.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5565,
+          "label": "The play has moved from the midfield circle to the touchline near the corner."
+        }
+      ]
+    },
+    {
+      "id": "espn-international-track-and-field",
+      "content": "roms/ESPN International Track & Field (USA).gbc.zst",
+      "recording": "recordings/espn-international-track-and-field.rfr",
+      "goal": "Choose an event that starts quickly, then stay in play by keeping up with its input cues and using start! only to pause safely.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2945,
+          "label": "The blue runner passes the 10-meter mark in the dash."
+        }
+      ]
+    },
+    {
+      "id": "pro-pool",
+      "content": "roms/Pro Pool (USA) (En,Fr,De).gbc.zst",
+      "recording": "recordings/pro-pool.rfr",
+      "goal": "Keep the match going from shot to shot: aim your cue at any visible ball, take the shot, and stay in the game by making a legal hit so play returns to your next turn.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1891,
+          "label": "Both balls roll across the table in the lag for break."
+        }
+      ]
+    },
+    {
+      "id": "dropzone",
+      "content": "roms/Dropzone (Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/dropzone.rfr",
+      "goal": "Stay alive on the surface as the jetpacked spaceman: hover, shoot aliens, and protect the nearby scientists you can see on screen.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3465,
+          "label": "The player fires rightward just above the rocky surface with a score of 80."
+        }
+      ]
+    },
+    {
+      "id": "magical-tetris-challenge",
+      "content": "roms/Magical Tetris Challenge (USA).gbc.zst",
+      "recording": "recordings/magical-tetris-challenge.rfr",
+      "goal": "Keep the falling stack alive and interact: clear completed lines before pieces reach the top.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4176,
+          "label": "Several pieces have settled on top of the cyan T in the left half of the well."
+        }
+      ]
+    },
+    {
+      "id": "pocket-bomberman",
+      "content": "roms/Pocket Bomberman (USA, Europe) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/pocket-bomberman.rfr",
+      "goal": "Move Bomberman around the visible starting platform and set a bomb to break nearby bricks, staying clear of the blast until it fades.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2739,
+          "label": "Bomberman has moved right from the waterfall to a bush on the lower platform."
+        }
+      ]
+    },
+    {
+      "id": "sgt-rock-on-the-frontline",
+      "content": "roms/Sgt. Rock - On the Frontline (USA).gbc.zst",
+      "recording": "recordings/sgt-rock-on-the-frontline.rfr",
+      "goal": "Stay alive in the top-down firefight by moving behind cover and returning fire; keep some space from enemies and avoid standing still in the open.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4176,
+          "label": "The soldier has advanced up the path toward another soldier beside a tree."
+        }
+      ]
+    },
+    {
+      "id": "wacky-races",
+      "content": "roms/Wacky Races (USA) (En,Fr,Es).gbc.zst",
+      "recording": "recordings/wacky-races.rfr",
+      "goal": "Stay on the track by steering and accelerating gently, avoiding hazards and staying inside the road boundaries so your vehicle remains alive and responsive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4176,
+          "label": "The car has left the dirt road and reached a bridge over water."
+        }
+      ]
+    },
+    {
+      "id": "burgertime-in-bedrock",
+      "content": "roms/Flintstones, The - Burgertime in Bedrock (USA).gbc.zst",
+      "recording": "recordings/burgertime-in-bedrock.rfr",
+      "goal": "Climb ladders and drop an ingredient.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5565,
+          "label": "The player has reached the center of the middle walkway with burger layers below."
+        }
+      ]
+    },
+    {
+      "id": "hot-wheels-stunt-track-driver",
+      "content": "roms/Hot Wheels - Stunt Track Driver (USA, Europe) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/hot-wheels-stunt-track-driver.rfr",
+      "goal": "Drive a car across ramps.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5565,
+          "label": "The car is climbing the orange ramp over the water."
+        }
+      ]
+    },
+    {
+      "id": "international-karate-2000",
+      "content": "roms/International Karate 2000 (Europe).gbc.zst",
+      "recording": "recordings/international-karate-2000.rfr",
+      "goal": "Move up to the opponent and land kicks.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4620,
+          "label": "The red fighter leaps above the opponent in white in front of the statue."
+        }
+      ]
+    },
+    {
+      "id": "puchi-carat",
+      "content": "roms/Puchi Carat (Europe) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/puchi-carat.rfr",
+      "goal": "Smash the gems with the ball.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4389,
+          "label": "The paddle has moved to the right with just a few clusters of gems remaining."
+        }
+      ]
+    },
+    {
+      "id": "snoopy-tennis",
+      "content": "roms/Snoopy Tennis (USA) (En,Fr,Es).gbc.zst",
+      "recording": "recordings/snoopy-tennis.rfr",
+      "goal": "Serve and return a shot on court.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6720,
+          "label": "The ball is over the far side of the net and the near player has moved left."
+        }
+      ]
+    },
+    {
+      "id": "ms-pac-man",
+      "content": "roms/Ms. Pac-Man - Special Color Edition (USA) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/ms-pac-man.rfr",
+      "goal": "Keep Ms. Pac-Man alive while visibly steering her left, right, up and down through the maze to eat nearby dots.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2739,
+          "label": "Ms. Pac-Man is moving through the upper right passage with ghosts close behind."
+        }
+      ]
+    },
+    {
+      "id": "pocket-puyo-puyo-sun",
+      "content": "roms/Pocket Puyo Puyo Sun (Japan) (SGB Enhanced) (GB Compatible).gbc.zst",
+      "recording": "recordings/pocket-puyo-puyo-sun.rfr",
+      "goal": "Keep the field alive by guiding and rotating each falling Puyo pair so same-color Puyo touch, then clear groups to open space for the next pair.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4176,
+          "label": "Several pairs have stacked up in the left well opposite the skeleton."
+        }
+      ]
+    },
+    {
+      "id": "return-of-the-ninja",
+      "content": "roms/Return of the Ninja (USA).gbc.zst",
+      "recording": "recordings/return-of-the-ninja.rfr",
+      "goal": "Move along the opening village street while staying clear of fire, and keep your health so you can keep walking and rescue villagers.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3465,
+          "label": "The ninja has climbed the tall pole above the houses."
+        }
+      ]
+    },
+    {
+      "id": "daffy-duck",
+      "content": "roms/Daffy Duck - Fowl Play (USA, Europe) (GB Compatible).gbc.zst",
+      "recording": "recordings/daffy-duck.rfr",
+      "goal": "Keep Daffy's energy meter up by grabbing food, sidestep traps and foes, and use timed dynamite to clear the way while staying alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3465,
+          "label": "Daffy has moved toward the stack of boxes with an enemy perched on top."
+        }
+      ]
+    },
+    {
+      "id": "cruisn-exotica",
+      "content": "roms/Cruis'n Exotica (USA).gbc.zst",
+      "recording": "recordings/cruisn-exotica.rfr",
+      "goal": "Drive through bends past other cars.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6720,
+          "label": "The blue car has driven onto the grass beside a yellow car at over 200."
+        }
+      ]
+    },
+    {
+      "id": "rainbow-islands",
+      "content": "roms/Rainbow Islands (Europe) (En,Fr,De,Es,It).gbc.zst",
+      "recording": "recordings/rainbow-islands.rfr",
+      "goal": "Jump onto higher platforms and attack enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5883,
+          "label": "The player has jumped onto the middle platform below a green enemy."
+        }
+      ]
+    }
+  ]
+}

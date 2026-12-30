@@ -182,7 +182,7 @@ fn main() -> Result<(), CoreError> {
         let mut frames = 0;
         for route in read_workload(std::io::stdin().lock())? {
             let name = format!("{}/{}", route.suite, route.id);
-            let (rom, script) = route.load(inputs::resolve_zip(&route.content_id))?;
+            let (rom, script) = route.load(inputs::resolve_archive(&route.content_id))?;
             inputs::check_model(GameBoy::load(Content::Bytes(&rom))?.model(), &route.mode)?;
             total += measure(mode, &name, &rom, Inputs::Replay(&script))?;
             frames += script.len();
@@ -243,6 +243,26 @@ fn identity(bytes: &[u8]) -> String {
 }
 
 #[test]
+fn shared_cartridge_uses_the_original_name_and_bounded_zstd_decoder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.gb.zst");
+    // printf cartridge | zstd -q -c --stream-size=9
+    let frame = b"\x28\xb5\x2f\xfd\x24\x09\x49\x00\x00cartridge\x2d\xa9\x62\xd2";
+    std::fs::write(&path, frame).unwrap();
+    let id = identity(b"cartridge");
+    assert_eq!(
+        inputs::resolve_archive(&id)(&path).unwrap(),
+        ("test.gb".into(), b"cartridge".to_vec())
+    );
+    // Only the header: reject 8 MiB + 1 before attempting to read blocks.
+    std::fs::write(&path, b"\x28\xb5\x2f\xfd\xa0\x01\x00\x80\x00").unwrap();
+    assert_eq!(
+        inputs::resolve_archive(&id)(&path).unwrap_err().to_string(),
+        "cartridge exceeds 8 MiB"
+    );
+}
+
+#[test]
 fn replay_rejects_ambiguous_archives_instead_of_guessing_a_member() {
     use std::io::Write;
     use zip::{ZipWriter, write::SimpleFileOptions};
@@ -253,7 +273,7 @@ fn replay_rejects_ambiguous_archives_instead_of_guessing_a_member() {
         zip.write_all(b"cartridge").unwrap();
     }
     zip.finish().unwrap();
-    assert!(inputs::resolve_zip(&identity(b"cartridge"))(file.path()).is_err());
+    assert!(inputs::resolve_archive(&identity(b"cartridge"))(file.path()).is_err());
 }
 
 #[test]
@@ -275,10 +295,10 @@ fn replay_rejects_oversized_cartridge_entries() {
     zip.write_all(&large).unwrap();
     zip.finish().unwrap();
     assert_eq!(
-        inputs::resolve_zip(&identity(b"cartridge"))(file.path()).unwrap(),
+        inputs::resolve_archive(&identity(b"cartridge"))(file.path()).unwrap(),
         ("small.gb".into(), b"cartridge".to_vec())
     );
-    assert!(inputs::resolve_zip(&identity(&large))(file.path()).is_err());
+    assert!(inputs::resolve_archive(&identity(&large))(file.path()).is_err());
 }
 
 #[test]
@@ -323,12 +343,22 @@ fn replay_samples_player_one_from_the_first_frame_and_checks_the_workload() {
     let mut route = read_workload(data.to_string().as_bytes())
         .unwrap()
         .remove(0);
-    let (_, inputs) = route.load(inputs::resolve_zip(&route.content_id)).unwrap();
+    let (_, inputs) = route
+        .load(inputs::resolve_archive(&route.content_id))
+        .unwrap();
     route.frames += 1;
-    assert!(route.load(inputs::resolve_zip(&route.content_id)).is_err());
+    assert!(
+        route
+            .load(inputs::resolve_archive(&route.content_id))
+            .is_err()
+    );
     route.frames -= 1;
     route.recording_checksum = "0".repeat(64);
-    assert!(route.load(inputs::resolve_zip(&route.content_id)).is_err());
+    assert!(
+        route
+            .load(inputs::resolve_archive(&route.content_id))
+            .is_err()
+    );
     let run = |frames: &[Frame]| {
         bench::run::<GameBoy>("buttons", Content::Bytes(&rom), Inputs::Replay(frames))
             .unwrap()

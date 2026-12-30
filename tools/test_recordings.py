@@ -24,6 +24,19 @@ class GameplayCoverage(unittest.TestCase):
                 else:
                     self.assertEqual(sum(bool(case.get('fast')) for case in cases), 2)
 
+    def test_shared_recordings_are_full_acceptance_suites(self):
+        project = tomllib.loads((ROOT / 'retroflux.toml').read_text())
+        for name, mode in [('shared-gb', 'dmg'), ('shared-gbc', 'cgb')]:
+            with self.subTest(suite=name):
+                suite = project['suites'][name]
+                self.assertEqual(suite['group'], 'acceptance')
+                self.assertEqual(suite['mode'], mode)
+                cases = json.loads((ROOT / suite['plan']).read_bytes())['cases']
+                self.assertEqual(len(cases), 100)
+                self.assertEqual(len({case['id'] for case in cases}), len(cases))
+                self.assertEqual({case['compare'] for case in cases}, {'video,audio,av'})
+                self.assertEqual(sum(bool(case.get('fast')) for case in cases), 1)
+
     def test_candidate_profiles_match_frozen_tas_options(self):
         project = tomllib.loads((ROOT / 'retroflux.toml').read_text())
         for name in ('tas-gb', 'tas-gb-pad', 'tas-gbc', 'tas-gbc-agb'):

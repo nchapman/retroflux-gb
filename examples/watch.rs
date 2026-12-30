@@ -18,7 +18,7 @@ fn report(input: impl Read, offset: u64, through: u64) -> Result<Value, CoreErro
     if !(1..=route.frames).contains(&through) {
         return Err("through must be in 1..=route frames".into());
     }
-    let (rom, frames) = route.load(inputs::resolve_zip(&route.content_id))?;
+    let (rom, frames) = route.load(inputs::resolve_archive(&route.content_id))?;
     inputs::check_model(GameBoy::load(Content::Bytes(&rom))?.model(), &route.mode)?;
     let mut session = NativeSession::<GameBoy>::load(Content::Bytes(&rom))?;
     if !session.rtc().is_empty() {

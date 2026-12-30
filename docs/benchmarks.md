@@ -5,7 +5,7 @@ Compare a **trusted local commit** (A) with the current worktree, including unco
 ```sh
 mise run bench:compare -- HEAD
 mise run bench:compare -- HEAD~1 --pairs 6 --windows
-mise run lab:workload -- --case tetris | mise run bench:compare -- HEAD --workload
+mise run lab:workload -- --suite v1 --case tetris | mise run bench:compare -- HEAD --workload
 ```
 
 The task runs the pinned Lab’s `bench-compare` with `--source examples/support/workload.rs --weighted` (Python 3.9+, Git, tar and the project Rust toolchain). By default it uses five generated cartridges and no game files. Only the default JSON run includes `DMG CPU CB arithmetic`, which rotates and swaps register values between arithmetic operations and writes the results to WRAM. The optional synthetic modes retain the original four probes.
@@ -24,11 +24,11 @@ mise run lab:workload -- --group compatibility --fast | mise run bench -- --work
 
 Lab selects frozen cases (default: acceptance) and verifies the pins, lock,
 recordings and cartridge bytes without loading cores. Live RTC cases are
-ineligible. Each trial reopens the selected ZIP member or raw cartridge and
+ineligible. Each trial reopens the selected ZIP member, `.zst` file or raw cartridge and
 recording, rechecks identities and frame count, and runs the default SDK
 configuration. Non-default candidate options are rejected. Paired runs reuse
 the same JSON bytes. Both revisions must provide the harness dependencies,
-including the shared `retroflux_test_host::bench` and `workload` APIs. Use a base with the new SDK; old TSV-era manifests cannot build this harness.
+including the shared `retroflux_test_host::bench` and `workload` APIs. Use a base whose root dev-dependencies include `retroflux-libretro` for bounded archive decoding. Older manifests cannot build this harness.
 
 The runner exports the commit with `git archive`, uses **today's `examples/bench.rs` and `examples/support/workload.rs` on both sides**, and builds both with `cargo build --locked --release` in separate temporary target directories. It doesn't switch branches, add worktrees, stage files or patch the checkout. Use revisions compatible with the current harness; each uses its own manifest and lockfile. Cargo may fetch missing dependencies and execute build scripts. Keep the machine idle and sources unchanged during a run. Record the printed base hash, worktree changes, toolchain, hardware, suite and options when sharing results.
 

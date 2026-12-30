@@ -58,9 +58,8 @@ Start with the [quality guide](docs/quality.md) for setup, CI, coverage, depende
 
 Cargo fetches the Retroflux crates from the Git revision pinned in the
 [workspace](Cargo.toml). Neither `check` nor `bench` needs a sibling checkout.
-For `verify`, use `../retroflux` to provision the [oracle and CLIs](#pin-the-experiment)
-and the [local sample](#regression-gates). The [gameplay
-setup](suites/gameplay/setup.md) is separate.
+For `verify`, use `../retroflux` to provision the [oracle and CLIs](#pin-the-experiment), the [local sample](#regression-gates) and the [gameplay
+inputs](suites/gameplay/setup.md).
 
 ```sh
 mise trust
@@ -71,10 +70,10 @@ mise run check     # Rust and Python checks; no ROMs
 mise run bench     # release SDK timing and digests; synthetic workloads, no ROMs
 mise run lab -- suite bench --suite v1 # release export on six pinned DMG routes
 mise run stats     # untimed hardware work counts; needs local 15-game sample
-mise run verify    # check, oracle probes, local sample and native/export parity
+mise run verify    # check, oracle probes, sample, export parity and frozen gameplay
 mise run compare   # generated DMG, CGB and battery probes; no private games
-mise run lab -- suite run --fast  # four acceptance routes
-mise run verify:full              # acceptance doctor, both locks, transitions and saves
+mise run lab -- suite run --fast  # six acceptance routes
+mise run verify:full              # acceptance doctor, all four locks, transitions and saves
 mise run verify:tas               # optional profile-matched diagnostics
 ```
 
@@ -197,11 +196,11 @@ checked at load (frame 0) and after each step.
 
 For the [reviewed gameplay suite](suites/gameplay/README.md), use
 `mise run lab -- suite run --fast` during development, `mise run lab -- verify` for
-both release locks or `mise run lab -- suite run --case super-mario-land` for one route.
+all acceptance locks or `mise run lab -- suite run --suite v1 --case super-mario-land` for one route.
 The first run caught five mismatches despite the shorter probes matching.
 The [DMG v1 results](suites/gameplay/history.md#matching-baseline) cover 18,848
 recorded frames with exact video, stereo audio, WRAM and AV metadata. These
-comparisons run separately from `check` and `verify`. A fast or single-case
+comparisons are part of `verify`, not `check`. A fast or single-case
 run cannot substitute for either full v1 lock.
 
 For additional interactive coverage, [record inputs](https://github.com/nchapman/retroflux/blob/main/docs/recordings.md)
@@ -283,7 +282,7 @@ own export, not as part of the upstream comparison.
 
 ## Regression policy
 
-After each isolated fix, rerun the affected cases, both full acceptance locks and
+After each isolated fix, rerun the affected cases, all four acceptance locks and
 integration gates. Never drop a failing channel or change a lock to hide a
 mismatch. Track release work in the [roadmap](ROADMAP.md) and record
 diagnoses with their [reproduction steps](docs/investigations/cgb-parity.md).
