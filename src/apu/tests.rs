@@ -713,6 +713,25 @@ fn the_full_pending_queue_round_trips_in_order() {
 }
 
 #[test]
+fn unused_pcm_slots_are_ignored_on_load_and_zeroed_on_save() {
+    let mut apu = powered();
+    apu.samples.push_latest([-2, 0x1234]);
+    let mut bytes = vec![0xff; Apu::STATE_BYTES];
+    apu.save(&mut Writer::new(&mut bytes));
+    let count = Apu::STATE_BYTES - Apu::QUEUE_BYTES - u16::SIZE;
+    let (header, padding) = bytes[count..].split_at_mut(6);
+    assert_eq!(header, [1, 0, 0xfe, 0xff, 0x34, 0x12]);
+    assert!(padding.iter().all(|&b| b == 0));
+
+    padding.fill(0xaa);
+    let mut restored = powered();
+    restored.load(&mut Reader::new(&bytes)).unwrap();
+    assert_eq!(restored.samples, apu.samples);
+    restored.save(&mut Writer::new(&mut bytes));
+    assert!(bytes[count + 6..].iter().all(|&b| b == 0));
+}
+
+#[test]
 fn an_oversized_pending_queue_is_rejected() {
     let mut bytes = vec![0; Apu::STATE_BYTES];
     powered().save(&mut Writer::new(&mut bytes));

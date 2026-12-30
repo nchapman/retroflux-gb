@@ -77,6 +77,10 @@ impl<'a> Writer<'a> {
         self.0.bytes(values).expect("state buffer too small");
     }
 
+    pub fn put_zeros(&mut self, count: usize) {
+        self.0.zeros(count).expect("state buffer too small");
+    }
+
     pub fn position(&self) -> usize {
         self.0.position()
     }

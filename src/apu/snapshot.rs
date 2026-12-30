@@ -18,7 +18,7 @@ impl Apu {
         + u16::SIZE
         + Self::QUEUE_BYTES;
 
-    const SAMPLE_BYTES: usize = 2 * i16::SIZE;
+    const SAMPLE_BYTES: usize = <[i16; 2]>::SIZE;
     pub(super) const QUEUE_BYTES: usize = MAX_QUEUED_SAMPLES * Self::SAMPLE_BYTES;
     const PULSE_BYTES: usize = 2 * u16::SIZE + 5 * u8::SIZE + u32::SIZE + 4 * bool::SIZE;
     const WAVE_BYTES: usize = u16::SIZE + 4 * u8::SIZE + u32::SIZE + u64::SIZE + 2 * bool::SIZE;
@@ -65,12 +65,10 @@ impl Apu {
         // A frame can overshoot by a sample, and run_cycles can leave the
         // entire queue pending. Store FIFO order, not the deque's layout.
         writer.put(self.samples.len() as u16);
-        for &[left, right] in self.samples.iter() {
-            writer.put(left);
-            writer.put(right);
+        for &pair in self.samples.iter() {
+            writer.put(pair);
         }
-        const EMPTY: [u8; Apu::QUEUE_BYTES] = [0; Apu::QUEUE_BYTES];
-        writer.put_slice(&EMPTY[self.samples.len() * Self::SAMPLE_BYTES..]);
+        writer.put_zeros((MAX_QUEUED_SAMPLES - self.samples.len()) * Self::SAMPLE_BYTES);
     }
 
     fn save_pulse(pulse: &Pulse, writer: &mut Writer<'_>) {
@@ -194,7 +192,7 @@ impl Apu {
         }
         self.samples.clear();
         for _ in 0..pending {
-            self.samples.push_latest([reader.get()?, reader.get()?]);
+            self.samples.push_latest(reader.get()?);
         }
         reader.get_slice((MAX_QUEUED_SAMPLES - pending) * Self::SAMPLE_BYTES)?;
         Ok(())
