@@ -26,7 +26,7 @@ check Clippy cargo clippy --version
 check rustfmt cargo fmt --version
 check 'Python 3.11+ (tool tests and audit)' python3 -c 'import tomllib'
 if [ "$(uname -s)" = Linux ]; then
-    check 'ALSA and udev development packages' pkg-config --exists alsa libudev
+    check 'udev development package' pkg-config --exists libudev
 fi
 
 if [ "${1:-}" != --release ]; then required=no; fi

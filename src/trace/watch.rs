@@ -59,13 +59,15 @@ impl ObservedEmulator<Watch> for GameBoy {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use retroflux_sdk::Content;
+    use retroflux_sdk::{Content, Load};
 
     #[test]
     fn contention_redirects_writes_and_interrupt_pushes_have_no_instruction_pc() {
         let mut rom = vec![0; 32768];
         rom[0x14d] = 0xe7;
-        let mut gb = GameBoy::load(Content::Bytes(&rom)).unwrap();
+        let mut gb = Load::content(Content::Bytes(&rom))
+            .build::<GameBoy>()
+            .unwrap();
         let mut watch = Watch::new(gb.regions()[0].location(5).unwrap());
         watch.begin_frame();
         gb.bus.watch = Some(watch);

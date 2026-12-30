@@ -4,28 +4,16 @@
 #[path = "support/workload.rs"]
 mod inputs;
 
-use retroflux_core::{Host, Session};
 use retroflux_gb::GameBoy;
-use retroflux_sdk::{Content, CoreError, Emulator, NativeSession, Step};
-use retroflux_test_host::{
-    AudioCount, LatestAv, VideoCount,
-    bench::{self, Inputs},
-};
+use retroflux_sdk::{Content, CoreError, Load, NativeSession, Step};
+use retroflux_test_host::profile as worker;
+use retroflux_test_host::{CountingHost, TestHost, bench};
 use retroflux_trace::recording::Frame;
 use serde_json::{Value, json};
 use std::{
-    io::{self, BufRead, Read, Write},
+    io::{self, BufRead, Write},
     ops::Range,
 };
-
-fn window(first: usize, frames: usize, total: usize) -> Result<Range<usize>, CoreError> {
-    let start = first.checked_sub(1).ok_or("first frame must be positive")?;
-    let end = start.checked_add(frames).ok_or("frame window overflow")?;
-    if frames == 0 || end > total {
-        return Err("profile window outside recording".into());
-    }
-    Ok(start..end)
-}
 
 #[cfg(feature = "profile")]
 fn counters(work: retroflux_gb::stats::ExecutionStats) -> [(&'static str, u64); 20] {
@@ -60,16 +48,11 @@ fn counters(work: retroflux_gb::stats::ExecutionStats) -> [(&'static str, u64); 
 }
 
 fn observe(
-    content: Content<'_>,
+    session: NativeSession<GameBoy>,
     script: &[Frame],
     range: Range<usize>,
 ) -> Result<Value, CoreError> {
-    let mut session = NativeSession::<GameBoy>::load(content)?;
-    let (mut video, mut audio, mut av) = (
-        VideoCount::default(),
-        AudioCount::default(),
-        LatestAv::default(),
-    );
+    let mut player = TestHost::counting(session);
     #[cfg(feature = "profile")]
     let mut series: std::collections::BTreeMap<_, Vec<u64>> = counters(Default::default())
         .map(|(name, _)| (name, Vec::with_capacity(range.len())))
@@ -79,12 +62,8 @@ fn observe(
     let mut ns = Vec::with_capacity(range.len());
     for (index, mut frame) in script[..range.end].iter().copied().enumerate() {
         let measured = index >= range.start;
-        let mut host = std::hint::black_box(Host {
-            input: &mut frame,
-            video: &mut video,
-            audio: &mut audio,
-            av: &mut av,
-        });
+        let (session, host) = player.parts_with_input(&mut frame);
+        let mut host = std::hint::black_box(host);
         #[cfg(feature = "profile")]
         let step = if measured {
             let mut work = Default::default();
@@ -120,31 +99,9 @@ fn observe(
 
 // Lab uses positional windows for ordinary passes and a two-line handshake for sampling.
 fn arguments(args: &[&str]) -> Result<(usize, Option<usize>, Option<usize>), CoreError> {
-    match args {
-        [first] => Ok((first.parse()?, None, None)),
-        [first, frames] => Ok((first.parse()?, Some(frames.parse()?), None)),
-        [
-            "--mode",
-            "sample",
-            "--first",
-            first,
-            "--repeat",
-            repeat,
-            rest @ ..,
-        ] if !cfg!(feature = "profile") => {
-            let frames = match rest {
-                [] => None,
-                ["--frames", n] => Some(n.parse()?),
-                _ => return Err("expected optional --frames N".into()),
-            };
-            let repeat = repeat.parse()?;
-            if !(1..=1000).contains(&repeat) {
-                return Err("expected 1-1000 sample repetitions".into());
-            }
-            Ok((first.parse()?, frames, Some(repeat)))
-        }
-        _ => Err("expected FIRST [FRAMES] or Lab sample arguments".into()),
-    }
+    let (first, frames, repeat) = worker::positional(args, cfg!(feature = "profile"))?;
+    // Lab's positional-zero protocol uses 0 for the rest of the recording.
+    Ok((first, frames.filter(|&n| n != 0), repeat))
 }
 
 #[test]
@@ -161,63 +118,37 @@ fn sample_arguments_match_lab_protocol() {
     assert!(arguments(&args).is_err());
 }
 
-struct Player {
-    session: NativeSession<GameBoy>,
-    video: VideoCount,
-    audio: AudioCount,
-    av: LatestAv,
-}
-
-impl Player {
-    fn step(&mut self, mut input: Frame) -> Result<(), CoreError> {
-        let mut host = std::hint::black_box(Host {
-            input: &mut input,
-            video: &mut self.video,
-            audio: &mut self.audio,
-            av: &mut self.av,
-        });
-        if self.session.step(&mut host)? != Step::Continue {
-            return Err("unexpected shutdown during sampling".into());
-        }
-        Ok(())
+fn sample_step(player: &mut CountingHost<GameBoy>, mut frame: Frame) -> Result<(), CoreError> {
+    let (session, host) = player.parts_with_input(&mut frame);
+    if session.step(&mut std::hint::black_box(host))? != Step::Continue {
+        return Err("unexpected shutdown during sampling".into());
     }
+    Ok(())
 }
 
 // Lab recognizes this non-generic symbol even without a Rust demangler.
 #[inline(never)]
-fn profile_window(player: &mut Player, frames: &[Frame]) -> Result<(), CoreError> {
+fn profile_window(player: &mut CountingHost<GameBoy>, frames: &[Frame]) -> Result<(), CoreError> {
     for &frame in frames {
-        player.step(frame)?;
+        sample_step(player, frame)?;
     }
     Ok(())
 }
 
 fn sample(
     stdin: &mut impl BufRead,
-    content: Content<'_>,
+    load: Load<'_>,
     frames: &[Frame],
     skip: usize,
     repeat: usize,
 ) -> Result<(), CoreError> {
-    println!("READY");
-    io::stdout().flush()?;
-    if stdin.fill_buf()?.first() != Some(&b'\n') {
-        return Err("missing sampler acknowledgement".into());
-    }
-    for _ in 0..repeat {
-        let mut player = Player {
-            session: NativeSession::<GameBoy>::load(content)?,
-            video: VideoCount::default(),
-            audio: AudioCount::default(),
-            av: LatestAv::default(),
-        };
+    worker::sample(stdin, io::stdout().lock(), repeat, frames.len(), |_| {
+        let mut player = TestHost::<GameBoy>::load_counting(load)?;
         for &frame in &frames[..skip] {
-            player.step(frame)?;
+            sample_step(&mut player, frame)?;
         }
-        profile_window(&mut player, &frames[skip..])?;
-    }
-    println!("DONE");
-    Ok(())
+        profile_window(&mut player, &frames[skip..])
+    })
 }
 
 fn main() -> Result<(), CoreError> {
@@ -225,15 +156,7 @@ fn main() -> Result<(), CoreError> {
     let (first, frames, repeat) = arguments(&args.iter().map(String::as_str).collect::<Vec<_>>())?;
     let mut stdin = io::stdin().lock();
     let routes = if repeat.is_some() {
-        // Leave the sampler's acknowledgement on stdin for the READY handshake.
-        let mut line = Vec::new();
-        stdin
-            .by_ref()
-            .take(inputs::LIMITS.max_json + 1)
-            .read_until(b'\n', &mut line)?;
-        if line.last() != Some(&b'\n') {
-            return Err("missing sample workload line".into());
-        }
+        let line = worker::workload_line(&mut stdin, inputs::LIMITS.max_json)?;
         let routes = inputs::read(&line[..])?;
         if routes.len() != 1 {
             return Err("sample requires one route".into());
@@ -243,30 +166,19 @@ fn main() -> Result<(), CoreError> {
         inputs::read(&mut stdin)?
     };
     for route in routes {
-        let (rom, script) = route.load(inputs::resolve_archive(&route.content_id))?;
-        let content = Content::Bytes(&rom);
-        inputs::check_model(GameBoy::load(content)?.model(), &route.mode)?;
-        let frames = frames.unwrap_or(0);
-        let count = if frames == 0 {
-            script.len().saturating_sub(first.saturating_sub(1))
-        } else {
-            frames
-        };
-        let range = window(first, count, script.len())?;
+        let (rom, script) = route.load_member(inputs::read_member)?;
+        let load = Load::content(Content::Bytes(&rom));
+        let range = worker::window(first, frames, script.len())?;
         if let Some(repeat) = repeat {
-            return sample(
-                &mut stdin,
-                content,
-                &script[..range.end],
-                range.start,
-                repeat,
-            );
+            inputs::check_model(load.build::<GameBoy>()?.model(), &route.mode)?;
+            return sample(&mut stdin, load, &script[..range.end], range.start, repeat);
         }
-        let mut row = observe(content, &script, range)?;
+        let (session, model) = NativeSession::load_with_metadata(load, GameBoy::model)?;
+        inputs::check_model(model, &route.mode)?;
+        let mut row = observe(session, &script, range)?;
         let name = format!("{}/{}", route.suite, route.id);
-        // The pinned host exposes its full replay digest through bench::run only.
-        // Discard its timing results in both builds; hash the full route, not the window.
-        let digest = bench::run::<GameBoy>(&name, content, Inputs::Replay(&script))?.digest;
+        // Hash the full route, not just the measured window.
+        let digest = bench::replay_digest::<GameBoy>(&name, load, &script)?;
         row["digest"] = json!(digest);
         row["name"] = json!(name);
         row["first"] = json!(first);

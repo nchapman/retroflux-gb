@@ -24,11 +24,11 @@ mise run lab:workload -- --group compatibility --fast | mise run bench -- --work
 
 Lab selects frozen cases (default: acceptance) and verifies the pins, lock,
 recordings and cartridge bytes without loading cores. Live RTC cases are
-ineligible. Each trial reopens the selected ZIP member, `.zst` file or raw cartridge and
+ineligible. Each trial reopens the named ZIP, 7z or `.zst` member or raw cartridge and
 recording, rechecks identities and frame count, and runs the default SDK
 configuration. The suites' two raw-color options are ignored because they only recolor finished frames; other candidate options are rejected. Paired runs reuse
 the same JSON bytes. Both revisions must provide the harness dependencies,
-including the shared `retroflux_test_host::bench` and `workload` APIs. Use a base whose root dev-dependencies include `retroflux-libretro` for bounded archive decoding. Older manifests cannot build this harness.
+including the shared `retroflux_test_host::bench` and `workload` APIs. Use a base whose root dev-dependencies include `retroflux-libretro` with `read_archive_member_exact` for bounded archive decoding. Older manifests cannot build this harness.
 
 The runner exports the commit with `git archive`, uses **today's `examples/bench.rs` and `examples/support/workload.rs` on both sides**, and builds both with `cargo build --locked --release` in separate temporary target directories. It doesn't switch branches, add worktrees, stage files or patch the checkout. Use revisions compatible with the current harness; each uses its own manifest and lockfile. Cargo may fetch missing dependencies and execute build scripts. Keep the machine idle and sources unchanged during a run. Record the printed base hash, worktree changes, toolchain, hardware, suite and options when sharing results.
 

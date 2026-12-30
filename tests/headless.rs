@@ -3,7 +3,7 @@
 //! raw cycle budgets do not perform those host operations.
 
 use retroflux_gb::{DMG_SHADES, DOTS_PER_FRAME, GameBoy, Model, ModelPreference, StateError};
-use retroflux_sdk::{Content, Step};
+use retroflux_sdk::{Content, Load, Step};
 use retroflux_test_host::TestHost;
 
 type Host = TestHost<GameBoy>;
@@ -46,6 +46,51 @@ fn long_lcd_restart_loop_reaches_the_first_blit_before_repaying_duplicates() {
     assert_eq!(host.audio.samples().len(), 3562);
     host.run_frames(1).unwrap();
     assert!(host.audio.samples().len() > 3562);
+}
+
+#[test]
+fn repeated_video_retries_only_the_unconfirmed_motor_at_the_last_strength() {
+    use retroflux_sdk::{AvInfo, NativeSession, RumbleMotor, host::AvSink};
+    use retroflux_test_host::{AudioCount, VideoCount};
+
+    #[derive(Default)]
+    struct Motors(Vec<(RumbleMotor, u16)>);
+    impl AvSink for Motors {
+        fn configure(&mut self, _: AvInfo) -> bool {
+            true
+        }
+        fn supports_rumble(&self) -> bool {
+            true
+        }
+        fn set_rumble(&mut self, _: u32, motor: RumbleMotor, strength: u16) -> bool {
+            self.0.push((motor, strength));
+            motor == RumbleMotor::Weak
+        }
+    }
+    let mut image = rom(0);
+    image[0x147] = 0x1c;
+    fix_header_checksum(&mut image);
+    let program = [
+        0x3e, 8, 0xea, 0, 0x40, // start the MBC5 motor
+        0x01, 0x88, 0x13, // force duplicates with the LCD restart loop
+        0xaf, 0xe0, 0x40, 0x3e, 0x91, 0xe0, 0x40, 0x0b, 0x78, 0xb1, 0x20, 0xf4, 0x18, 0xfe,
+    ];
+    image[0x100..0x100 + program.len()].copy_from_slice(&program);
+    let mut host = TestHost::from_session(
+        NativeSession::<GameBoy>::load(Content::Bytes(&image)).unwrap(),
+        VideoCount::default(),
+        AudioCount::default(),
+        Motors::default(),
+    );
+    host.run_frames(2).unwrap();
+    assert_eq!(
+        host.av.0,
+        [
+            (RumbleMotor::Weak, u16::MAX),
+            (RumbleMotor::Strong, u16::MAX),
+            (RumbleMotor::Strong, u16::MAX),
+        ]
+    );
 }
 
 #[test]
@@ -118,9 +163,10 @@ fn memory_views_show_all_physical_banks_without_mirrors() {
 #[test]
 fn memory_layout_uses_startup_options_and_stays_fixed_during_live_changes() {
     use retroflux_gb::MODEL_OPTION;
-    let mut host = load();
-    let session = host.session();
-    session.set_option(MODEL_OPTION, "CGB").unwrap();
+    let image = rom(0);
+    let load = Load::content(Content::Bytes(&image)).options(&[(MODEL_OPTION, "CGB")]);
+    let mut host = Host::load(load).unwrap();
+    let session = host.session_mut();
     assert_eq!(session.video_ram().len(), 16384);
     session.set_option(MODEL_OPTION, "DMG").unwrap();
     assert_eq!(session.system_ram().len(), 32768);
@@ -182,6 +228,8 @@ fn presents_the_post_boot_tile_map_and_dac_transient() {
     assert_eq!(host.video.presentations(), 8);
     let lcd = host.video.last_frame().unwrap();
     assert_eq!((lcd.width, lcd.height, lcd.pitch), (160, 144, 320));
+    assert_eq!(lcd.format, retroflux_sdk::PixelFormat::Rgb565);
+    assert_eq!(lcd.data.len(), 144 * 320);
     // The first set bit of tile 1 at map offset $1904.
     let (pixels, _) = lcd.data.as_chunks::<2>();
     assert_eq!(pixels[64 * 160 + 31], DMG_SHADES[0].to_le_bytes());
@@ -708,10 +756,9 @@ fn mbc3_readback_rom(model_flag: u8) -> Vec<u8> {
 fn mbc3_register_writes_are_visible_before_relatching() {
     for flag in [0, 0xc0] {
         let image = mbc3_readback_rom(flag);
-        let mut host = Host::load(Content::Bytes(&image)).unwrap();
-        host.session()
-            .set_option(retroflux_gb::RTC_OPTION, "Emulated")
-            .unwrap();
+        let load = Load::content(Content::Bytes(&image))
+            .options(&[(retroflux_gb::RTC_OPTION, "Emulated")]);
+        let mut host = Host::load(load).unwrap();
         host.run_frames(1).unwrap();
         // Pinned Gambatte, DMG and CGB, $C000..=$C00A.
         assert_eq!(
@@ -721,18 +768,22 @@ fn mbc3_register_writes_are_visible_before_relatching() {
     }
 }
 
+const TODAY: u64 = 1_700_000_000;
+
+fn fixed_host(rom: &[u8]) -> Host {
+    use retroflux_sdk::{FixedClock, SessionClock, UnixNanos};
+    let clock = SessionClock::new(FixedClock(UnixNanos(i128::from(TODAY) * 1_000_000_000)));
+    Host::load(Load::content(Content::Bytes(rom)).clock(&clock)).unwrap()
+}
+
 #[test]
-fn default_rtc_catches_up_before_latching_and_preserves_halted_saves() {
+fn fixed_wall_time_catches_up_before_latching_and_preserves_halted_saves() {
     let rom = working_rom(0x10, 2, true);
     for halt in [0, 0x40] {
-        let mut host = Host::load(Content::Bytes(&rom)).unwrap();
+        let mut host = fixed_host(&rom);
         let mut saved = [0; 16];
         saved[4] = halt;
-        let yesterday = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs()
-            - 86_400;
+        let yesterday = TODAY - 86_400;
         saved[10..14].copy_from_slice(&(yesterday as u32).to_le_bytes());
         saved[15] = 0x80 | (yesterday >> 32) as u8;
         host.restore_rtc(&saved).unwrap();
@@ -750,14 +801,10 @@ fn huc3_switches_clock_sources_without_restarting_the_live_calendar() {
     use retroflux_gb::RTC_OPTION;
 
     let rom = working_rom(0xfe, 2, false);
-    let mut host = Host::load(Content::Bytes(&rom)).unwrap();
+    let mut host = fixed_host(&rom);
     let mut saved = host.rtc().unwrap();
     assert_eq!(saved.len(), 264);
-    let yesterday = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        - 86_400;
+    let yesterday = TODAY - 86_400;
     saved[257..261].copy_from_slice(&(yesterday as u32).to_le_bytes());
     saved[261] = 0x80 | ((yesterday >> 32) as u8) << 3;
     host.restore_rtc(&saved).unwrap();
@@ -765,13 +812,21 @@ fn huc3_switches_clock_sources_without_restarting_the_live_calendar() {
     let live = host.rtc().unwrap();
     assert_eq!(live[0x13], 1, "live day counter");
     assert_eq!(live[0x03], 0, "latch unchanged");
-    host.session().set_option(RTC_OPTION, "Emulated").unwrap();
-    assert!(host.session().set_option(RTC_OPTION, "invalid").is_err());
+    host.session_mut()
+        .set_option(RTC_OPTION, "Emulated")
+        .unwrap();
+    assert!(
+        host.session_mut()
+            .set_option(RTC_OPTION, "invalid")
+            .is_err()
+    );
     host.run_frames(65).unwrap();
     let emulated = host.rtc().unwrap();
     assert_eq!(emulated[261] & 0x80, 0);
     assert_eq!(emulated[256], (live[256] + 1) % 60);
-    host.session().set_option(RTC_OPTION, "Real time").unwrap();
+    host.session_mut()
+        .set_option(RTC_OPTION, "Real time")
+        .unwrap();
     host.run_frames(1).unwrap();
     let resumed = host.rtc().unwrap();
     assert_ne!(resumed[261] & 0x80, 0);
@@ -803,10 +858,9 @@ fn real_time_does_not_add_emulated_seconds_or_rewind_host_saves() {
 #[test]
 fn mbc3_state_only_restore_uses_both_newer_host_buffers_on_the_next_frame() {
     let image = working_rom(0x10, 2, true);
-    let mut host = Host::load(Content::Bytes(&image)).unwrap();
-    host.session()
-        .set_option(retroflux_gb::RTC_OPTION, "Emulated")
-        .unwrap();
+    let load =
+        Load::content(Content::Bytes(&image)).options(&[(retroflux_gb::RTC_OPTION, "Emulated")]);
+    let mut host = Host::load(load).unwrap();
     host.run_frames(1).unwrap(); // past the guest's only RAM write and latch
     let checkpoint = host.capture_state().unwrap();
     let mut ram = host.save_ram().unwrap();
@@ -829,11 +883,9 @@ fn mbc3_state_only_restore_uses_both_newer_host_buffers_on_the_next_frame() {
 #[test]
 fn the_mbc3_clock_round_trips_through_the_host() {
     let rom = working_rom(0x10, 2, true);
-    let mut first = Host::load(Content::Bytes(&rom)).unwrap();
-    first
-        .session()
-        .set_option(retroflux_gb::RTC_OPTION, "Emulated")
-        .unwrap();
+    let load =
+        Load::content(Content::Bytes(&rom)).options(&[(retroflux_gb::RTC_OPTION, "Emulated")]);
+    let mut first = Host::load(load).unwrap();
     assert_eq!(first.session().rtc().len(), 16);
     first.run_frames(75).unwrap();
     let saved = first.rtc().unwrap();
@@ -846,11 +898,7 @@ fn the_mbc3_clock_round_trips_through_the_host() {
     );
 
     // A new session continues from the stored time instead of restarting.
-    let mut resumed = Host::load(Content::Bytes(&rom)).unwrap();
-    resumed
-        .session()
-        .set_option(retroflux_gb::RTC_OPTION, "Emulated")
-        .unwrap();
+    let mut resumed = Host::load(load).unwrap();
     assert_eq!(resumed.rtc().unwrap()[0], 0);
     resumed.restore_rtc(&saved).unwrap();
     resumed.run_frames(1).unwrap();
@@ -956,7 +1004,6 @@ fn rejected_clocked_snapshots_preserve_mapper_ram_and_continuation() {
 
 #[test]
 fn mapper_errors_identify_the_header_byte_and_known_hardware() {
-    use retroflux_sdk::Emulator;
     for (kind, label) in [
         (0x0b, "MMM01"),
         (0x16, "MBC4"),
@@ -966,7 +1013,8 @@ fn mapper_errors_identify_the_header_byte_and_known_hardware() {
         (0xfd, "TAMA5"),
         (0x7f, "unknown"),
     ] {
-        let error = GameBoy::load(Content::Bytes(&working_rom(kind, 0, false)))
+        let error = Load::content(Content::Bytes(&working_rom(kind, 0, false)))
+            .build::<GameBoy>()
             .err()
             .unwrap()
             .to_string();

@@ -3,7 +3,7 @@
 use retroflux_trace::registers;
 pub use retroflux_trace::registers::{Access, Register};
 
-use retroflux_sdk::{Content, CoreError, Emulator, Joypad};
+use retroflux_sdk::{Content, CoreError, Joypad, Load};
 use retroflux_trace::recording::{Replay, content_id};
 
 use super::{Event, Kind, Probe};
@@ -27,18 +27,16 @@ pub(super) fn observe(rows: &mut Rows, event: Event) {
 /// including duplicate presentations, without retaining the movie or A/V.
 ///
 /// # Errors
-/// Rejects invalid or mismatched inputs, partial movies and RTC cartridges
+/// Rejects invalid or mismatched inputs, pinned controller layouts,
+/// partial movies and RTC cartridges
 /// (headless stepping cannot supply the SDK's real-time persistence).
 pub fn replay(rom: &[u8], mut movie: Replay) -> Result<(Model, Rows), CoreError> {
     movie.check_content(content_id(Some(rom))?)?;
+    movie.check_controllers(false)?;
     if movie.frames() == 0 || movie.remaining_frames() != movie.frames() {
         return Err("expected a complete recording from step one".into());
     }
-    let options: Vec<_> = GameBoy::OPTIONS
-        .iter()
-        .map(|o| (o.key, o.default))
-        .collect();
-    let mut gb = GameBoy::load_configured(Content::Bytes(rom), &options)?;
+    let mut gb = Load::content(Content::Bytes(rom)).build::<GameBoy>()?;
     if gb.bus.cartridge.has_clock() {
         return Err("real-time cartridge replay is unsupported".into());
     }

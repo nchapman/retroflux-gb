@@ -1,7 +1,7 @@
 //! Bounded public-API checks using a generated, battery-free guest.
 
 use retroflux_gb::{Buttons, GameBoy, MODEL_OPTION, Model, ModelPreference, StateError};
-use retroflux_sdk::{Content, Emulator};
+use retroflux_sdk::{Content, Emulator, Load};
 use retroflux_test_host::TestHost;
 
 fn cartridge(ram_code: u8) -> Vec<u8> {
@@ -131,7 +131,7 @@ fn gba_startup_signature_is_only_for_color_games_and_survives_reset() {
     let elapsed = gb.dots();
     gb.set_option(MODEL_OPTION, "GBA").unwrap();
     assert_eq!(gb.dots(), elapsed);
-    gb.reset();
+    gb.reset().unwrap();
     assert_eq!(gb.cpu().bc, 0x0113);
     gb.set_option(MODEL_OPTION, "Auto").unwrap();
     assert_eq!(gb.cpu().bc, 0x0013);
@@ -174,9 +174,10 @@ fn snapshots_match_the_resolved_model_not_the_option_or_reset_signature() {
         rom[0x143] = flag;
         rom[0x14d] = rom[0x14d].wrapping_add(0x80).wrapping_sub(flag);
         let configured = |option| {
-            let mut gb = GameBoy::load(Content::Bytes(&rom)).unwrap();
-            gb.set_option(MODEL_OPTION, option).unwrap();
-            gb
+            Load::content(Content::Bytes(&rom))
+                .options(&[(MODEL_OPTION, option)])
+                .build::<GameBoy>()
+                .unwrap()
         };
         let options = ["Auto", "DMG", "CGB", "GBA"];
         for source in options {
@@ -191,7 +192,7 @@ fn snapshots_match_the_resolved_model_not_the_option_or_reset_signature() {
                 if live.model() == donor.model() {
                     live.restore_state(&image).unwrap();
                     assert!(snapshot(&live) == image);
-                    live.reset();
+                    live.reset().unwrap();
                     assert_eq!(live.cpu(), startup);
                 } else {
                     assert_eq!(live.restore_state(&image), Err(StateError::DifferentModel));

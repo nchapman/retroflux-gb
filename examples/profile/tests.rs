@@ -2,9 +2,10 @@ use super::*;
 
 #[test]
 fn window_is_one_based_and_rejects_empty_or_out_of_bounds() {
-    assert_eq!(window(2, 3, 4).unwrap(), 1..4);
+    assert_eq!(arguments(&["2", "0"]).unwrap(), (2, None, None));
+    assert_eq!(worker::window(2, Some(3), 4).unwrap(), 1..4);
     for (first, count) in [(0, 1), (1, 0), (4, 2), (5, 1), (2, usize::MAX)] {
-        assert!(window(first, count, 4).is_err());
+        assert!(worker::window(first, Some(count), 4).is_err());
     }
 }
 
@@ -14,7 +15,8 @@ fn pass_emits_only_the_measured_window() {
     rom[0x100] = 0x76; // HALT, leaving the LCD on
     rom[0x14d] = 0xe7;
     let script = [Frame::default(); 4];
-    let row = observe(Content::Bytes(&rom), &script, 2..4).unwrap();
+    let session = NativeSession::load(Content::Bytes(&rom)).unwrap();
+    let row = observe(session, &script, 2..4).unwrap();
     #[cfg(not(feature = "profile"))]
     {
         let times = row["ns"].as_array().unwrap();

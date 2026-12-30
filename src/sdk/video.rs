@@ -2,22 +2,16 @@
 
 use super::color::ColorSettings;
 use crate::{HEIGHT, WIDTH};
+use retroflux_sdk::CoreOption;
 
 /// SDK interframe blending mode. Disabled by default.
 pub const BLENDING_OPTION: &str = "retroflux_gb_mix_frames";
 const MODES: &[&str] = &["Disabled", "Simple", "LCD Ghosting", "LCD Ghosting (Fast)"];
-pub(super) const OPTION: retroflux_sdk::CoreOption = retroflux_sdk::CoreOption {
-    key: BLENDING_OPTION,
-    description: "Interframe blending",
-    default: MODES[0],
-    values: MODES,
-};
-pub(super) const METADATA: retroflux_sdk::OptionMetadata = retroflux_sdk::OptionMetadata {
-    key: BLENDING_OPTION,
-    info: "Simple averages adjacent frames for games that flicker to simulate transparency. LCD Ghosting simulates a slower display.",
-    category: "",
-    labels: &[],
-};
+pub(super) const OPTION: CoreOption =
+    CoreOption::new(BLENDING_OPTION, "Interframe blending", MODES[0], MODES).info(
+        "Simple averages adjacent frames for games that flicker to simulate transparency. \
+         LCD Ghosting simulates a slower display.",
+    );
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Video {

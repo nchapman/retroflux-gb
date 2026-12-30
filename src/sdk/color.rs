@@ -2,7 +2,7 @@
 //! (c29be25df4e65241cb91830f138e2ef93a4cbdbd, GPL-2.0-only).
 //! Copyright (C) 2007 Sindre Aamås.
 
-use retroflux_sdk::{CoreOption, OptionMetadata};
+use retroflux_sdk::CoreOption;
 
 /// Whether to correct GBC colors, all colors, or neither.
 pub const COLOR_CORRECTION_OPTION: &str = "retroflux_gb_color_correction";
@@ -18,57 +18,37 @@ const LEVELS: &[&str] = &[
 ];
 
 pub(crate) const OPTIONS: [CoreOption; 4] = [
-    CoreOption {
-        key: COLOR_CORRECTION_OPTION,
-        description: "Color correction",
-        default: "GBC only",
-        values: &["GBC only", "Always", "Disabled"],
-    },
-    CoreOption {
-        key: CORRECTION_MODE_OPTION,
-        description: "Color correction mode",
-        default: "Accurate",
-        values: &["Accurate", "Fast"],
-    },
-    CoreOption {
-        key: FRONTLIGHT_OPTION,
-        description: "Frontlight position",
-        default: "Central",
-        values: &["Central", "Above Screen", "Below Screen"],
-    },
-    CoreOption {
-        key: DARK_FILTER_OPTION,
-        description: "Dark filter level (%)",
-        default: "0",
-        values: LEVELS,
-    },
-];
-
-pub(crate) const METADATA: [OptionMetadata; 4] = [
-    OptionMetadata {
-        key: COLOR_CORRECTION_OPTION,
-        info: "GBC only corrects Game Boy Color games and Game Boy games using a GBC palette. Always corrects every palette.",
-        category: "",
-        labels: &[],
-    },
-    OptionMetadata {
-        key: CORRECTION_MODE_OPTION,
-        info: "Accurate simulates the Game Boy Color LCD. Fast uses simpler color mixing.",
-        category: "",
-        labels: &[],
-    },
-    OptionMetadata {
-        key: FRONTLIGHT_OPTION,
-        info: "In Accurate mode, lighting from above brightens colors and lighting from below darkens them.",
-        category: "",
-        labels: &[],
-    },
-    OptionMetadata {
-        key: DARK_FILTER_OPTION,
-        info: "Reduces glare by darkening bright colors more than dark ones, even with color correction disabled.",
-        category: "",
-        labels: &[],
-    },
+    CoreOption::new(
+        COLOR_CORRECTION_OPTION,
+        "Color correction",
+        "GBC only",
+        &["GBC only", "Always", "Disabled"],
+    )
+    .info(
+        "GBC only corrects Game Boy Color games and Game Boy games using a GBC palette. \
+         Always corrects every palette.",
+    ),
+    CoreOption::new(
+        CORRECTION_MODE_OPTION,
+        "Color correction mode",
+        "Accurate",
+        &["Accurate", "Fast"],
+    )
+    .info("Accurate simulates the Game Boy Color LCD. Fast uses simpler color mixing."),
+    CoreOption::new(
+        FRONTLIGHT_OPTION,
+        "Frontlight position",
+        "Central",
+        &["Central", "Above Screen", "Below Screen"],
+    )
+    .info(
+        "In Accurate mode, lighting from above brightens colors and lighting from below \
+         darkens them.",
+    ),
+    CoreOption::new(DARK_FILTER_OPTION, "Dark filter level (%)", "0", LEVELS).info(
+        "Reduces glare by darkening bright colors more than dark ones, even with color \
+         correction disabled.",
+    ),
 ];
 
 #[derive(Clone, Debug)]
@@ -186,8 +166,8 @@ mod tests {
         let mut settings = ColorSettings::default();
         let corrected = settings.table(true).unwrap();
         assert!(settings.table(false).is_none());
-        for (option, metadata) in OPTIONS.iter().zip(METADATA) {
-            assert_eq!(option.key, metadata.key);
+        for option in OPTIONS {
+            assert!(!option.info.is_empty());
             for value in option.values {
                 assert!(settings.set(option.key, value));
             }

@@ -1,34 +1,31 @@
 //! MBC5 feedback follows the pinned libretro frontend's per-step write ratio.
 //! The motor is host output, never a snapshot or battery-backed device.
 
-use retroflux_sdk::{CoreOption, FrameContext, OptionMetadata, RumbleMotor};
+use retroflux_sdk::{CoreOption, FrameContext, MotorState, RumbleMotor};
 
 /// Controller rumble strength, from 0 (off) through 10 (full).
 pub const RUMBLE_OPTION: &str = "retroflux_gb_rumble_level";
-pub(super) const OPTION: CoreOption = CoreOption {
-    key: RUMBLE_OPTION,
-    description: "Controller rumble strength",
-    default: "10",
-    values: &["10", "9", "8", "7", "6", "5", "4", "3", "2", "1", "0"],
-};
-pub(super) const METADATA: OptionMetadata = OptionMetadata {
-    key: RUMBLE_OPTION,
-    info: "Motor strength for rumble cartridges on supported controllers. Set to 0 to disable.",
-    category: "",
-    labels: &[],
-};
+pub(super) const OPTION: CoreOption = CoreOption::new(
+    RUMBLE_OPTION,
+    "Controller rumble strength",
+    "10",
+    &["10", "9", "8", "7", "6", "5", "4", "3", "2", "1", "0"],
+)
+.info("Motor strength for rumble cartridges on supported controllers. Set to 0 to disable.");
 
 #[derive(Clone, Debug)]
 pub(crate) struct Rumble {
     maximum: u16,
-    last: [Option<u16>; 2],
+    intended: u16,
+    last: [MotorState; 2],
 }
 
 impl Default for Rumble {
     fn default() -> Self {
         Self {
             maximum: u16::MAX,
-            last: [Some(0); 2],
+            intended: 0,
+            last: Default::default(),
         }
     }
 }
@@ -37,9 +34,10 @@ impl Rumble {
     // The export may already have stopped active motors. Native hosts
     // receive the newly requested state on the next frame.
     pub(crate) fn invalidate(&mut self) {
+        self.intended = 0;
         for last in &mut self.last {
-            if *last != Some(0) {
-                *last = None;
+            if last.acknowledged() != Some(0) {
+                last.invalidate();
             }
         }
     }
@@ -68,18 +66,15 @@ impl Rumble {
     ) {
         // A repeated video step doesn't sample the cartridge. Disabling
         // feedback is still immediate, even if the next step is a repeat.
-        if duplicate && self.maximum != 0 && !self.last.contains(&None) {
-            return;
+        if !duplicate || self.maximum == 0 {
+            self.intended = self.strength(samples);
         }
-        let strength = self.strength(samples);
         for (last, motor) in self
             .last
             .iter_mut()
             .zip([RumbleMotor::Weak, RumbleMotor::Strong])
         {
-            if *last != Some(strength) && frame.set_rumble(0, motor, strength) {
-                *last = Some(strength);
-            }
+            last.submit(frame, 0, motor, self.intended);
         }
     }
 }

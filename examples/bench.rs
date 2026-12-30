@@ -7,11 +7,10 @@
 mod inputs;
 
 use inputs::read as read_workload;
-use retroflux_core::{Host, Session};
 use retroflux_gb::GameBoy;
-use retroflux_sdk::{Content, CoreError, Emulator, NativeSession, Step};
+use retroflux_sdk::{Content, CoreError, Load, Step};
 use retroflux_test_host::{
-    AudioCount, LatestAv, VideoCount,
+    TestHost,
     bench::{self, Inputs},
 };
 use retroflux_trace::recording::Frame;
@@ -78,19 +77,11 @@ fn cpu_probe() -> Vec<u8> {
 
 // Historical --windows metric: time complete non-overlapping 30-step blocks
 // on a separate fresh session, never perturbing SDK frame timings.
-fn blocks(rom: &[u8], inputs: Inputs<'_>) -> Result<u128, CoreError> {
-    let mut session = NativeSession::<GameBoy>::load(Content::Bytes(rom))?;
-    let mut video = VideoCount::default();
-    let mut audio = AudioCount::default();
-    let mut av = LatestAv::default();
+fn blocks(load: Load<'_>, inputs: Inputs<'_>) -> Result<u128, CoreError> {
+    let mut player = TestHost::<GameBoy>::load_counting(load)?;
     let mut step = |mut input: Frame| -> Result<(), CoreError> {
-        if session.step(&mut Host {
-            input: &mut input,
-            video: &mut video,
-            audio: &mut audio,
-            av: &mut av,
-        })? != Step::Continue
-        {
+        let (session, mut host) = player.parts_with_input(&mut input);
+        if session.step(&mut host)? != Step::Continue {
             return Err("shutdown during window benchmark".into());
         }
         Ok(())
@@ -119,7 +110,8 @@ fn blocks(rom: &[u8], inputs: Inputs<'_>) -> Result<u128, CoreError> {
 }
 
 fn measure(mode: Mode, name: &str, rom: &[u8], inputs: Inputs<'_>) -> Result<u128, CoreError> {
-    let run = || bench::run::<GameBoy>(name, Content::Bytes(rom), inputs);
+    let load = Load::content(Content::Bytes(rom));
+    let run = || bench::run::<GameBoy>(name, load, inputs);
     let first = run()?;
     let frames = first.frames;
     let elapsed = first.elapsed_ns;
@@ -127,12 +119,12 @@ fn measure(mode: Mode, name: &str, rom: &[u8], inputs: Inputs<'_>) -> Result<u12
         Mode::Json => first.print()?,
         Mode::JsonWindows => {
             let mut report = serde_json::to_value(&first)?;
-            report["block_ns"] = serde_json::to_value(blocks(rom, inputs)?)?;
+            report["block_ns"] = serde_json::to_value(blocks(load, inputs)?)?;
             println!("{report}");
         }
         Mode::Trial | Mode::Windows => {
             let ns = if mode == Mode::Windows {
-                blocks(rom, inputs)?
+                blocks(load, inputs)?
             } else {
                 0
             };
@@ -182,8 +174,13 @@ fn main() -> Result<(), CoreError> {
         let mut frames = 0;
         for route in read_workload(std::io::stdin().lock())? {
             let name = format!("{}/{}", route.suite, route.id);
-            let (rom, script) = route.load(inputs::resolve_archive(&route.content_id))?;
-            inputs::check_model(GameBoy::load(Content::Bytes(&rom))?.model(), &route.mode)?;
+            let (rom, script) = route.load_member(inputs::read_member)?;
+            inputs::check_model(
+                Load::content(Content::Bytes(&rom))
+                    .build::<GameBoy>()?
+                    .model(),
+                &route.mode,
+            )?;
             total += measure(mode, &name, &rom, Inputs::Replay(&script))?;
             frames += script.len();
         }
@@ -240,11 +237,6 @@ fn workload_rejects_unsupported_or_ambiguous_trials() {
     assert!(read_workload(data.to_string().as_bytes()).is_ok());
 }
 
-#[cfg(test)]
-fn identity(bytes: &[u8]) -> String {
-    blake3::Hash::from(retroflux_trace::recording::content_id(Some(bytes)).unwrap()).to_string()
-}
-
 #[test]
 fn shared_cartridge_uses_the_original_name_and_bounded_zstd_decoder() {
     let dir = tempfile::tempdir().unwrap();
@@ -252,31 +244,38 @@ fn shared_cartridge_uses_the_original_name_and_bounded_zstd_decoder() {
     // printf cartridge | zstd -q -c --stream-size=9
     let frame = b"\x28\xb5\x2f\xfd\x24\x09\x49\x00\x00cartridge\x2d\xa9\x62\xd2";
     std::fs::write(&path, frame).unwrap();
-    let id = identity(b"cartridge");
-    assert_eq!(
-        inputs::resolve_archive(&id)(&path).unwrap(),
-        ("test.gb".into(), b"cartridge".to_vec())
-    );
+    let read = || inputs::read_member(&path, "test.gb", inputs::LIMITS.max_content);
+    assert_eq!(read().unwrap(), ("test.gb".into(), b"cartridge".to_vec()));
     // Only the header: reject 8 MiB + 1 before attempting to read blocks.
     std::fs::write(&path, b"\x28\xb5\x2f\xfd\xa0\x01\x00\x80\x00").unwrap();
-    assert_eq!(
-        inputs::resolve_archive(&id)(&path).unwrap_err().to_string(),
-        "cartridge exceeds 8 MiB"
-    );
+    assert!(read().unwrap_err().to_string().contains("limit"));
 }
 
 #[test]
-fn replay_rejects_ambiguous_archives_instead_of_guessing_a_member() {
+fn replay_rejects_unsafe_or_duplicate_names_even_on_unselected_entries() {
     use std::io::Write;
     use zip::{ZipWriter, write::SimpleFileOptions};
-    let file = tempfile::NamedTempFile::new().unwrap();
-    let mut zip = ZipWriter::new(file.as_file());
-    for name in ["first.gb", "second.gb"] {
-        zip.start_file(name, SimpleFileOptions::default()).unwrap();
-        zip.write_all(b"cartridge").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("game.zip");
+    for extra in ["../bad.gb", "copy2.gb"] {
+        let mut zip = ZipWriter::new(fs::File::create(&path).unwrap());
+        for name in ["test.gb", "copy1.gb", extra] {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+            zip.write_all(b"cartridge").unwrap();
+        }
+        zip.finish().unwrap();
+        if extra == "copy2.gb" {
+            // ZipWriter rejects duplicates. Rename both the local and directory entries.
+            let mut bytes = fs::read(&path).unwrap();
+            for offset in 0..=bytes.len() - extra.len() {
+                if bytes[offset..].starts_with(extra.as_bytes()) {
+                    bytes[offset + 4] = b'1';
+                }
+            }
+            fs::write(&path, bytes).unwrap();
+        }
+        assert!(inputs::read_member(&path, "test.gb", inputs::LIMITS.max_content).is_err());
     }
-    zip.finish().unwrap();
-    assert!(inputs::resolve_archive(&identity(b"cartridge"))(file.path()).is_err());
 }
 
 #[test]
@@ -284,7 +283,7 @@ fn replay_rejects_oversized_cartridge_entries() {
     use std::io::Write;
     use zip::{ZipWriter, write::SimpleFileOptions};
 
-    let file = tempfile::NamedTempFile::new().unwrap();
+    let file = tempfile::Builder::new().suffix(".zip").tempfile().unwrap();
     let mut zip = ZipWriter::new(file.as_file());
     zip.start_file("small.gb", SimpleFileOptions::default())
         .unwrap();
@@ -298,10 +297,10 @@ fn replay_rejects_oversized_cartridge_entries() {
     zip.write_all(&large).unwrap();
     zip.finish().unwrap();
     assert_eq!(
-        inputs::resolve_archive(&identity(b"cartridge"))(file.path()).unwrap(),
+        inputs::read_member(file.path(), "small.gb", inputs::LIMITS.max_content).unwrap(),
         ("small.gb".into(), b"cartridge".to_vec())
     );
-    assert!(inputs::resolve_archive(&identity(&large))(file.path()).is_err());
+    assert!(inputs::read_member(file.path(), "too-large.gb", inputs::LIMITS.max_content).is_err());
 }
 
 #[test]
@@ -346,39 +345,26 @@ fn replay_samples_player_one_from_the_first_frame_and_checks_the_workload() {
     let mut route = read_workload(data.to_string().as_bytes())
         .unwrap()
         .remove(0);
-    let (_, inputs) = route
-        .load(inputs::resolve_archive(&route.content_id))
-        .unwrap();
+    let (_, inputs) = route.load_member(inputs::read_member).unwrap();
     route.frames += 1;
-    assert!(
-        route
-            .load(inputs::resolve_archive(&route.content_id))
-            .is_err()
-    );
+    assert!(route.load_member(inputs::read_member).is_err());
     route.frames -= 1;
     route.recording_checksum = "0".repeat(64);
-    assert!(
-        route
-            .load(inputs::resolve_archive(&route.content_id))
-            .is_err()
-    );
-    let run = |frames: &[Frame]| {
-        bench::run::<GameBoy>("buttons", Content::Bytes(&rom), Inputs::Replay(frames))
+    assert!(route.load_member(inputs::read_member).is_err());
+    let load = Load::content(Content::Bytes(&rom));
+    let run = |frames: &[Frame]| bench::replay_digest::<GameBoy>("buttons", load, frames).unwrap();
+    assert_eq!(
+        run(&inputs),
+        bench::run::<GameBoy>("buttons", load, Inputs::Replay(&inputs))
             .unwrap()
             .digest
-    };
+    );
     assert_eq!(run(&inputs), run(&inputs));
     assert_ne!(run(&inputs), run(&[Frame::default(); 3]));
-    let mut session = NativeSession::<GameBoy>::load(Content::Bytes(&rom)).unwrap();
+    let mut player = TestHost::<GameBoy>::load_counting(load).unwrap();
     for (mut input, expected) in inputs.into_iter().zip([0x0e, 0x0d, 0x0f]) {
-        session
-            .step(&mut Host {
-                input: &mut input,
-                video: &mut VideoCount::default(),
-                audio: &mut AudioCount::default(),
-                av: &mut LatestAv::default(),
-            })
-            .unwrap();
+        let (session, mut host) = player.parts_with_input(&mut input);
+        assert_eq!(session.step(&mut host).unwrap(), Step::Continue);
         assert_eq!(session.system_ram()[0] & 0x0f, expected);
     }
 }
@@ -386,7 +372,9 @@ fn replay_samples_player_one_from_the_first_frame_and_checks_the_workload() {
 #[test]
 fn synthetic_workloads_reach_their_steady_states() {
     let [off, on, busy, double] = workloads().map(|(_, rom)| {
-        let mut gb = GameBoy::new(&rom, retroflux_gb::ModelPreference::Auto).unwrap();
+        let mut gb = Load::content(Content::Bytes(&rom))
+            .build::<GameBoy>()
+            .unwrap();
         gb.run_cycles(retroflux_gb::DOTS_PER_FRAME as u32);
         gb
     });
@@ -406,7 +394,9 @@ fn synthetic_workloads_reach_their_steady_states() {
 
 #[test]
 fn cb_arithmetic_keeps_writing_wram() {
-    let mut gb = GameBoy::new(&cpu_probe(), retroflux_gb::ModelPreference::Auto).unwrap();
+    let mut gb = Load::content(Content::Bytes(&cpu_probe()))
+        .build::<GameBoy>()
+        .unwrap();
     gb.run_cycles(256);
     assert_eq!(
         [0xc000, 0xc001, 0xc002].map(|addr| gb.peek_raw(addr)),

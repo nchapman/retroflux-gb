@@ -62,7 +62,7 @@ fn workload(reader: impl Read) -> Result<Vec<Route>, CoreError> {
 }
 
 fn run(case: &Route) -> Result<Rows, CoreError> {
-    let (rom, movie) = case.open(inputs::resolve_archive(&case.content_id))?;
+    let (rom, movie) = case.open_member(inputs::read_member)?;
     let (model, rows) = registers::replay(&rom, movie)?;
     inputs::check_model(model, &case.mode)?;
     Ok(rows)

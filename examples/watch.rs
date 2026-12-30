@@ -2,10 +2,9 @@
 #[path = "support/workload.rs"]
 mod inputs;
 
-use retroflux_core::Host;
 use retroflux_gb::GameBoy;
-use retroflux_sdk::{Content, CoreError, Emulator, InspectMemory, NativeSession, Step};
-use retroflux_test_host::{AudioCount, LatestAv, VideoCount};
+use retroflux_sdk::{Content, CoreError, InspectMemory, NativeSession, Step};
+use retroflux_test_host::TestHost;
 use retroflux_trace::watch::Watch;
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -18,9 +17,9 @@ fn report(input: impl Read, offset: u64, through: u64) -> Result<Value, CoreErro
     if !(1..=route.frames).contains(&through) {
         return Err("through must be in 1..=route frames".into());
     }
-    let (rom, frames) = route.load(inputs::resolve_archive(&route.content_id))?;
-    inputs::check_model(GameBoy::load(Content::Bytes(&rom))?.model(), &route.mode)?;
-    let mut session = NativeSession::<GameBoy>::load(Content::Bytes(&rom))?;
+    let (rom, frames) = route.load_member(inputs::read_member)?;
+    let (session, model) = NativeSession::load_with_metadata(Content::Bytes(&rom), GameBoy::model)?;
+    inputs::check_model(model, &route.mode)?;
     if !session.rtc().is_empty() {
         return Err("real-time cartridge replay is unsupported".into());
     }
@@ -28,23 +27,16 @@ fn report(input: impl Read, offset: u64, through: u64) -> Result<Value, CoreErro
         .location(offset)
         .ok_or("offset outside physical WRAM")?;
     let mut watch = Watch::new(target);
-    let mut video = VideoCount::default();
-    let mut audio = AudioCount::default();
-    let mut av = LatestAv::default();
+    let mut player = TestHost::counting(session);
     for mut frame in frames.into_iter().take(through as usize) {
-        let mut host = Host {
-            input: &mut frame,
-            video: &mut video,
-            audio: &mut audio,
-            av: &mut av,
-        };
+        let (session, mut host) = player.parts_with_input(&mut frame);
         if session.step_observed(&mut host, &mut watch)? != Step::Continue {
             return Err("unexpected shutdown during replay".into());
         }
     }
     Ok(json!({"suite":route.suite,"id":route.id,"model":route.mode,
         "content_id":route.content_id,"recording_checksum":route.recording_checksum,
-        "scope":"committed CPU WRAM stores", "value":session.peek(target), "watch":watch.report()}))
+        "scope":"committed CPU WRAM stores", "value":player.session().peek(target), "watch":watch.report()}))
 }
 
 fn main() -> Result<(), CoreError> {
@@ -64,7 +56,7 @@ fn main() -> Result<(), CoreError> {
 mod tests {
     use super::*;
     use retroflux_compare::capture::Capture;
-    use retroflux_core::Session;
+
     use retroflux_sdk::LogicalAddress;
     use retroflux_trace::recording::{Frame, Recording, Replay, content_id};
 

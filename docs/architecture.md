@@ -45,6 +45,10 @@ For another system, reuse the [verification approach](porting.md), not these con
 
 Use these case-sensitive keys with `--set-option 'key=value'`. The same
 [definitions](../src/sdk.rs) drive native SDK and libretro sessions.
+For native playback, pass `Load::content(Content::Bytes(rom)).options(&choices)`
+to `NativeSession::<GameBoy>::load`. The core selects the model before exposing
+RAM and applies the other resolved choices before the first frame. All options
+also support live changes through `session.set_option(key, value)`.
 
 | Key | Default | Other choices and behavior |
 | --- | --- | --- |

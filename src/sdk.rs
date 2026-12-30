@@ -14,8 +14,8 @@ use crate::{
     cartridge, joypad, ppu::palette,
 };
 use retroflux_sdk::{
-    AvInfo, Button, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
-    InputDescriptor, Joypad, Step,
+    AvInfo, Button, CoreError, CoreInfo, CoreOption, Emulator, FrameContext, Geometry,
+    InputDescriptor, Joypad, LoadConfig, LoadContent, PixelFormat, Step,
 };
 
 mod color;
@@ -50,6 +50,72 @@ const MODEL_OPTION_DEFAULT: &str = ModelPreference::AUTO_KEY;
 const MODEL_INFO: &str = "Auto follows the header. DMG and CGB force a model. GBA enables Advance extras in supported Color games, not GBA cartridges.";
 
 impl GameBoy {
+    fn apply_choices<'a>(
+        &mut self,
+        choices: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Result<(), CoreError> {
+        let mut colors = false;
+        let mut palette = false;
+        for (key, value) in choices {
+            let invalid = || format!("{value:?} is not a {key} choice");
+            match key {
+                MODEL_OPTION => {
+                    let previous = self.model();
+                    self.select_model(ModelPreference::parse(value).ok_or_else(invalid)?);
+                    if previous != self.model() {
+                        colors = true;
+                    }
+                }
+                RUMBLE_OPTION => {
+                    if !self.rumble.set(value) {
+                        return Err(invalid().into());
+                    }
+                }
+                BLENDING_OPTION => {
+                    if !self.video.set_blending(value) {
+                        return Err(invalid().into());
+                    }
+                }
+                COLOR_CORRECTION_OPTION
+                | CORRECTION_MODE_OPTION
+                | FRONTLIGHT_OPTION
+                | DARK_FILTER_OPTION => {
+                    if !self.video.colors.set(key, value) {
+                        return Err(invalid().into());
+                    }
+                    colors = true;
+                }
+                OPPOSING_DIRECTIONS_OPTION | TURBO_PERIOD_OPTION => {
+                    if !self.bus.joypad.input.set(key, value) {
+                        return Err(invalid().into());
+                    }
+                }
+                RTC_OPTION => {
+                    self.emulated_rtc = match value {
+                        REAL_TIME => false,
+                        EMULATED => true,
+                        _ => return Err(invalid().into()),
+                    };
+                }
+                COLORIZATION_OPTION => {
+                    self.colorization = palette::Colorization::parse(value).ok_or_else(invalid)?;
+                    palette = true;
+                }
+                PALETTE_OPTION => {
+                    self.manual_palette = palette::find(value).ok_or_else(invalid)?;
+                    palette = true;
+                }
+                _ => return Err(format!("unknown option {key}").into()),
+            }
+        }
+        if palette {
+            self.update_palette();
+        } else if colors {
+            self.update_colors();
+        }
+        Ok(())
+    }
+
     fn update_palette(&mut self) {
         let colors = self
             .colorization
@@ -67,30 +133,31 @@ impl GameBoy {
     }
 
     /// Import the host's current bytes, including changes since a restore.
-    fn pull_persistence(&mut self, frame: &FrameContext<'_>, now: Option<u64>) {
-        for (cell, byte) in frame
-            .save_ram()
-            .iter()
-            .zip(self.bus.cartridge.ram.iter_mut())
-        {
-            *byte = cell.get();
-        }
-        let mut clock: Vec<u8> = frame.rtc().iter().map(|cell| cell.get()).collect();
+    fn pull_persistence(
+        &mut self,
+        frame: &FrameContext<'_>,
+        now: Option<u64>,
+    ) -> Result<(), CoreError> {
+        frame.copy_save_ram_into(&mut self.bus.cartridge.ram)?;
+        let mut clock = vec![0; frame.rtc().len()];
+        frame.copy_rtc_into(&mut clock)?;
         rtc::restore(&mut self.bus.cartridge, &mut clock, now);
+        Ok(())
     }
 
-    fn push_persistence(&self, frame: &FrameContext<'_>, now: Option<u64>) {
-        for (cell, byte) in frame.save_ram().iter().zip(self.bus.cartridge.ram.iter()) {
-            cell.set(*byte);
-        }
+    fn push_persistence(
+        &self,
+        frame: &FrameContext<'_>,
+        now: Option<u64>,
+    ) -> Result<(), CoreError> {
+        frame.copy_save_ram_from(&self.bus.cartridge.ram)?;
         if let Some(mut clock) = self.bus.cartridge.clock_bytes() {
             if let Some(seconds) = now {
                 rtc::stamp(&mut clock, seconds);
             }
-            for (cell, byte) in frame.rtc().iter().zip(clock) {
-                cell.set(byte);
-            }
+            frame.copy_rtc_from(&clock)?;
         }
+        Ok(())
     }
 }
 
@@ -102,31 +169,43 @@ impl Emulator for GameBoy {
         supports_no_content: false,
     };
 
-    const OPTIONS: &'static [retroflux_sdk::CoreOption] = &[
-        retroflux_sdk::CoreOption {
-            key: MODEL_OPTION,
-            description: "Console model",
-            default: MODEL_OPTION_DEFAULT,
-            values: ModelPreference::CHOICES,
-        },
-        retroflux_sdk::CoreOption {
-            key: COLORIZATION_OPTION,
-            description: "Game Boy colorization",
-            default: palette::Colorization::CHOICES[0],
-            values: palette::Colorization::CHOICES,
-        },
-        retroflux_sdk::CoreOption {
-            key: PALETTE_OPTION,
-            description: "Game Boy palette",
-            default: palette::NAMES[0],
-            values: &palette::NAMES,
-        },
-        retroflux_sdk::CoreOption {
-            key: RTC_OPTION,
-            description: "Cartridge clock",
-            default: REAL_TIME,
-            values: &[REAL_TIME, EMULATED],
-        },
+    const VIDEO: retroflux_sdk::Video = retroflux_sdk::Video::software(PixelFormat::Rgb565);
+
+    const OPTIONS: &'static [CoreOption] = &[
+        CoreOption::new(
+            MODEL_OPTION,
+            "Console model",
+            MODEL_OPTION_DEFAULT,
+            ModelPreference::CHOICES,
+        )
+        .info(MODEL_INFO),
+        CoreOption::new(
+            COLORIZATION_OPTION,
+            "Game Boy colorization",
+            palette::Colorization::CHOICES[0],
+            palette::Colorization::CHOICES,
+        )
+        .info(
+            "Disabled uses grayscale. Auto chooses a GBC or SGB palette by cartridge title. GBC \
+             and SGB use only that system's table. Does not affect CGB mode.",
+        ),
+        CoreOption::new(
+            PALETTE_OPTION,
+            "Game Boy palette",
+            palette::NAMES[0],
+            &palette::NAMES,
+        )
+        .info("Palette for Manual mode and for games without a title match in Auto mode."),
+        CoreOption::new(
+            RTC_OPTION,
+            "Cartridge clock",
+            REAL_TIME,
+            &[REAL_TIME, EMULATED],
+        )
+        .info(
+            "Real time includes pauses and time away. Emulated follows game speed and is \
+             reproducible for replays.",
+        ),
         color::OPTIONS[0],
         color::OPTIONS[1],
         color::OPTIONS[2],
@@ -137,99 +216,36 @@ impl Emulator for GameBoy {
         rumble::OPTION,
     ];
 
-    const OPTION_METADATA: &'static [retroflux_sdk::OptionMetadata] = &[
-        retroflux_sdk::OptionMetadata {
-            key: MODEL_OPTION,
-            info: MODEL_INFO,
-            category: "",
-            labels: &[],
-        },
-        retroflux_sdk::OptionMetadata {
-            key: COLORIZATION_OPTION,
-            info: "Disabled uses grayscale. Auto chooses a GBC or SGB palette by cartridge title. GBC and SGB use only that system's table. Does not affect CGB mode.",
-            category: "",
-            labels: &[],
-        },
-        retroflux_sdk::OptionMetadata {
-            key: PALETTE_OPTION,
-            info: "Palette for Manual mode and for games without a title match in Auto mode.",
-            category: "",
-            labels: &[],
-        },
-        retroflux_sdk::OptionMetadata {
-            key: RTC_OPTION,
-            info: "Real time includes pauses and time away. Emulated follows game speed and is reproducible for replays.",
-            category: "",
-            labels: &[],
-        },
-        color::METADATA[0],
-        color::METADATA[1],
-        color::METADATA[2],
-        color::METADATA[3],
-        video::METADATA,
-        input::METADATA[0],
-        input::METADATA[1],
-        rumble::METADATA,
-    ];
-
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = &[
-        InputDescriptor {
-            port: 0,
-            control: Button::B.control(),
-            description: "B",
-        },
-        InputDescriptor {
-            port: 0,
-            control: Button::A.control(),
-            description: "A",
-        },
-        InputDescriptor {
-            port: 0,
-            control: Button::Select.control(),
-            description: "Select",
-        },
-        InputDescriptor {
-            port: 0,
-            control: Button::Start.control(),
-            description: "Start",
-        },
-        InputDescriptor {
-            port: 0,
-            control: Button::Up.control(),
-            description: "Up",
-        },
-        InputDescriptor {
-            port: 0,
-            control: Button::Down.control(),
-            description: "Down",
-        },
-        InputDescriptor {
-            port: 0,
-            control: Button::Left.control(),
-            description: "Left",
-        },
-        InputDescriptor {
-            port: 0,
-            control: Button::Right.control(),
-            description: "Right",
-        },
-        InputDescriptor {
-            port: 0,
-            control: Button::X.control(),
-            description: "Turbo A",
-        },
-        InputDescriptor {
-            port: 0,
-            control: Button::Y.control(),
-            description: "Turbo B",
-        },
+        InputDescriptor::button(0, Button::B, "B"),
+        InputDescriptor::button(0, Button::A, "A"),
+        InputDescriptor::button(0, Button::Select, "Select"),
+        InputDescriptor::button(0, Button::Start, "Start"),
+        InputDescriptor::button(0, Button::Up, "Up"),
+        InputDescriptor::button(0, Button::Down, "Down"),
+        InputDescriptor::button(0, Button::Left, "Left"),
+        InputDescriptor::button(0, Button::Right, "Right"),
+        InputDescriptor::button(0, Button::X, "Turbo A"),
+        InputDescriptor::button(0, Button::Y, "Turbo B"),
     ];
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        let Content::Bytes(bytes) = content else {
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
+        let LoadContent::Bytes(bytes) = content else {
             return Err("expected a Game Boy cartridge image".into());
         };
-        Self::new(bytes, ModelPreference::Auto).map_err(|error| error.into())
+        let model = config
+            .option(MODEL_OPTION)
+            .and_then(ModelPreference::parse)
+            .ok_or("missing or invalid console model")?;
+        let mut machine = Self::new(bytes, model)?;
+        machine.apply_choices(
+            config
+                .options()
+                .iter()
+                .copied()
+                .filter(|(key, _)| *key != MODEL_OPTION),
+        )?;
+        Ok(machine)
     }
 
     fn av_info(&self) -> AvInfo {
@@ -248,11 +264,11 @@ impl Emulator for GameBoy {
         // One sample for both ends of the frame. Only SDK playback
         // substitutes host seconds for the cartridge's dot clock.
         let now = if !self.emulated_rtc && self.bus.cartridge.has_clock() {
-            Some(rtc::unix_seconds()?)
+            Some(frame.clock().unix_seconds()?)
         } else {
             None
         };
-        self.pull_persistence(frame, now);
+        self.pull_persistence(frame, now)?;
         self.bus.external_rtc = now.is_some();
         let buttons = self.bus.joypad.input.map(frame.joypad(0));
         // Discard writes from raw run_cycles calls outside SDK playback.
@@ -280,7 +296,7 @@ impl Emulator for GameBoy {
             self.rumble.present(frame, (0, 0), false);
             return Err(error);
         }
-        self.push_persistence(frame, now);
+        self.push_persistence(frame, now)?;
         self.rumble
             .present(frame, self.bus.cartridge.take_motor_samples(), duplicate);
         Ok(Step::Continue)
@@ -302,8 +318,9 @@ impl Emulator for GameBoy {
         self.restore_state(bytes).map_err(Into::into)
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.reset_machine();
+        Ok(())
     }
 
     fn system_ram(&self) -> &[u8] {
@@ -335,57 +352,16 @@ impl Emulator for GameBoy {
     }
 
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
-        let invalid = || format!("{value:?} is not a {key} choice");
-        match key {
-            MODEL_OPTION => {
-                let previous = self.model();
-                self.select_model(ModelPreference::parse(value).ok_or_else(invalid)?);
-                if previous != self.model() {
-                    self.update_colors();
-                }
-            }
-            RUMBLE_OPTION => {
-                if !self.rumble.set(value) {
-                    return Err(invalid().into());
-                }
-            }
-            BLENDING_OPTION => {
-                if !self.video.set_blending(value) {
-                    return Err(invalid().into());
-                }
-            }
-            COLOR_CORRECTION_OPTION
-            | CORRECTION_MODE_OPTION
-            | FRONTLIGHT_OPTION
-            | DARK_FILTER_OPTION => {
-                if !self.video.colors.set(key, value) {
-                    return Err(invalid().into());
-                }
-                self.update_colors();
-            }
-            OPPOSING_DIRECTIONS_OPTION | TURBO_PERIOD_OPTION => {
-                if !self.bus.joypad.input.set(key, value) {
-                    return Err(invalid().into());
-                }
-            }
-            RTC_OPTION => {
-                self.emulated_rtc = match value {
-                    REAL_TIME => false,
-                    EMULATED => true,
-                    _ => return Err(invalid().into()),
-                };
-            }
-            COLORIZATION_OPTION => {
-                self.colorization = palette::Colorization::parse(value).ok_or_else(invalid)?;
-                self.update_palette();
-            }
-            PALETTE_OPTION => {
-                self.manual_palette = palette::find(value).ok_or_else(invalid)?;
-                self.update_palette();
-            }
-            _ => return Err(format!("unknown option {key}").into()),
-        }
-        Ok(())
+        self.apply_choices([(key, value)])
+    }
+
+    fn set_options(&mut self, updates: &[retroflux_sdk::OptionUpdate]) -> Result<(), CoreError> {
+        self.apply_choices(
+            updates
+                .iter()
+                .filter(|u| u.changed())
+                .map(|u| (u.key, u.value)),
+        )
     }
 }
 

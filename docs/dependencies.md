@@ -20,9 +20,9 @@ The [policy](../deny.toml) covers both packages, including `trace`, development 
 
 Besides local workspace paths, only crates.io and the MIT-licensed [Retroflux repository](https://github.com/nchapman/retroflux) are allowed. Git dependencies must specify `rev`. When updating Retroflux, check that all entries in [Cargo.toml](../Cargo.toml) use the same full commit and that [Cargo.lock](../Cargo.lock) resolves it. The policy checks the repository and revision requirement, not equality across entries.
 
-Both workspace packages are [GPL-2.0-only](../LICENSE), not GPL-2.0-or-later. For dependencies offering alternatives, the policy accepts MIT rather than requiring Apache-2.0, CC0-1.0 for `blake3` and `constant_time_eq`, and 0BSD for `audio-codec-algorithms`. `unicode-ident` requires Unicode-3.0 **in addition to** an alternative such as MIT. The optional `trace` feature and development tools now read compressed recordings through `zstd` and `zstd-safe` (BSD-3-Clause) and `zstd-sys` (BSD-3-Clause AND BSD-2-Clause). Retain their copyright notices, conditions and disclaimers when distributing those builds. The development graph also uses ISC (`libloading`) and Zlib (`zlib-rs`, `foldhash`, `slotmap`).
+Both workspace packages are [GPL-2.0-only](../LICENSE), not GPL-2.0-or-later. For dependencies offering alternatives, the policy accepts MIT rather than requiring Apache-2.0, CC0-1.0 for `blake3` and `constant_time_eq`. `unicode-ident` requires Unicode-3.0 **in addition to** an alternative such as MIT. The optional `trace` feature and development tools now read compressed recordings through `zstd` and `zstd-safe` (BSD-3-Clause) and `zstd-sys` (BSD-3-Clause AND BSD-2-Clause). Retain their copyright notices, conditions and disclaimers when distributing those builds. The development graph also uses ISC (`libloading`) and Zlib (`zlib-rs`, `slotmap`).
 
-**Check the distribution graph separately.** Apache-2.0 is [incompatible with GPLv2-only](https://www.gnu.org/licenses/license-list.html#apache2). The Apache-only crates `cpal`, `codespan-reporting`, `gl_generator`, `glutin_wgl_sys`, `khronos_api` and `spirv` currently enter through development audio or graphics dependencies. `triple_buffer` (MPL-2.0) enters through `retroflux-video`. The policy accepts these by crate name, not by dependency path. The [release graph check](../tools/audit.py) rejects any dependency with a license exception in the normal or build graph, except the two workspace members. To inspect the paths:
+**Check the distribution graph separately.** Apache-2.0 is [incompatible with GPLv2-only](https://www.gnu.org/licenses/license-list.html#apache2). The headless test recorders no longer pull in device audio or GPU backends. The remaining development-only exception is `triple_buffer` (MPL-2.0) through `retroflux-video`. The archive readers in the libretro test path include Apache-only crates; the license policy does not grant them an exception. The [release graph check](../tools/audit.py) rejects any dependency with a license exception in the normal or build graph, except the two workspace members. To inspect the paths:
 
 ```sh
 cargo tree --locked --workspace --all-features --target all -e normal,build
@@ -32,13 +32,13 @@ If one appears, resolve its use and license obligations before distribution. A p
 
 ## Duplicate and unused dependencies
 
-Multiple versions warn rather than fail. The locked development graph has eight pairs: `hashbrown` (graphics and indexing), `libloading` (graphics and libretro), `mach2` (`audio_thread_priority` and `cpal`), `jni-sys` (Android), `windows-link` (JNI and Windows bindings), `syn` (proc macros), and `thiserror` with `thiserror-impl` (Android NDK versus newer consumers). Inspect changes with:
+Multiple versions warn rather than fail. The locked development graph has multiple versions of `libloading`, `lzma-rust2` and `syn`. Inspect changes with:
 
 ```sh
 cargo tree --locked --workspace --all-features --target all -d
 cargo tree --locked --workspace --all-features --target all -e normal,build -d
 ```
 
-The second command currently shows no duplicates. Prefer updating the parent dependency over forcing incompatible versions together.
+The second command excludes development dependencies. Prefer updating the parent dependency over forcing incompatible versions together.
 
 Optionally run `cargo machete` from the root with [cargo-machete](https://github.com/bnjbvr/cargo-machete) installed. This is a separate heuristic, not part of the audit. Check reported uses in macros, examples, tests and feature-gated code before removing anything, then run `mise run check`.

@@ -1,7 +1,7 @@
 //! Frontend input policy, applied once per poll before driving the Game Boy rows.
 
 use crate::{Buttons, joypad};
-use retroflux_sdk::{Button, CoreOption, Joypad, OptionMetadata};
+use retroflux_sdk::{Button, CoreOption, Joypad};
 
 /// Repeat interval for X (Turbo A) and Y (Turbo B), in frames from 4 to 120, or Disabled.
 pub const TURBO_PERIOD_OPTION: &str = "retroflux_gb_turbo_period";
@@ -23,33 +23,20 @@ const DISABLED: &str = "Disabled";
 const ENABLED: &str = "Enabled";
 
 pub(crate) const OPTIONS: [CoreOption; 2] = [
-    CoreOption {
-        key: TURBO_PERIOD_OPTION,
-        description: "Turbo button period",
-        default: PERIODS[0],
-        values: PERIODS,
-    },
-    CoreOption {
-        key: OPPOSING_DIRECTIONS_OPTION,
-        description: "Allow opposing directions",
-        default: DISABLED,
-        values: &[DISABLED, ENABLED],
-    },
-];
-
-pub(crate) const METADATA: [OptionMetadata; 2] = [
-    OptionMetadata {
-        key: TURBO_PERIOD_OPTION,
-        info: "Frames between presses while holding X (Turbo A) or Y (Turbo B).",
-        category: "",
-        labels: &[],
-    },
-    OptionMetadata {
-        key: OPPOSING_DIRECTIONS_OPTION,
-        info: "Allow left and right or up and down together. Some games may glitch.",
-        category: "",
-        labels: &[],
-    },
+    CoreOption::new(
+        TURBO_PERIOD_OPTION,
+        "Turbo button period",
+        PERIODS[0],
+        PERIODS,
+    )
+    .info("Frames between presses while holding X (Turbo A) or Y (Turbo B)."),
+    CoreOption::new(
+        OPPOSING_DIRECTIONS_OPTION,
+        "Allow opposing directions",
+        DISABLED,
+        &[DISABLED, ENABLED],
+    )
+    .info("Allow left and right or up and down together. Some games may glitch."),
 ];
 
 #[derive(Clone, Debug)]
@@ -242,8 +229,8 @@ mod tests {
                 .copied()
                 .eq((4..=120).map(|n| n.to_string()))
         );
-        for (option, metadata) in OPTIONS.iter().zip(METADATA) {
-            assert_eq!(option.key, metadata.key);
+        for option in OPTIONS {
+            assert!(!option.info.is_empty());
             for value in option.values {
                 assert!(input.set(option.key, value));
             }

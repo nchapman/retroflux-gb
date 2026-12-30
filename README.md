@@ -28,7 +28,7 @@ The safe Rust port of [Gambatte](https://github.com/libretro/gambatte-libretro) 
 
 ### Run without a game ROM
 
-From the repository root, use [mise](https://mise.jdx.dev/) and Python 3.11+. On Ubuntu install `pkg-config`, `libasound2-dev` and `libudev-dev`. Review [mise.toml](mise.toml) before trusting it. Cargo fetches the [pinned SDK](Cargo.toml) on first build; no sibling checkout is needed.
+From the repository root, use [mise](https://mise.jdx.dev/) and Python 3.11+. On Ubuntu install `pkg-config` and `libudev-dev`. Review [mise.toml](mise.toml) before trusting it. Cargo fetches the [pinned SDK](Cargo.toml) on first build; no sibling checkout is needed.
 
 ```sh
 mise trust

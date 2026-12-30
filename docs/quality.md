@@ -19,7 +19,7 @@ workload. Record intentional sound changes against a separate audio baseline.
 
 ## Without game files
 
-From the repository root, review [mise.toml](../mise.toml), then run `mise trust`, `mise install` and `mise run doctor`. The ordinary check needs the pinned Rust toolchain with Clippy and rustfmt, Python 3.11+ for the tool tests and access to the locked Cargo dependencies on first build. On Ubuntu install `pkg-config libasound2-dev libudev-dev` for host dependencies.
+From the repository root, review [mise.toml](../mise.toml), then run `mise trust`, `mise install` and `mise run doctor`. The ordinary check needs the pinned Rust toolchain with Clippy and rustfmt, Python 3.11+ for the tool tests and access to the locked Cargo dependencies on first build. On Ubuntu install `pkg-config libudev-dev` for host dependencies.
 
 | Command | Evidence |
 | --- | --- |

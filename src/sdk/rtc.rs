@@ -1,13 +1,6 @@
-//! The SDK supplies battery cells but no clock callback. Sample host time
-//! here, never in the mapper or the deterministic instruction runner.
+//! Translate SDK wall-clock samples into cartridge save timestamps.
 
 use crate::cartridge::Cartridge;
-use retroflux_sdk::CoreError;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-pub(super) fn unix_seconds() -> Result<u64, CoreError> {
-    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
-}
 
 // Real-time saves reuse the four-byte dot phase for Unix seconds. Tag
 // them in formerly cleared bits, so a legacy phase is never an epoch.

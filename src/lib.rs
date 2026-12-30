@@ -43,14 +43,15 @@
 //! `retroflux-test-host` development dependency:
 //!
 //! ```
-//! use retroflux_gb::GameBoy;
-//! use retroflux_sdk::Content;
+//! use retroflux_gb::{GameBoy, RTC_OPTION};
+//! use retroflux_sdk::{Content, Load};
 //! use retroflux_test_host::TestHost;
 //!
 //! let mut rom = vec![0_u8; 32 * 1024];
 //! rom[0x100] = 0x76; // HALT: the LCD and sound hardware keep running.
 //! rom[0x14d] = 0xe7;
-//! let mut host = TestHost::<GameBoy>::load(Content::Bytes(&rom))?;
+//! let load = Load::content(Content::Bytes(&rom)).options(&[(RTC_OPTION, "Emulated")]);
+//! let mut host = TestHost::<GameBoy>::load(load)?;
 //! host.run_frames(2)?;
 //! assert_eq!(host.video.presentations(), 2);
 //! assert!(!host.audio.samples().is_empty());

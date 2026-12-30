@@ -2,7 +2,7 @@ use retroflux_gb::{
     COLORIZATION_OPTION as COLORIZATION, DMG_SHADES, DOTS_PER_FRAME, GameBoy, MODEL_OPTION,
     ModelPreference, PALETTE_OPTION as PALETTE,
 };
-use retroflux_sdk::{Content, Emulator};
+use retroflux_sdk::{Content, Emulator, Load};
 use retroflux_test_host::TestHost;
 
 // Draw the same 0,1,2,3 stripe through BGP, OBP0 and OBP1 on line zero.
@@ -164,11 +164,11 @@ fn a_live_palette_change_recolors_background_and_both_sprite_palettes_without_re
     let mut after = vec![0; snapshot.len()];
     gb.save_state(&mut after).unwrap();
     assert!(snapshot == after, "palette selection is presentation only");
-    gb.reset();
+    gb.reset().unwrap();
     assert_eq!(gb.frame()[0], [0xffdf; retroflux_gb::WIDTH]);
     gb.restore_state(&snapshot).unwrap();
     assert_eq!(gb.frame()[0], line);
-    gb.reset();
+    gb.reset().unwrap();
     gb.run_cycles(2 * DOTS_PER_FRAME as u32);
     assert_eq!(gb.frame()[0], line);
 }
@@ -176,22 +176,24 @@ fn a_live_palette_change_recolors_background_and_both_sprite_palettes_without_re
 #[test]
 fn disabled_dmg_colorization_matches_grayscale_without_gbc_only_correction() {
     use retroflux_gb::COLOR_CORRECTION_OPTION;
-    let mut host = TestHost::<GameBoy>::load(Content::Bytes(&stripes())).unwrap();
-    host.session().set_option(COLORIZATION, "Manual").unwrap();
-    host.session()
-        .set_option(COLOR_CORRECTION_OPTION, "Disabled")
-        .unwrap();
-    host.session()
-        .set_option(PALETTE, "GBC - Grayscale")
-        .unwrap();
+    let options = [
+        (COLORIZATION, "Manual"),
+        (COLOR_CORRECTION_OPTION, "Disabled"),
+        (PALETTE, "GBC - Grayscale"),
+    ];
+    let mut host =
+        TestHost::<GameBoy>::load(Load::content(Content::Bytes(&stripes())).options(&options))
+            .unwrap();
     host.run_frames(3).unwrap();
     let gray = host.video.last_frame().unwrap().data.to_vec();
-    host.session()
+    host.session_mut()
         .set_option(COLOR_CORRECTION_OPTION, "GBC only")
         .unwrap();
     host.run_frames(1).unwrap();
     assert!(host.video.last_frame().unwrap().data != gray);
-    host.session().set_option(COLORIZATION, "Disabled").unwrap();
+    host.session_mut()
+        .set_option(COLORIZATION, "Disabled")
+        .unwrap();
     host.run_frames(1).unwrap();
     assert!(host.video.last_frame().unwrap().data == gray);
 }
@@ -199,34 +201,42 @@ fn disabled_dmg_colorization_matches_grayscale_without_gbc_only_correction() {
 #[test]
 fn sdk_display_options_follow_the_active_palette_without_changing_machine_state() {
     use retroflux_gb::{BLENDING_OPTION, COLOR_CORRECTION_OPTION, DARK_FILTER_OPTION};
-    let mut host = TestHost::<GameBoy>::load(Content::Bytes(&stripes())).unwrap();
-    host.session().set_option(COLORIZATION, "Manual").unwrap();
-    host.session()
-        .set_option(COLOR_CORRECTION_OPTION, "Disabled")
-        .unwrap();
+    let options = [
+        (COLORIZATION, "Manual"),
+        (COLOR_CORRECTION_OPTION, "Disabled"),
+    ];
+    let mut host =
+        TestHost::<GameBoy>::load(Load::content(Content::Bytes(&stripes())).options(&options))
+            .unwrap();
     host.run_frames(3).unwrap();
     let raw = host.video.last_frame().unwrap().data.to_vec();
     let checkpoint = host.capture_state().unwrap();
-    host.session()
+    host.session_mut()
         .set_option(COLOR_CORRECTION_OPTION, "GBC only")
         .unwrap();
     assert!(host.capture_state().unwrap() == checkpoint);
     host.run_frames(1).unwrap();
     assert!(host.video.last_frame().unwrap().data == raw);
-    host.session().set_option(PALETTE, "GBC - Blue").unwrap();
+    host.session_mut()
+        .set_option(PALETTE, "GBC - Blue")
+        .unwrap();
     host.run_frames(1).unwrap();
     let corrected = host.video.last_frame().unwrap().data.to_vec();
-    host.session()
+    host.session_mut()
         .set_option(COLOR_CORRECTION_OPTION, "Disabled")
         .unwrap();
     host.run_frames(1).unwrap();
     assert!(host.video.last_frame().unwrap().data != corrected);
-    host.session().set_option(PALETTE, "GB - DMG").unwrap();
-    host.session().set_option(DARK_FILTER_OPTION, "25").unwrap();
+    host.session_mut().set_option(PALETTE, "GB - DMG").unwrap();
+    host.session_mut()
+        .set_option(DARK_FILTER_OPTION, "25")
+        .unwrap();
     host.run_frames(1).unwrap();
     assert!(host.video.last_frame().unwrap().data != raw);
-    host.session().set_option(DARK_FILTER_OPTION, "0").unwrap();
-    host.session()
+    host.session_mut()
+        .set_option(DARK_FILTER_OPTION, "0")
+        .unwrap();
+    host.session_mut()
         .set_option(BLENDING_OPTION, "Simple")
         .unwrap();
     host.restore_state(&checkpoint).unwrap();
@@ -242,15 +252,18 @@ fn sdk_display_options_follow_the_active_palette_without_changing_machine_state(
 
 #[test]
 fn sdk_applies_the_palette_only_in_dmg_mode_and_remembers_it_across_model_changes() {
-    let mut host = TestHost::<GameBoy>::load(Content::Bytes(&stripes())).unwrap();
-    host.session().set_option(COLORIZATION, "Manual").unwrap();
-    host.session().set_option(MODEL_OPTION, "CGB").unwrap();
+    let options = [(COLORIZATION, "Manual"), (MODEL_OPTION, "CGB")];
+    let mut host =
+        TestHost::<GameBoy>::load(Load::content(Content::Bytes(&stripes())).options(&options))
+            .unwrap();
     host.run_frames(3).unwrap();
     let original = host.video.last_frame().unwrap().data.to_vec();
-    host.session().set_option(PALETTE, "GB - Pocket").unwrap();
+    host.session_mut()
+        .set_option(PALETTE, "GB - Pocket")
+        .unwrap();
     host.run_frames(1).unwrap();
     assert!(host.video.last_frame().unwrap().data == original);
-    host.session().set_option(MODEL_OPTION, "DMG").unwrap();
+    host.session_mut().set_option(MODEL_OPTION, "DMG").unwrap();
     host.run_frames(3).unwrap();
     let frame = host.video.last_frame().unwrap();
     assert_eq!(
@@ -262,20 +275,20 @@ fn sdk_applies_the_palette_only_in_dmg_mode_and_remembers_it_across_model_change
 #[test]
 fn the_default_picture_is_gray_on_dmg_and_corrected_on_cgb() {
     use retroflux_gb::COLOR_CORRECTION_OPTION as CORRECTION;
-    let mut host = TestHost::<GameBoy>::load(Content::Bytes(&stripes())).unwrap();
-    host.run_frames(3).unwrap();
-    let frame = host.video.last_frame().unwrap();
-    assert_eq!(frame.data[..8], [0xdf, 0xff, 0x14, 0xa5, 0x8a, 0x52, 0, 0]);
-
-    let mut last_frame = |options: &[(&str, &str)]| {
-        host.session().set_option(MODEL_OPTION, "CGB").unwrap();
-        for (key, value) in options {
-            host.session().set_option(key, value).unwrap();
-        }
+    let rom = stripes();
+    let load = Load::content(Content::Bytes(&rom));
+    let last_frame = |options: &[(&str, &str)]| {
+        let mut host = TestHost::<GameBoy>::load(load.options(options)).unwrap();
         host.run_frames(3).unwrap();
         host.video.last_frame().unwrap().data.to_vec()
     };
-    let default = last_frame(&[]);
-    assert!(default == last_frame(&[(CORRECTION, "Always")]));
-    assert!(default != last_frame(&[(CORRECTION, "Disabled")]));
+    assert_eq!(
+        last_frame(&[])[..8],
+        [0xdf, 0xff, 0x14, 0xa5, 0x8a, 0x52, 0, 0]
+    );
+
+    let cgb = (MODEL_OPTION, "CGB");
+    let default = last_frame(&[cgb]);
+    assert!(default == last_frame(&[cgb, (CORRECTION, "Always")]));
+    assert!(default != last_frame(&[cgb, (CORRECTION, "Disabled")]));
 }

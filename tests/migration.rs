@@ -2,7 +2,7 @@
 //! image, RAM and RTC together, in that order, before and after continuation.
 
 use retroflux_gb::{GameBoy, MODEL_OPTION, RTC_OPTION};
-use retroflux_sdk::Content;
+use retroflux_sdk::{Content, Load};
 use retroflux_test_host::TestHost;
 
 fn capture(host: &mut TestHost<GameBoy>, expected: &str) -> [Vec<u8>; 3] {
@@ -45,16 +45,12 @@ fn release_checkpoints_resume_with_their_battery_and_clock() {
         rom[0x147] = kind;
         rom[0x149] = 2;
         rom[0x14d] = 0u8.wrapping_sub(27).wrapping_sub(kind);
-        let load = || {
-            let mut host = TestHost::<GameBoy>::load(Content::Bytes(&rom)).unwrap();
-            host.session().set_option(MODEL_OPTION, model).unwrap();
-            host.session().set_option(RTC_OPTION, "Emulated").unwrap();
-            host
-        };
-        let mut producer = load();
+        let options = [(MODEL_OPTION, model), (RTC_OPTION, "Emulated")];
+        let load = Load::content(Content::Bytes(&rom)).options(&options);
+        let mut producer = TestHost::<GameBoy>::load(load).unwrap();
         producer.run_frames(3).unwrap();
         let [state, ram, rtc] = capture(&mut producer, checkpoint);
-        let mut resumed = load();
+        let mut resumed = TestHost::<GameBoy>::load(load).unwrap();
         resumed.restore_save_ram(&ram).unwrap();
         resumed.restore_rtc(&rtc).unwrap();
         resumed.restore_state(&state).unwrap();

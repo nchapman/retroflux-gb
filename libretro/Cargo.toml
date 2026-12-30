@@ -13,15 +13,12 @@ retroflux-gb = { path = ".." }
 retroflux-libretro-export.workspace = true
 
 [dev-dependencies]
-retroflux-audio.workspace = true
 retroflux-compare.workspace = true
-retroflux-core.workspace = true
 retroflux-input.workspace = true
 retroflux-libretro.workspace = true
 retroflux-runtime.workspace = true
 retroflux-sdk.workspace = true
 retroflux-test-host.workspace = true
-retroflux-video.workspace = true
 blake3 = "1.8"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

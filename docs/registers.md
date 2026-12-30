@@ -34,9 +34,11 @@ all 211 routes in the public [DMG](../suites/gameplay/acceptance/dmg.json),
 the export with `--fast`, `--case` or `--suite`.
 
 Each route starts post-boot with fresh RAM and SDK defaults. The example
-reopens the raw ROM, `.zst` file or named ZIP member and recording, checks their logical
+reopens the raw ROM or named ZIP, 7z or `.zst` member and recording, checks their logical
 identities, encoding, step count and model, and consumes the complete movie
-from step one. Headless replay uses the native input mapper (including turbo
+from step one. Native replay requires the default controller layout. It rejects
+v2 single-pad pins and v3 controller overrides before the first step.
+Headless replay uses the native input mapper (including turbo
 and opposing directions) and presentation pacing, not a fixed cycle budget.
 Duplicate presentations still consume input. It discards A/V, keeps battery
 RAM in the machine and rejects RTC cartridges and non-default overrides.
@@ -114,8 +116,8 @@ Neither hooks nor the observer are compiled into default playback.
 
 The native workload tools use the shared verifier: 512 KiB JSON,
 16 MiB per file, 8 MiB expanded cartridge, 1,000,000 steps total (300,000
-for the complete compatibility register report). ZIP selection requires one
-matching cartridge identity and the exact Lab member name. The scan expands
-at most 16 MiB in total and rejects duplicate names and ambiguous matches.
+for the complete compatibility register report). Archive selection requires the
+exact Lab member name and matching cartridge identity. Other files can have
+identical bytes. ZIPs with unsafe or duplicate names are rejected.
 Keep workload JSON private. Test without private inputs using
 `cargo test --locked --features trace --example watch --example registers`.

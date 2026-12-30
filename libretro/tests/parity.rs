@@ -6,14 +6,12 @@ mod support;
 
 use std::{fs, process::Command, time::SystemTime};
 
-use retroflux_audio::AudioRecorder;
-use retroflux_core::{Button, Control, Device, Host, Rtc, SaveRam, SaveState, Step};
 use retroflux_input::ScriptedInput;
 use retroflux_libretro::{Directories, LibretroCore, MemoryRegion};
 use retroflux_runtime::{AvHistory, run_steps};
-use retroflux_sdk::Content;
-use retroflux_test_host::TestHost;
-use retroflux_video::FrameRecorder;
+use retroflux_sdk::host::{Host, Rtc, SaveRam, SaveState};
+use retroflux_sdk::{Button, Content, Control, Device, Step};
+use retroflux_test_host::{AudioRecorder, FrameRecorder, TestHost};
 
 use support::TestDir;
 
@@ -191,6 +189,11 @@ impl Pair {
         );
         let exported = self.exported.video.last_frame().unwrap();
         let native = self.native.video.last_frame().unwrap();
+        for frame in [native, exported] {
+            assert_eq!((frame.width, frame.height, frame.pitch), (160, 144, 320));
+            assert_eq!(frame.format, retroflux_sdk::PixelFormat::Rgb565);
+            assert_eq!(frame.data.len(), 144 * 320);
+        }
         let pixels = exported
             .data
             .iter()
@@ -318,12 +321,12 @@ fn rumble_pulse_uses_only_lower_window_writes_and_stops_on_silence() {
 
 #[test]
 fn short_audio_write_silences_active_motors() {
-    use retroflux_core::{
-        AudioSink,
+    use retroflux_sdk::NativeSession;
+    use retroflux_sdk::{
         RumbleMotor::{Strong, Weak},
         StereoSample,
+        host::AudioSink,
     };
-    use retroflux_sdk::NativeSession;
     struct Audio {
         reject: bool,
     }
@@ -363,7 +366,7 @@ fn rumble_reaches_native_and_exported_hosts() {
         assert_eq!(pair.exported.av.rumble(), expected);
         for (value, strength) in [("5", 32770), ("0", 0), ("10", u16::MAX)] {
             pair.native
-                .session()
+                .session_mut()
                 .set_option(RUMBLE_OPTION, value)
                 .unwrap();
             pair.session.set_option(RUMBLE_OPTION, value).unwrap();
@@ -401,7 +404,10 @@ fn mbc3_rollover_and_replay() {
 fn rollover_and_replay() {
     let mut pair = Pair::open(&rollover_rom(), "parity-rtc");
     let key = "retroflux_gb_rtc";
-    pair.native.session().set_option(key, "Emulated").unwrap();
+    pair.native
+        .session_mut()
+        .set_option(key, "Emulated")
+        .unwrap();
     pair.session.set_option(key, "Emulated").unwrap();
     pair.run(30);
     assert_eq!(pair.native.session().system_ram()[0], 59);
@@ -588,7 +594,7 @@ fn exported_core_matches_native_frame_by_frame() {
     // A live option change rebuilds the machine, but the exporter pinned
     // the DMG memory layout before the first frame.
     let key = retroflux_gb::MODEL_OPTION;
-    pair.native.session().set_option(key, "CGB").unwrap();
+    pair.native.session_mut().set_option(key, "CGB").unwrap();
     pair.session.set_option(key, "CGB").unwrap();
     pair.step();
     assert_eq!(pair.native.session().system_ram().len(), 8192);

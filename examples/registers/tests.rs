@@ -1,6 +1,5 @@
 use super::*;
-use retroflux_trace::recording::Replay;
-use retroflux_trace::recording::{Frame, Recording, content_id};
+use retroflux_trace::recording::{ControllerLayout, Frame, Recording, Replay, content_id};
 use serde_json::Value;
 use std::{
     fs::{self, File},
@@ -37,9 +36,11 @@ fn group_fixture(dir: &Path, group: &str, plans: &[(&str, &str, &str)]) -> Value
         let content = dir.join(if color { "test.zip" } else { "test.gb" });
         if color {
             let mut zip = ZipWriter::new(File::create(&content).unwrap());
-            zip.start_file("test.gbc", SimpleFileOptions::default())
-                .unwrap();
-            zip.write_all(&rom).unwrap();
+            // Only the exported name selects the cartridge, not byte identity.
+            for name in ["copy.gbc", "test.gbc"] {
+                zip.start_file(name, SimpleFileOptions::default()).unwrap();
+                zip.write_all(&rom).unwrap();
+            }
             zip.finish().unwrap();
         } else {
             fs::write(&content, &rom).unwrap();
@@ -209,14 +210,43 @@ fn rejects_changed_inputs_and_late_errors_without_partial_output() {
     rejects(data.to_string().as_bytes());
 }
 
+fn rejects_pinned_layout(single_pad: bool, layout: ControllerLayout) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pinned.rfr");
+    let mut rom = vec![0; 32768];
+    rom[0x14d] = 0xe7;
+    let id = content_id(Some(&rom[..])).unwrap();
+    let mut movie = Recording::create_with_layout(&path, id, single_pad, &layout).unwrap();
+    movie.push(Frame::default()).unwrap();
+    movie.publish(1, |_| Ok(())).unwrap();
+
+    let movie = Replay::open(&path).unwrap();
+    let error = registers::replay(&rom, movie).unwrap_err();
+    assert!(error.to_string().contains("controller layout"), "{error}");
+}
+
+#[test]
+fn rejects_pinned_v2_single_pad() {
+    rejects_pinned_layout(true, ControllerLayout::default());
+}
+
+#[test]
+fn rejects_pinned_v3_candidate_layout() {
+    rejects_pinned_layout(
+        false,
+        ControllerLayout {
+            candidate: vec![(0, 0)],
+            ..ControllerLayout::default()
+        },
+    );
+}
+
 #[test]
 fn rejects_partly_consumed_movies_and_oversized_extracted_roms() {
     let dir = tempfile::tempdir().unwrap();
     let data = fixture(dir.path());
     let routes = workload(data.to_string().as_bytes()).unwrap();
-    let (rom, mut movie) = routes[0]
-        .open(inputs::resolve_archive(&routes[0].content_id))
-        .unwrap();
+    let (rom, mut movie) = routes[0].open_member(inputs::read_member).unwrap();
     movie.read_frame().unwrap();
     assert!(registers::replay(&rom, movie).is_err());
 
@@ -228,14 +258,14 @@ fn rejects_partly_consumed_movies_and_oversized_extracted_roms() {
         .unwrap();
     zip.finish().unwrap();
     assert!(
-        inputs::resolve_archive(&color.content_id)(&dir.path().join("test.zip"))
-            .unwrap_err()
-            .to_string()
-            .contains("exceeds")
+        inputs::read_member(
+            &dir.path().join("test.zip"),
+            "test.gbc",
+            inputs::LIMITS.max_content
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("limit")
     );
-    assert!(
-        color
-            .open(inputs::resolve_archive(&color.content_id))
-            .is_err()
-    );
+    assert!(color.open_member(inputs::read_member).is_err());
 }
