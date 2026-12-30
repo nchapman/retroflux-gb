@@ -5,7 +5,7 @@ mod inputs;
 use retroflux_gb::GameBoy;
 use retroflux_sdk::{Content, CoreError, InspectMemory, NativeSession, Step};
 use retroflux_test_host::TestHost;
-use retroflux_trace::watch::Watch;
+use retroflux_trace::{recording::Frame, watch::Watch};
 use serde_json::{Value, json};
 use std::io::{self, Read};
 
@@ -17,7 +17,7 @@ fn report(input: impl Read, offset: u64, through: u64) -> Result<Value, CoreErro
     if !(1..=route.frames).contains(&through) {
         return Err("through must be in 1..=route frames".into());
     }
-    let (rom, frames) = route.load_member(inputs::read_member)?;
+    let (rom, mut movie) = route.open_member(inputs::read_member)?;
     let (session, model) = NativeSession::load_with_metadata(Content::Bytes(&rom), GameBoy::model)?;
     inputs::check_model(model, &route.mode)?;
     if !session.rtc().is_empty() {
@@ -28,7 +28,8 @@ fn report(input: impl Read, offset: u64, through: u64) -> Result<Value, CoreErro
         .ok_or("offset outside physical WRAM")?;
     let mut watch = Watch::new(target);
     let mut player = TestHost::counting(session);
-    for mut frame in frames.into_iter().take(through as usize) {
+    for _ in 0..through {
+        let mut frame = Frame(movie.read_frame()?);
         let (session, mut host) = player.parts_with_input(&mut frame);
         if session.step_observed(&mut host, &mut watch)? != Step::Continue {
             return Err("unexpected shutdown during replay".into());
@@ -58,7 +59,7 @@ mod tests {
     use retroflux_compare::capture::Capture;
 
     use retroflux_sdk::LogicalAddress;
-    use retroflux_trace::recording::{Frame, Recording, Replay, content_id};
+    use retroflux_trace::recording::{Recording, Replay, content_id};
 
     fn cartridge() -> Vec<u8> {
         let mut rom = vec![0; 32768];
@@ -159,11 +160,9 @@ mod tests {
         assert_eq!(watch.report()["frames"], 3);
     }
 
-    #[test]
-    fn one_verified_route_only_with_bounded_steps_and_no_private_output() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("probe.gbc");
-        let movie = dir.path().join("probe.rfr");
+    fn fixture(dir: &std::path::Path) -> Value {
+        let path = dir.join("probe.gbc");
+        let movie = dir.join("probe.rfr");
         let rom = cartridge();
         std::fs::write(&path, &rom).unwrap();
         let id = content_id(Some(rom.as_slice())).unwrap();
@@ -177,8 +176,49 @@ mod tests {
             "content":path,"zip_member":null,"content_id":blake3::Hash::from(id).to_string(),
             "recording":movie,"encoding":replay.encoding(),"recording_checksum":blake3::Hash::from(replay.checksum()).to_string(),
             "frames":2,"candidate_options":[],"reference_options":{}});
-        let mut data =
-            json!({"schema":"retroflux.workload.v1","project":"retroflux-gb","cases":[case]});
+        json!({"schema":"retroflux.workload.v1","project":"retroflux-gb","cases":[case]})
+    }
+
+    #[test]
+    fn repeated_queries_need_the_stores_before_the_checkpoint() {
+        use retroflux_test_host::seek::{Limits, SeekIndex};
+
+        let dir = tempfile::tempdir().unwrap();
+        let input = fixture(dir.path()).to_string();
+        let rom = cartridge();
+        let mut index = SeekIndex::<GameBoy>::build(
+            &dir.path().join("probe.rfr"),
+            Content::Bytes(&rom),
+            &[],
+            Limits {
+                interval: 1,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let target = retroflux_sdk::Location {
+            region: "wram",
+            offset: 0x2005,
+        };
+        for end in [2, 1, 2] {
+            let cold = report(input.as_bytes(), target.offset, end as u64).unwrap();
+            let mut full = Watch::new(target);
+            let hit = index.observe(1, end, &mut full).unwrap();
+            assert_eq!(hit.skipped, 0);
+            assert_eq!(full.report(), cold["watch"]);
+            assert_eq!(cold["value"], 0x56);
+        }
+
+        // Both the change and its no-op echo occurred in the skipped step.
+        let mut tail = Watch::new(target);
+        assert_eq!(index.observe(2, 2, &mut tail).unwrap().skipped, 1);
+        assert!(tail.last_store().is_none());
+    }
+
+    #[test]
+    fn one_verified_route_only_with_bounded_steps_and_no_private_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut data = fixture(dir.path());
         let run =
             |data: &Value, offset, through| report(data.to_string().as_bytes(), offset, through);
         let result = run(&data, 0x2005, 1).unwrap();
@@ -188,6 +228,7 @@ mod tests {
         for (offset, through) in [(0, 0), (0, 3), (0x8000, 1)] {
             assert!(run(&data, offset, through).is_err());
         }
+        let case = data["cases"][0].clone();
         data["cases"].as_array_mut().unwrap().push(case);
         data["cases"][1]["id"] = json!("other");
         assert!(run(&data, 0, 1).is_err());
