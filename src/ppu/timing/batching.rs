@@ -92,7 +92,7 @@ impl Ppu {
         end: u16,
         interrupts: &mut Interrupts,
     ) -> bool {
-        if self.window_triggered
+        if self.window_open()
             && self.lcdc & LCDC_WIN_ENABLE != 0
             && self.wx <= (WIDTH as u8 - 1) + WX_OFFSET
         {
@@ -360,6 +360,7 @@ impl Ppu {
         {
             self.work.fast_tiles += (WIDTH / TILE_PIXELS) as u64;
         }
+        self.latch_window(0, DOTS_PER_LINE);
         self.hdma_request = true;
         self.stat_line = self.lyc_match && self.stat & STAT_LYC_INT != 0;
         self.lyc_match = self.lyc == line + 1;
@@ -371,7 +372,7 @@ impl Ppu {
     fn render_dmg_line_pixels(&mut self, line: u8, obj_8x16: bool) {
         let win_enabled = self.lcdc & LCDC_WIN_ENABLE != 0;
         let win_active =
-            self.window_triggered && win_enabled && self.wx <= (WIDTH as u8 - 1) + WX_OFFSET;
+            self.window_open() && win_enabled && self.wx <= (WIDTH as u8 - 1) + WX_OFFSET;
         let bg_end = if win_active {
             usize::from(self.wx.saturating_sub(WX_OFFSET))
         } else {
@@ -599,6 +600,7 @@ impl Ppu {
         {
             self.work.fast_tiles += (WIDTH / TILE_PIXELS) as u64;
         }
+        self.latch_window(0, DOTS_PER_LINE);
         self.hdma_request = true;
         self.stat_line = self.lyc_match && self.stat & STAT_LYC_INT != 0;
         self.lyc_match = self.lyc == line + 1;
@@ -610,7 +612,7 @@ impl Ppu {
     fn render_cgb_line_pixels(&mut self, line: u8, obj_8x16: bool) {
         let win_enabled = self.lcdc & LCDC_WIN_ENABLE != 0;
         let win_active =
-            self.window_triggered && win_enabled && self.wx <= (WIDTH as u8 - 1) + WX_OFFSET;
+            self.window_open() && win_enabled && self.wx <= (WIDTH as u8 - 1) + WX_OFFSET;
         let bg_end = if win_active {
             usize::from(self.wx.saturating_sub(WX_OFFSET))
         } else {
@@ -723,14 +725,17 @@ impl Ppu {
         }
     }
 
+    /// Scan the entries which `start_line` has not already read. OAM or
+    /// LCDC can change between those two samples.
     #[inline]
     fn scan_line_sprites(&mut self, line: u8, obj_8x16: bool, sort_by_x: bool) {
-        self.sprite_count = 0;
         if self.lcdc & LCDC_OBJ_ENABLE == 0 {
+            self.sprite_count = 0;
             return;
         }
         self.ensure_oam_mask(obj_8x16);
-        let mut bits = self.oam_line_mask[usize::from(line)];
+        let unscanned = !0 << self.scanned_entries(self.dot);
+        let mut bits = self.oam_line_mask[usize::from(line)] & unscanned;
         if bits == 0 {
             return;
         }

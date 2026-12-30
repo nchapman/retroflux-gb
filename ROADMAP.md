@@ -1,6 +1,6 @@
 # Retroflux GB roadmap
 
-**Reopen L4 for the expanded acceptance group.** Reproduce and fix differences in `shared-gb` and `shared-gbc` with the [replay commands](suites/gameplay/README.md). The original 11 routes match Gambatte across 37,792 steps. The next milestone is L5: show that the core holds up across more games, longer sessions and the weakest supported handheld.
+**L4 is met for the expanded acceptance group.** All 200 routes in `shared-gb` and `shared-gbc` match on all four channels, after fixing [12 differences](docs/investigations/cgb-parity.md#twelve-shared-route-differences). The original 11 routes match Gambatte across 37,792 steps. The next milestone is L5: show that the core holds up across more games, longer sessions and the weakest supported handheld.
 
 **v1.0 means a trustworthy replacement for the pinned Gambatte configuration within a reviewed scope.** It does not mean perfect hardware simulation. `v1`, `cgb-v1`, `v2` and `cgb-v2` are private suite names, not releases. See [the handoff](PLAN.md) for setup and pins, [gameplay history](suites/gameplay/history.md) for first differences, [timing](docs/timing.md) for measurement methods and [the retrospective](docs/porting.md) for lessons to carry into other ports.
 

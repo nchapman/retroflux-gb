@@ -29,9 +29,15 @@ dots remaining, including the wait for background tile reads. Older
 readers can reject waits above six. On either model a late SCX write can preserve the
 initial fine scroll in the high nibble of the discard count (1–8 for
 scroll 0–7, zero for live SCX). Older readers reject that nonzero nibble.
-A CGB window match sampled ahead of pixel output stores the effective WX
-in the high byte of the fetch delay (zero for live WX). Older readers can
-reject that latch. Completed VRAM DMA now retains its advanced source and
+A window match sampled ahead of pixel output, now on either model, stores
+the effective WX in the high byte of the fetch delay (zero for live WX).
+Older readers can reject that latch, always on DMG. The high three bits of the
+pushed-tile count hold extra passes of the initial fine-scroll comparison
+(zero for the usual first pass). Older readers can reject those images too.
+The window latch now records a WY match near the end of an earlier line
+rather than at dot four, and at normal speed the first object is read before
+a line starts. An older mid-frame image can therefore draw its first resumed
+line or window differently. Completed VRAM DMA now retains its advanced source and
 destination instead of clearing them. The destination keeps the full
 16-bit counter; only the VRAM write address wraps at 8 KiB. The CPU
 speed and LCD origin together determine the restored LCD sampling phase.

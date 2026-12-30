@@ -19,9 +19,9 @@ use super::render::{
 use super::{
     DOTS_PER_LINE, DRAW_DOTS, Dots, Interrupts, LAST_WX, LCDC_BG_ENABLE, LCDC_BG_MAP,
     LCDC_BG_UNSIGNED, LCDC_OBJ_8X16, LCDC_OBJ_ENABLE, LCDC_WIN_ENABLE, LCDC_WIN_MAP, LINE_COUNT,
-    LINE_TILES, LY_UPDATE_DOT, MAP_COLUMNS, MAX_SPRITES, Mode, OAM_ENTRY_BYTES, OAM_ENTRY_DOTS,
-    OAM_SCAN_DOTS, OAM_Y_OFFSET, Ppu, STAT_HBLANK_INT, STAT_LYC_INT, STAT_OAM_INT, STAT_VBLANK_INT,
-    VISIBLE_LINES, WIDTH, WX_OFFSET,
+    LINE_TILES, LY_UPDATE_DOT, MAP_COLUMNS, MAX_SPRITES, Mode, OAM_ENTRY_BYTES, OAM_SCAN_DOTS,
+    OAM_Y_OFFSET, Ppu, STAT_HBLANK_INT, STAT_LYC_INT, STAT_OAM_INT, STAT_VBLANK_INT, VISIBLE_LINES,
+    WIDTH, WX_OFFSET,
 };
 
 const TILE_MAP_LOW: usize = 0x1800;
@@ -186,7 +186,7 @@ impl Ppu {
         if count < MAX_SPRITES {
             let obj_8x16 = self.lcdc & LCDC_OBJ_8X16 != 0;
             let start_entry = if current {
-                usize::from(self.dot / OAM_ENTRY_DOTS)
+                self.scanned_entries(self.dot)
             } else {
                 0
             };
@@ -419,17 +419,8 @@ impl Ppu {
         // Leave the LY/window latch, line 153 comparison, interrupt lead
         // and line rollover to the single-dot clock (except the common
         // drained-HBlank and dot-0..4 fast paths below).
-        // A normal-speed LCD origin can coexist with the two-dot
-        // double-speed OAM lead after KEY1, placing the edge at dot 450.
-        let last_batch_dot = DOTS_PER_LINE
-            - self.irq_lead
-            - if self.double_speed() {
-                super::DOUBLE_IRQ_LEAD_DOTS
-            } else {
-                0
-            }
-            - 1;
         while dots != 0 {
+            let last_batch_dot = self.oam_irq_dot() - 1;
             if self.dot == 0 && dots >= u32::from(DOTS_PER_LINE) {
                 if self.line < VISIBLE_LINES - 1
                     && !self.brief_hblank
@@ -454,8 +445,8 @@ impl Ppu {
                     continue;
                 }
             }
-            // Dots 0..LY_UPDATE_DOT of a normal visible line only scan the
-            // first two OAM entries and then latch `ly` and `window_triggered`.
+            // Dots 0..LY_UPDATE_DOT of a normal visible line only scan OAM
+            // entries and then latch `ly`.
             if self.dot == 0
                 && dots >= u32::from(LY_UPDATE_DOT)
                 && self.line < VISIBLE_LINES
@@ -494,6 +485,7 @@ impl Ppu {
             } else {
                 self.advance_visible_span(end, interrupts);
             }
+            self.latch_window(start, self.dot);
             dots -= u32::from(self.dot - start);
         }
     }
@@ -538,7 +530,7 @@ impl Ppu {
                 }
             {
                 let win_x = if !self.window_active
-                    && self.window_triggered
+                    && self.window_open()
                     && self.lcdc & LCDC_WIN_ENABLE != 0
                     && self.line_wx() <= (WIDTH as u8 - 1) + WX_OFFSET
                 {
@@ -624,6 +616,7 @@ impl Ppu {
             return 0;
         }
         let rem = DOTS_PER_LINE - self.dot;
+        self.latch_window(self.dot, DOTS_PER_LINE);
         let irq_dot = DOTS_PER_LINE - self.irq_lead;
         if self.dot < irq_dot {
             self.dot = irq_dot;
@@ -651,7 +644,7 @@ impl Ppu {
                 && i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET
                     <= i16::from(self.pixel_x))
             || (!self.window_active
-                && self.window_triggered
+                && self.window_open()
                 && self.lcdc & LCDC_WIN_ENABLE != 0
                 && self.line_wx() <= (WIDTH as u8 - 1) + WX_OFFSET
                 && self.line_wx().saturating_sub(WX_OFFSET) == self.pixel_x)
@@ -685,7 +678,7 @@ impl Ppu {
             || !self.discarding_fine_scroll()
             || (self.next_sprite < self.sprite_count
                 && i16::from(self.sprites[self.next_sprite].x) - OAM_X_OFFSET <= 0)
-            || (self.window_triggered && self.lcdc & LCDC_WIN_ENABLE != 0 && self.wx <= WX_OFFSET)
+            || (self.window_open() && self.lcdc & LCDC_WIN_ENABLE != 0 && self.wx <= WX_OFFSET)
         {
             return false;
         }
@@ -757,8 +750,8 @@ impl Ppu {
             let obj_8x16 = self.lcdc & LCDC_OBJ_8X16 != 0;
             self.ensure_oam_mask(obj_8x16);
             let line = self.line;
-            let start_entry = usize::from(self.dot / OAM_ENTRY_DOTS);
-            let end_entry = usize::from(end / OAM_ENTRY_DOTS);
+            let start_entry = self.scanned_entries(self.dot);
+            let end_entry = self.scanned_entries(end);
             let range_mask = (1u64 << end_entry) - (1u64 << start_entry);
             let mut bits = self.oam_line_mask[usize::from(line)] & range_mask;
             if bits != 0 {
@@ -843,7 +836,7 @@ impl Ppu {
             }
             max_tiles = max_tiles.min((room / TILE_PIXELS as i16) as u8);
         }
-        if !self.window_active && self.window_triggered && self.lcdc & LCDC_WIN_ENABLE != 0 {
+        if !self.window_active && self.window_open() && self.lcdc & LCDC_WIN_ENABLE != 0 {
             let win_x = self.line_wx().saturating_sub(WX_OFFSET);
             if win_x >= self.pixel_x {
                 max_tiles = max_tiles.min((win_x - self.pixel_x) / TILE_PIXELS as u8);

@@ -350,7 +350,7 @@ fn dmg_hblank_request_and_status_follow_fine_scroll_in_dots() {
 
 #[test]
 fn lyc_write_between_request_and_mode_change_cannot_repeat_stat() {
-    for (source, request_dot) in [(STAT_HBLANK_INT, 246), (STAT_OAM_INT, 452)] {
+    for (source, request_dot) in [(STAT_HBLANK_INT, 246), (STAT_OAM_INT, 448)] {
         let mut ppu = Ppu::new(Model::Dmg);
         ppu.stat = source;
         let mut irq = Interrupts::default();
@@ -1327,7 +1327,7 @@ fn vblank_line_skip_preserves_the_wy_latch_until_frame_wrap() {
     for model in [Model::Dmg, Model::Cgb] {
         let mut reference = Ppu::new(model);
         reference.lcdc |= LCDC_WIN_ENABLE;
-        reference.wy = VISIBLE_LINES;
+        reference.wy = VISIBLE_LINES - 1;
         reference.advance(
             Dots(u32::from(DOTS_PER_LINE) * u32::from(VISIBLE_LINES)),
             &mut Interrupts::default(),

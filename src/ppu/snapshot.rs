@@ -138,7 +138,9 @@ impl Ppu {
         self.fetcher.save(writer);
         for byte in [
             self.fetch_column,
-            self.tiles_pushed,
+            // The count needs five bits. Zero high bits retain the original
+            // encoding of a fine scroll found on the first pass.
+            self.tiles_pushed | self.start_wraps << 5,
             self.pixel_x,
             // Zero high nibble retains the original live-SCX encoding.
             self.discarded | self.latched_fine.map_or(0, |fine| (fine + 1) << 4),
@@ -225,7 +227,9 @@ impl Ppu {
         self.sprite_fetcher.load(reader)?;
         self.fetcher.load(reader, self.model.is_cgb())?;
         self.fetch_column = reader.get()?;
-        self.tiles_pushed = reader.get()?;
+        let tiles = reader.get::<u8>()?;
+        self.tiles_pushed = tiles & 0x1f;
+        self.start_wraps = tiles >> 5;
         self.pixel_x = reader.get()?;
         let discard = reader.get::<u8>()?;
         self.discarded = discard & 0xf;
@@ -238,11 +242,7 @@ impl Ppu {
         self.fetch_delay = delay & 0xff;
         self.latched_wx = match (delay >> 8) as u8 {
             0 => None,
-            wx if self.model.is_cgb()
-                && (WX_OFFSET + 1..=WIDTH as u8 + WX_OFFSET).contains(&wx) =>
-            {
-                Some(wx)
-            }
+            wx if (WX_OFFSET + 1..=WIDTH as u8 + WX_OFFSET).contains(&wx) => Some(wx),
             _ => return Err(StateError::Corrupt),
         };
         self.bg_fifo.load(reader)?;
@@ -263,7 +263,7 @@ impl Ppu {
             || self.pixel_x as usize > WIDTH
             || (self.pixel_x as usize == WIDTH && !self.bg_fifo.is_empty())
             || self.discarded > 7
-            || self.fetch_delay > self.draw_start_delay()
+            || self.fetch_delay > self.draw_start_delay() + self.start_wrap_dots()
             || (!self.model.is_cgb() && !self.sprite_fetcher.valid_for_dmg(&self.obj_fifo))
         {
             return Err(StateError::Corrupt);

@@ -322,6 +322,63 @@ fn vram_write_settles_the_lcd_before_dispatching_an_overdue_timer() {
 }
 
 #[test]
+fn stat_read_settles_the_lcd_before_dispatching_an_overdue_timer() {
+    // LY is unchanged until the next line, so reading it settles nothing.
+    for (address, vector) in [(0xff41, 0x48), (0xff44, 0x50), (0xc000, 0x50)] {
+        let mut b = bus(Model::Cgb);
+        b.double_speed = true;
+        b.poke_raw(LCDC, 0);
+        b.poke_raw(0xff41, 0x20);
+        b.pass_dots(6);
+        b.poke_raw(LCDC, LCD_ON);
+        b.pass_dots(442);
+        b.poke_raw(TIMA, 0xff);
+        b.poke_raw(TAC, FAST_TIMER);
+        b.poke_raw(IF, 0);
+        b.poke_raw(0xffff, STAT | TIMER);
+        b.pass_dots(8);
+        b.begin_instruction();
+        b.idle();
+        assert_eq!(b.interrupts().pending(), STAT | TIMER);
+        b.read(address);
+        b.finish_instruction();
+        assert_eq!(b.acknowledge_interrupt(), Some(vector), "{address:#x}");
+    }
+}
+
+#[test]
+fn vblank_can_precede_tima_at_normal_speed_after_a_key1_switch() {
+    // An LCD enabled at double speed keeps a two-dot lead, so at normal
+    // speed VBlank falls halfway through the cycle, before TIMA's edge.
+    let mut simultaneous = 0;
+    for (phase, tima) in (0..8).flat_map(|phase| (0xe0..=0xff).map(move |tima| (phase, tima))) {
+        let mut b = bus(Model::Cgb);
+        b.double_speed = true;
+        b.poke_raw(LCDC, 0);
+        b.pass_dots(phase * 2);
+        b.poke_raw(LCDC, LCD_ON);
+        b.poke_raw(KEY1, 1);
+        b.stop();
+        assert!(!b.double_speed);
+        b.pass_dots(143 * 456);
+        b.poke_raw(TIMA, tima);
+        b.poke_raw(TAC, FAST_TIMER);
+        b.poke_raw(IF, 0);
+        b.poke_raw(0xffff, VBLANK | TIMER);
+        while b.interrupts().pending() == 0 {
+            b.begin_instruction();
+            b.idle();
+            b.finish_instruction();
+        }
+        if b.interrupts().pending() == VBLANK | TIMER {
+            simultaneous += 1;
+            assert_eq!(b.acknowledge_interrupt(), Some(0x40));
+        }
+    }
+    assert_ne!(simultaneous, 0);
+}
+
+#[test]
 fn double_speed_hblank_can_precede_tima_within_one_machine_cycle() {
     // LCD starts at dot 6. Fine scroll puts the STAT edge at dot 257
     // or 258, either side of TIMA's request at CPU tick 515.

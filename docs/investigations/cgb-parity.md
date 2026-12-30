@@ -260,3 +260,30 @@ cover 37,792 steps on all four channels. Candidate BLAKE3 on macOS ARM64:
 The separate [Tetris DX state-only replay](#tetris-dx-what-does-restore-include)
 still fails at 1,794 on this build; restoring the checkpoint's battery
 RAM with `--full-context` matches all 60 replay steps.
+
+## Twelve shared-route differences
+
+The 200 shared routes added in `4232916` first matched 188 to the end: 94
+on each model. The other 12 predate that commit. Several had small visible or
+audible symptoms far from the cause. Each rule below comes from the
+[pinned source](../../PLAN.md#upstream-gambatte) and was confirmed by replay:
+
+| Behavior in Gambatte | Found with |
+| --- | --- |
+| WY is compared for later lines at the end of a line, with this line and then the next. A match in the middle is forgotten. | Ghosts 'n Goblins |
+| The DMG WX comparator leads pixel output by two columns | Final Fantasy Legend II |
+| A KEY1 switch without an LCD restart moves the first map read | Rampart |
+| An early SCX write to a fine scroll already passed costs another eight-dot pass | Super R.C. Pro-Am |
+| At normal speed OAM entry zero is read before the line starts | Bust-A-Move 2, Super Off Road |
+| A window at the left edge realigns the first sprite waits | Battle Unit Zeoth |
+| Mode 2 requests lead by four CPU ticks at normal speed too, and line 144 has none | Pinball Dreams |
+| A DMG STAT write sees HBlank one dot later than a read | Pinball Dreams |
+| After a KEY1 switch, LCD requests can precede TIMA within a normal-speed cycle | Ready 2 Rumble Boxing |
+| A STAT read settles due LCD requests before an overdue TIMA | Mortal Kombat 4 |
+
+Duke Nukem and NHL 2000 also match with these rules in place. This record
+doesn't attribute them to a particular rule.
+
+The line-144 rule is a deliberate departure from DMG hardware, where
+Mooneye `vblank_stat_intr-GS` and `intr_1_2_timing-GS` expect a request.
+[Gambatte decides](../../PLAN.md) guest-visible behavior here.

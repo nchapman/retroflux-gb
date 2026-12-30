@@ -49,6 +49,20 @@ enum Access {
 }
 
 impl Access {
+    /// Accesses which make Gambatte's LCD process its due events. An LY
+    /// read only does so once the line has changed.
+    fn settles_lcd(self, cgb: bool) -> bool {
+        match self {
+            Self::Read(0x8000..=0x9fff | 0xfe00..=0xfe9f | LCD_STATUS)
+            | Self::Write(
+                0x8000..=0x9fff | 0xfe00..=0xfe9f | 0xff40..=0xff43 | 0xff45 | 0xff4a | 0xff4b,
+            ) => true,
+            Self::Write(0xff47..=0xff49) => !cgb,
+            Self::Read(0xff69 | 0xff6b) | Self::Write(0xff69 | 0xff6b) => cgb,
+            _ => false,
+        }
+    }
+
     #[inline(always)]
     fn needs_barrier(self, cartridge_has_clock: bool) -> bool {
         match self {
@@ -370,16 +384,17 @@ impl Bus {
         value
     }
 
-    // LCD::vramAccessible settles overdue LCD events at bus start,
-    // before the CPU event loop services a pending TIMA reload.
-    fn settle_vram_interrupts(&mut self, address: u16) {
-        if (0x8000..=0x9fff).contains(&address) && self.first_pending == crate::interrupt::TIMER {
+    // The LCD settles its overdue events at the start of these accesses,
+    // before the CPU event loop services a pending TIMA reload. Both
+    // requests are then flagged at dispatch, and the LCD has priority.
+    fn settle_lcd_interrupts(&mut self, access: Access) {
+        if self.first_pending == crate::interrupt::TIMER && access.settles_lcd(self.is_cgb()) {
             self.first_pending |= self.interrupts.pending() & (VBLANK | crate::interrupt::STAT);
         }
     }
 
     fn read_device(&mut self, address: u16) -> u8 {
-        self.settle_vram_interrupts(address);
+        self.settle_lcd_interrupts(Access::Read(address));
         // DIV, TIMA, IF, SB and SC are sampled before this M-cycle's ticks. In
         // particular, reading zero on overflow can end with IF set.
         if TIMER_REGISTERS.contains(&address)
@@ -423,7 +438,7 @@ impl Bus {
 
     fn write_device(&mut self, address: u16, value: u8) {
         let write_dot = self.dots;
-        self.settle_vram_interrupts(address);
+        self.settle_lcd_interrupts(Access::Write(address));
         // Overwrite IF at the write start, before any new request during
         // this cycle. Serial and timer writes use the same sampling point.
         // A DMG LYC write can cancel the comparison due at cycle end.

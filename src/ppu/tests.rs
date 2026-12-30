@@ -395,7 +395,9 @@ fn sprite_stalls_delay_the_hblank_request_and_the_vram_gate() {
             let mut ppu = Ppu::new(model);
             ppu.lcdc |= LCDC_OBJ_ENABLE;
             ppu.stat = STAT_HBLANK_INT;
-            for (entry, &x) in ppu.oam.as_chunks_mut::<4>().0.iter_mut().zip(xs) {
+            // Entry zero is read before the first dot of the line.
+            let entries = ppu.oam.as_chunks_mut::<4>().0.iter_mut().skip(1);
+            for (entry, &x) in entries.zip(xs) {
                 entry[0] = 16;
                 entry[1] = x;
             }
@@ -441,7 +443,7 @@ fn enabling_the_lcd_skips_oam_scan_but_draws_line_zero() {
             452 => assert_eq!(ppu.read(0xFF44), 1),
             _ => {}
         }
-        assert_eq!(interrupts.flagged & STAT != 0, dot >= 452, "dot {dot}");
+        assert_eq!(interrupts.flagged & STAT != 0, dot >= 448, "dot {dot}");
     }
     assert_eq!(interrupts.flagged & STAT, STAT);
     assert_eq!(ppu.line, 1);
@@ -450,9 +452,9 @@ fn enabling_the_lcd_skips_oam_scan_but_draws_line_zero() {
 
 #[test]
 fn stat_interrupts_are_counted_per_frame_by_source() {
-    // The OAM source also fires once at the start of VBlank.
+    // The OAM source never fires at the start of VBlank.
     for (stat, expected) in [
-        (STAT_OAM_INT, 145),
+        (STAT_OAM_INT, 144),
         (STAT_HBLANK_INT, 144),
         (STAT_VBLANK_INT, 1),
     ] {
@@ -569,7 +571,7 @@ fn dmg_stat_write_during_oam_scan_only_pulses_for_coincidence() {
         assert_eq!(irq.flagged & STAT, 0);
 
         // The write must still arm the next ordinary mode interrupt.
-        let request_dot = if source == STAT_HBLANK_INT { 246 } else { 452 };
+        let request_dot = if source == STAT_HBLANK_INT { 246 } else { 448 };
         ppu.advance(Dots(request_dot - 53), &mut irq);
         assert_eq!(irq.flagged & STAT, 0);
         ppu.tick(&mut irq);
@@ -706,7 +708,7 @@ fn lcd_restart_cancels_the_interrupted_object_fetch() {
         let mut ppu = Ppu::new(model);
         let mut irq = Interrupts::default();
         ppu.lcdc |= LCDC_OBJ_ENABLE;
-        ppu.oam[..4].copy_from_slice(&[16, 8, 0, 0]);
+        ppu.oam[4..8].copy_from_slice(&[16, 8, 0, 0]);
         ppu.advance(Dots(94), &mut irq);
         assert!(ppu.sprite_fetcher.busy());
         ppu.write(0xff40, 0, &mut irq);
@@ -722,7 +724,7 @@ fn lcd_restart_cancels_the_interrupted_object_fetch() {
 fn reject_an_object_fetch_without_space_for_its_tile() {
     let mut ppu = Ppu::new(Model::Cgb);
     ppu.lcdc |= LCDC_OBJ_ENABLE;
-    for entry in &mut ppu.oam.as_chunks_mut::<4>().0[..MAX_SPRITES] {
+    for entry in &mut ppu.oam.as_chunks_mut::<4>().0[1..=MAX_SPRITES] {
         *entry = [16, 8, 0, 0];
     }
     // The tenth object can be pending with nine complete tiles, but not

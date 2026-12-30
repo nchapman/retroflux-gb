@@ -501,7 +501,9 @@ fn cgb_palette_access_has_its_own_gate_but_the_index_keeps_counting() {
 fn cgb_wx_comparison_leads_output_and_survives_a_snapshot() {
     // A stripe at the start of each window tile. Sweep WX across the last
     // match seen before a write on dot 164 (Gambatte LCD::wxChange).
-    for (lead, last) in [(4, 82), (2, 79)] {
+    // A KEY1 switch without an LCD restart moves the first map read.
+    for (lead, double_speed, last) in [(4, false, 82), (2, true, 79), (4, true, 81), (2, false, 80)]
+    {
         for (old, new, start) in [
             (last, 71, Some(last - 7)),
             (last, 0, Some(last - 7)),
@@ -512,6 +514,7 @@ fn cgb_wx_comparison_leads_output_and_survives_a_snapshot() {
             let mut ppu = Ppu::new(Model::Cgb);
             let mut irq = Interrupts::default();
             ppu.irq_lead = lead;
+            ppu.set_cpu_speed(double_speed);
             ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
             ppu.wy = 1;
             ppu.wx = old;
@@ -755,6 +758,161 @@ fn cgb_scroll_y_at_a_sprite_delayed_map_read() {
             }
             assert!(snapshot(&ppu) == snapshot(&restored));
             assert_eq!(ppu.frame[2][32], expected, "dot {dot}");
+        }
+    }
+}
+
+#[test]
+fn dmg_wx_comparison_leads_output_by_two_columns_and_survives_a_snapshot() {
+    // Column 73 is next to be drawn: WX 80 and 81 have already matched.
+    for (old, new, start) in [
+        (81, 71, Some(74)),
+        (82, 71, None),
+        (167, 81, None),
+        (167, 82, Some(75)),
+    ] {
+        let mut ppu = window_ppu(1);
+        let mut irq = Interrupts::default();
+        ppu.wx = old;
+        ppu.advance(Dots(456 + 164), &mut irq);
+        ppu.write(0xff4b, new, &mut irq);
+        let mut restored = Ppu::new(Model::Dmg);
+        restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+        restored.advance(Dots(292), &mut irq);
+        assert_eq!(window_start(&restored, 1), start, "{old}->{new}");
+    }
+}
+
+/// A solid window at the left edge over a blank background.
+fn window_ppu(wy: u8) -> Ppu {
+    let mut ppu = Ppu::new(Model::Dmg);
+    ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_WIN_MAP;
+    ppu.wx = 7;
+    ppu.wy = wy;
+    ppu.bgp = 0xe4;
+    ppu.vram[0x1c00..0x2000].fill(1);
+    ppu.vram[16..32].fill(0xff);
+    ppu
+}
+
+fn window_start(ppu: &Ppu, line: usize) -> Option<usize> {
+    ppu.frame[line].iter().position(|&p| p == DMG_SHADES[3])
+}
+
+#[test]
+fn wy_match_must_last_until_the_line_end_to_open_the_window_below() {
+    // Gambatte compares WY with this line at dot 450 and with the next
+    // at 454. A match only in the middle of line one is forgotten.
+    for (wy, dot, below) in [
+        (1, 200, None),
+        (1, 449, None),
+        (1, 452, Some(0)),
+        (2, 452, None),
+        (2, 455, Some(0)),
+    ] {
+        let mut ppu = window_ppu(100);
+        let mut irq = Interrupts::default();
+        ppu.advance(Dots(456 + 100), &mut irq);
+        ppu.write(0xff4a, wy, &mut irq);
+        ppu.advance(Dots(dot - 100), &mut irq);
+        ppu.write(0xff4a, 100, &mut irq);
+        ppu.advance(Dots(2 * 456 - dot), &mut irq);
+        assert_eq!(window_start(&ppu, 2), below, "WY={wy} until dot {dot}");
+    }
+}
+
+#[test]
+fn initial_scx_behind_the_comparator_repeats_the_first_fetch() {
+    // M3Start has compared zero and one by dot 84. A new target of zero is
+    // met eight dots later, delaying HBlank; a target of two is not.
+    for (new, mode_zero_dot) in [(0, 257), (2, 251)] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.scx = 3;
+        ppu.advance(Dots(456 + 84), &mut irq);
+        ppu.write(0xff43, new, &mut irq);
+        let mut restored = Ppu::new(Model::Dmg);
+        restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+        for machine in [&mut ppu, &mut restored] {
+            machine.advance(Dots(mode_zero_dot - 84 - 1), &mut irq);
+            assert_eq!(machine.read(0xff41) & 3, 3, "SCX={new}");
+            machine.advance(Dots(1), &mut irq);
+            assert_eq!(machine.read(0xff41) & 3, 0, "SCX={new}");
+        }
+        assert_eq!(snapshot(&ppu), snapshot(&restored));
+    }
+}
+
+#[test]
+fn a_window_at_the_left_edge_realigns_the_first_sprite_waits() {
+    // Gambatte: with SCX=2, WX=7 and objects at X=0 and 8, screen column
+    // zero is drawn on dot 120. Hiding objects there keeps only that pixel.
+    let mut ppu = window_ppu(0);
+    let mut irq = Interrupts::default();
+    ppu.lcdc |= LCDC_OBJ_ENABLE;
+    ppu.scx = 2;
+    ppu.obp = [0xaa; 2];
+    ppu.oam[4..8].copy_from_slice(&[17, 0, 1, 0]);
+    ppu.oam[8..12].copy_from_slice(&[17, 8, 1, 0]);
+    ppu.advance(Dots(456 + 120), &mut irq);
+    ppu.write(0xff40, ppu.lcdc & !LCDC_OBJ_ENABLE, &mut irq);
+    ppu.advance(Dots(336), &mut irq);
+    let objects = ppu.frame[1].iter().filter(|&&p| p == DMG_SHADES[2]);
+    assert_eq!(objects.count(), 1);
+}
+
+#[test]
+fn the_first_object_is_read_before_the_line_starts() {
+    // DMA can finish on dot zero. Entry zero was hidden; entry one was not.
+    for (entry, visible) in [(0, false), (1, true)] {
+        for step in [1, 456] {
+            let mut ppu = dmg_sprite_line(&[]);
+            let mut irq = Interrupts::default();
+            ppu.bgp = 0;
+            ppu.vram[16..32].fill(0xff);
+            ppu.advance(Dots(2 * 456), &mut irq);
+            for (i, byte) in [18, 8, 1, 0].into_iter().enumerate() {
+                ppu.write_oam_byte(entry * 4 + i, byte);
+            }
+            ppu.obp = [0xff; 2];
+            for _ in 0..456 / step {
+                ppu.advance(Dots(step), &mut irq);
+            }
+            let drawn = ppu.frame[2].contains(&DMG_SHADES[3]);
+            assert_eq!(drawn, visible, "entry {entry} step {step}");
+        }
+    }
+}
+
+#[test]
+fn dmg_stat_write_sees_hblank_one_dot_after_a_read() {
+    for (dot, request) in [(249, 0), (250, STAT)] {
+        let mut ppu = Ppu::new(Model::Dmg);
+        let mut irq = Interrupts::default();
+        ppu.advance(Dots(456 + dot), &mut irq);
+        irq.flagged = 0;
+        assert_eq!(ppu.read(0xff41) & 3, 0);
+        ppu.write(0xff41, STAT_OAM_INT, &mut irq);
+        assert_eq!(irq.flagged & STAT, request, "dot {dot}");
+    }
+}
+
+#[test]
+fn initial_scx_write_tolerates_an_inconsistent_restored_deadline() {
+    // Snapshots are untrusted: a valid layout can carry any in-line deadline.
+    for hblank_dot in [0, 455] {
+        for start_wraps in [0, 7] {
+            let mut ppu = Ppu::new(Model::Dmg);
+            let mut irq = Interrupts::default();
+            ppu.scx = 7;
+            ppu.advance(Dots(456 + 84), &mut irq);
+            ppu.hblank_dot = hblank_dot;
+            ppu.start_wraps = start_wraps;
+            let mut restored = Ppu::new(Model::Dmg);
+            restored.load(&mut Reader::new(&snapshot(&ppu))).unwrap();
+            restored.write(0xff43, 0, &mut irq);
+            assert!(restored.hblank_dot < DOTS_PER_LINE);
+            restored.advance(Dots(4 * 456), &mut irq);
         }
     }
 }

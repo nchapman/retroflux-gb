@@ -31,6 +31,7 @@ pub const LINE_COUNT: u8 = 154;
 const OAM_SCAN_DOTS: u16 = 80;
 const OAM_ENTRY_DOTS: u16 = 2;
 const OAM_ENTRY_BYTES: usize = 4;
+const OAM_ENTRIES: u16 = OAM_SCAN_DOTS / OAM_ENTRY_DOTS;
 const OAM_Y_OFFSET: u8 = 16;
 const NORMAL_IRQ_LEAD_DOTS: u16 = CpuTicks::M_CYCLE.dots_ceil(false).0 as u16;
 const DOUBLE_IRQ_LEAD_DOTS: u16 = CpuTicks::M_CYCLE.dots_ceil(true).0 as u16;
@@ -52,7 +53,7 @@ const WINDOW_FETCH_DOTS: u16 = 6;
 const WX_OFFSET: u8 = 7;
 /// Tiles fetched per line: 20 visible plus the partial first and last.
 const LINE_TILES: u8 = (WIDTH / TILE_PIXELS + 1) as u8;
-/// Dot at which the renderer latches the line for window triggering.
+/// Dot at which the renderer latches the line number.
 const LY_UPDATE_DOT: u16 = 4;
 /// Sprites that may be drawn on one line.
 const MAX_SPRITES: usize = 10;
@@ -262,6 +263,8 @@ pub struct Ppu {
     mode: Mode,
     /// Rows of the window drawn so far, for the window's own coordinates.
     window_line: u8,
+    /// WY matched near the end of an earlier line this frame. The current
+    /// line can also open the window directly; see `window_open`.
     window_triggered: bool,
     window_active: bool,
     /// Latched LYC == LY comparison, updated when the line counter advances
@@ -291,6 +294,9 @@ pub struct Ppu {
     discarded: u8,
     // A late SCX write can change the map position after fine scroll locks.
     latched_fine: Option<u8>,
+    /// Extra eight-dot passes of the fine-scroll comparator after an SCX
+    /// write moved the target behind it.
+    start_wraps: u8,
 }
 
 impl Ppu {
@@ -358,6 +364,7 @@ impl Ppu {
             pixel_x: 0,
             discarded: 0,
             latched_fine: None,
+            start_wraps: 0,
         }
     }
 
@@ -574,7 +581,7 @@ impl Ppu {
     fn stat_source(&self) -> Mode {
         // A register write in the lead interval must not drop an
         // already-high source and synthesize another rising edge.
-        if self.in_line_lead() {
+        if self.dot >= self.oam_irq_dot() {
             if self.line < VISIBLE_LINES - 1 || self.line == LINE_COUNT - 1 {
                 Mode::OamScan
             } else {
@@ -612,6 +619,7 @@ impl Ppu {
         self.pixel_x = 0;
         self.discarded = 0;
         self.latched_fine = None;
+        self.start_wraps = 0;
         self.latched_wx = None;
         self.window_active = false;
     }
@@ -622,7 +630,8 @@ impl Ppu {
         // including across VBlank. No new comparator match is needed.
         let carry = !self.model.is_cgb()
             && self.window_active
-            && ((self.window_triggered && self.wx == LAST_WX)
+            && (((self.window_triggered || self.wy.wrapping_add(1) == self.line)
+                && self.wx == LAST_WX)
                 || self.line == 0
                 || self.line > VISIBLE_LINES);
         self.reset_line();
@@ -630,6 +639,9 @@ impl Ppu {
         if self.line < VISIBLE_LINES {
             self.mode = Mode::OamScan;
             self.evaluate_stat(interrupts);
+            if self.scanned_entries(0) != 0 {
+                self.scan_sprite(0);
+            }
         } else if self.line == VISIBLE_LINES {
             self.mode = Mode::Vblank;
             self.evaluate_stat(interrupts);
@@ -646,24 +658,55 @@ impl Ppu {
         (self.irq_lead == DOUBLE_IRQ_LEAD_DOTS) != self.speed_changed
     }
 
-    // In double speed mode2IrqSchedule advances the request another
-    // four CPU ticks on visible lines, except at the frame wrap.
+    // mode2IrqSchedule advances the request another four CPU ticks on
+    // visible lines, except at the frame wrap.
     fn oam_irq_dot(&self) -> u16 {
         let line_clock = DOTS_PER_LINE - self.irq_lead;
-        if self.double_speed() && self.line < VISIBLE_LINES - 1 && self.stat & STAT_OAM_INT != 0 {
-            line_clock - DOUBLE_IRQ_LEAD_DOTS
+        if self.line < VISIBLE_LINES - 1 && self.stat & STAT_OAM_INT != 0 {
+            line_clock
+                - if self.double_speed() {
+                    DOUBLE_IRQ_LEAD_DOTS
+                } else {
+                    NORMAL_IRQ_LEAD_DOTS
+                }
         } else {
             line_clock
         }
     }
 
-    // Dot 4 samples WY even on a skipped VBlank line. The latch is
-    // visible to snapshots until frame wrap resets it.
     fn latch_line(&mut self) {
         self.ly = self.line;
-        if self.lcdc & LCDC_WIN_ENABLE != 0 && self.wy == self.ly {
-            self.window_triggered = true;
+    }
+
+    /// The window can start on this line if WY matched earlier in the
+    /// frame or matches right now (Gambatte weMaster and wy2). The caller
+    /// also checks LCDC.5, which can change in the middle of the line.
+    fn window_open(&self) -> bool {
+        self.window_triggered || self.wy == self.line
+    }
+
+    /// Dots at the end of a line that compare WY for the rest of the frame:
+    /// first with this line, then with the next (Gambatte M2_LyNon0).
+    fn wy_latch_dots(&self) -> [u16; 2] {
+        let this_line = DOTS_PER_LINE - 2 - self.irq_lead;
+        [this_line, this_line + 4]
+    }
+
+    /// Apply the WY comparisons after dot `from`, through dot `to`. The
+    /// last visible line has none: the next is line zero of a new frame.
+    #[inline]
+    fn latch_window(&mut self, from: u16, to: u16) {
+        if self.line >= VISIBLE_LINES - 1 || self.lcdc & LCDC_WIN_ENABLE == 0 {
+            return;
         }
+        for (line, dot) in (self.line..).zip(self.wy_latch_dots()) {
+            self.window_triggered |= from < dot && dot <= to && self.wy == line;
+        }
+    }
+
+    fn start_frame(&mut self) {
+        self.window_line = 0;
+        self.window_triggered = self.lcdc & LCDC_WIN_ENABLE != 0 && self.wy == 0;
     }
 
     /// Advance one dot.
@@ -675,6 +718,7 @@ impl Ppu {
         if self.dot == LY_UPDATE_DOT {
             self.latch_line();
         }
+        self.latch_window(self.dot - 1, self.dot);
         if self.line == LINE_COUNT - 1 && self.dot == self.lyc_zero_dot() {
             self.compare_lyc(interrupts);
         }
@@ -682,8 +726,10 @@ impl Ppu {
             self.evaluate_line_as(Mode::OamScan, interrupts);
         }
         // Both ends of VBlank lead the readable mode by the LCDC
-        // write cycle. Keep the DMG line-144 OAM pulse with mode 1 and
-        // VBlank (Mooneye vblank_stat_intr-GS and intr_1_2_timing-GS).
+        // write cycle. Line 144 has no OAM request on either model: the
+        // reference schedules mode 2 from line 143 straight to line zero
+        // (mode2IrqSchedule), unlike DMG hardware in Mooneye
+        // vblank_stat_intr-GS and intr_1_2_timing-GS.
         if self.dot == DOTS_PER_LINE - self.irq_lead {
             self.line_coincidence(interrupts);
             // A new match can raise STAT now. When a match ends, let
@@ -694,9 +740,6 @@ impl Ppu {
                 self.evaluate_stat(interrupts);
             }
             if self.line == VISIBLE_LINES - 1 {
-                if !self.model.is_cgb() && self.stat & STAT_OAM_INT != 0 {
-                    self.evaluate_line_as(Mode::OamScan, interrupts);
-                }
                 interrupts.request(VBLANK);
                 self.evaluate_line_as(Mode::Vblank, interrupts);
             } else if self.line == LINE_COUNT - 1 || self.line < VISIBLE_LINES {
@@ -712,8 +755,7 @@ impl Ppu {
             self.dot = 0;
             self.line = (self.line + 1) % LINE_COUNT;
             if self.line == 0 {
-                self.window_line = 0;
-                self.window_triggered = false;
+                self.start_frame();
             }
             self.start_line(interrupts);
         }
@@ -905,12 +947,20 @@ impl Ppu {
         dots
     }
 
+    /// OAM entries read through `dot`, one every two dots. At normal speed
+    /// the reader is one entry ahead of the line clock, so the first belongs
+    /// to dot zero (Gambatte toPosCycles). DMA and LCDC.2 can change what
+    /// each entry sees.
+    fn scanned_entries(&self, dot: u16) -> usize {
+        let ahead = u16::from(self.irq_lead == NORMAL_IRQ_LEAD_DOTS);
+        usize::from((dot / OAM_ENTRY_DOTS + ahead).min(OAM_ENTRIES))
+    }
+
     fn tick_oam_scan(&mut self) {
-        // One OAM entry every two dots.
-        if !self.dot.is_multiple_of(OAM_ENTRY_DOTS) || self.sprite_count == MAX_SPRITES {
-            return;
+        let next = self.scanned_entries(self.dot - 1);
+        if next < self.scanned_entries(self.dot) && self.sprite_count != MAX_SPRITES {
+            self.scan_sprite(next);
         }
-        self.scan_sprite(usize::from(self.dot / OAM_ENTRY_DOTS - 1));
     }
 
     // Gambatte's CGB fetches objects even when LCDC hides their pixels.
@@ -1082,10 +1132,12 @@ impl Ppu {
         if left > i16::from(self.pixel_x) || self.bg_fifo.is_empty() {
             return;
         }
-        let (window, x) = self.sprite_phase(sprite.x, self.window_active);
+        // A window starting at this column realigns the tile grid first.
+        let window_grid = self.window_active || self.window_pending();
+        let (window, x) = self.sprite_phase(sprite.x, window_grid);
         let same_tile = self.next_sprite != 0 && {
             let prev = self.sprites[self.next_sprite - 1];
-            let (prev_window, prev_x) = self.sprite_phase(prev.x, self.window_active);
+            let (prev_window, prev_x) = self.sprite_phase(prev.x, window_grid);
             window == prev_window && x / 8 == prev_x / 8
         };
         let wait = if same_tile {
@@ -1153,7 +1205,7 @@ impl Ppu {
     fn window_starts_in(&self, columns: std::ops::RangeInclusive<u8>) -> bool {
         // Moving WX behind the beam misses this line and does not advance
         // the window's row. A clipped window still starts at column zero.
-        self.window_triggered
+        self.window_open()
             && self.lcdc & LCDC_WIN_ENABLE != 0
             && columns.contains(&self.line_wx().saturating_sub(WX_OFFSET))
     }

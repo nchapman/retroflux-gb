@@ -156,7 +156,8 @@ impl Ppu {
                     // Gambatte's lcdstatChange pulses only coincidence before
                     // HBlank. In the OAM lead it still checks the old HBlank
                     // enable, not the incoming scan's interrupt line.
-                    let mode = self.bus_mode();
+                    // The write samples HBlank one dot later than a read.
+                    let mode = self.bus_mode_after(self.irq_lead - 1);
                     let pulse =
                         if self.brief_hblank || matches!(mode, Mode::OamScan | Mode::Drawing) {
                             self.lyc_match && old & STAT_LYC_INT == 0
@@ -192,14 +193,7 @@ impl Ppu {
                     self.obj_palette.map_shades(i, value);
                 }
             }
-            0xFF4A => {
-                self.wy = value;
-                // The window trigger is checked continuously, not only at
-                // the line start, so a mid-line WY write can open it.
-                if self.enabled() && self.lcdc & LCDC_WIN_ENABLE != 0 && self.wy == self.ly {
-                    self.window_triggered = true;
-                }
-            }
+            0xFF4A => self.wy = value,
             0xFF4B => self.write_wx(value),
             0xFF4F if self.model.is_cgb() => self.vram_bank = value & 1,
             0xFF68 if self.model.is_cgb() => self.bg_palette.write_index(value),
@@ -219,6 +213,11 @@ impl Ppu {
     /// The internal pipeline can still be draining when the CPU sees
     /// mode 0. Don't end the renderer early to change a STAT read.
     fn bus_mode(&self) -> Mode {
+        self.bus_mode_after(self.irq_lead)
+    }
+
+    /// `lead` is how many dots before the end of drawing HBlank is visible.
+    fn bus_mode_after(&self, lead: u16) -> Mode {
         if self.model.is_cgb() {
             return self.mode;
         }
@@ -227,8 +226,7 @@ impl Ppu {
             // DMG readback is three dots after the interrupt request.
             // SCX 0..=3 all reach mode 0 by the CPU read at dot 252.
             Mode::Drawing
-                if self.dot > self.hblank_dot.saturating_sub(self.irq_lead)
-                    && !self.window_pending() =>
+                if self.dot > self.hblank_dot.saturating_sub(lead) && !self.window_pending() =>
             {
                 Mode::Hblank
             }
@@ -331,12 +329,15 @@ impl Ppu {
 
     // Gambatte's M3Start samples the first map entry at dot 82 at normal
     // speed and 85 at double speed, then the two planes two dots apart.
+    // KEY1 moves that edge three dots but keeps our two-dot offset from
+    // the line clock until the LCD restarts.
     fn cgb_first_map_dot(&self) -> u16 {
         OAM_SCAN_DOTS
-            + if self.irq_lead == DOUBLE_IRQ_LEAD_DOTS {
-                5
-            } else {
-                2
+            + match (self.irq_lead == DOUBLE_IRQ_LEAD_DOTS, self.speed_changed) {
+                (false, false) => 2,
+                (false, true) => 3,
+                (true, false) => 5,
+                (true, true) => 4,
             }
     }
 
@@ -346,6 +347,7 @@ impl Ppu {
         let x = tile * TILE_PIXELS as u8;
         let fine = self.latched_fine.unwrap_or(self.scx & 7);
         self.cgb_first_map_dot()
+            + self.start_wrap_dots()
             + u16::from(x)
             + self.sprite_fetch_dots_before(x.saturating_sub(fine), false)
     }
@@ -418,22 +420,22 @@ impl Ppu {
 
     fn write_wx(&mut self, value: u8) {
         // LCD::wxChange updates through one extra dot before changing WX.
-        // Relative to our output cursor the comparator has already seen four
-        // columns at normal speed and one at double speed. Keep an old match
-        // in that interval, or suppress a new match that arrived too late.
-        if self.model.is_cgb()
-            && self.mode == Mode::Drawing
+        // Relative to our output cursor the comparator has already seen two
+        // columns on DMG. On CGB it is four at normal speed, less the delay
+        // of the first map read at double speed. Keep an old match in that
+        // interval, or suppress a new match that arrived too late.
+        if self.mode == Mode::Drawing
             && !self.window_active
             && self.latched_wx.is_none()
             && self.pixel_x != 0
             && self.wx != value
-            && self.window_triggered
+            && self.window_open()
             && self.lcdc & LCDC_WIN_ENABLE != 0
         {
-            let lead = if self.irq_lead == NORMAL_IRQ_LEAD_DOTS {
-                4
+            let lead = if self.model.is_cgb() {
+                (OAM_SCAN_DOTS + 6 - self.cgb_first_map_dot()) as u8
             } else {
-                1
+                2
             };
             let first = self.pixel_x + WX_OFFSET;
             let sampled = first..(first + lead).min(WIDTH as u8 + WX_OFFSET);
@@ -448,16 +450,10 @@ impl Ppu {
 
     fn write_scx(&mut self, value: u8) {
         let old_fine = self.scx & 7;
-        self.scx = value;
         if self.mode != Mode::Drawing || self.window_active {
+            self.scx = value;
             return;
         }
-        // A tile push already put the next map address in the fetcher.
-        // Rebase the column counter, not that address or the queued pixels.
-        // At a tile boundary the map lookup includes the left-edge discard;
-        // DMG samples one pixel ahead of CGB (Gambatte Tile::f0).
-        let tile_x = self.tiles_pushed * TILE_PIXELS as u8;
-        let mut map_x = tile_x.wrapping_add(self.scx);
         // M3Start stops comparing SCX once the fine-scroll count matches.
         // Later writes still move subsequent columns, not that first discard.
         let comparison = if self.model.is_cgb() {
@@ -465,26 +461,65 @@ impl Ppu {
         } else {
             OAM_SCAN_DOTS + 3
         };
+        let old_start = self.start_wrap_dots() + u16::from(old_fine);
         let fine = if self.pixel_x != 0 {
             Some(self.discarded)
-        } else if self.latched_fine.is_some() || self.dot >= comparison + u16::from(old_fine) {
+        } else if self.latched_fine.is_some() || self.dot >= comparison + old_start {
             Some(*self.latched_fine.get_or_insert(old_fine))
         } else {
             None
         };
-        if let Some(fine) = fine {
-            map_x = map_x
-                .wrapping_sub(fine)
-                .wrapping_add(u8::from(!self.model.is_cgb()));
-        }
+        let Some(fine) = fine else {
+            self.move_fine_scroll(value, comparison, old_start);
+            return;
+        };
+        self.scx = value;
+        // A tile push already put the next map address in the fetcher.
+        // Rebase the column counter, not that address or the queued pixels.
+        // At a tile boundary the map lookup includes the left-edge discard;
+        // DMG samples one pixel ahead of CGB (Gambatte Tile::f0).
+        let tile_x = self.tiles_pushed * TILE_PIXELS as u8;
+        let map_x = tile_x
+            .wrapping_add(self.scx)
+            .wrapping_sub(fine)
+            .wrapping_add(u8::from(!self.model.is_cgb()));
         self.fetch_column = map_x / TILE_PIXELS as u8;
-        // M3Start keeps comparing modulo eight. If the new comparison
-        // already passed, it repeats the map read on the next turn.
-        if self.tiles_pushed == 0
-            && (self.dot < comparison
-                || (fine.is_none() && self.dot >= comparison + u16::from(self.scx & 7)))
-        {
+    }
+
+    pub(super) fn start_wrap_dots(&self) -> u16 {
+        u16::from(self.start_wraps) * TILE_PIXELS as u16
+    }
+
+    /// Change SCX while M3Start still compares it with a modulo-eight count.
+    /// A target already behind the count is met on the next pass, which
+    /// repeats the map read and lengthens drawing by eight dots.
+    fn move_fine_scroll(&mut self, scx: u8, comparison: u16, old_start: u16) {
+        const LAST_WRAP: u16 = 7;
+        let old_end = self.draw_end_dot(old_start);
+        self.scx = scx;
+        let compared = (self.dot + 1).saturating_sub(comparison);
+        let fine = u16::from(scx & 7);
+        let wraps = (compared + 7 - fine) / TILE_PIXELS as u16;
+        self.start_wraps = wraps.min(LAST_WRAP) as u8;
+        let new_end = self.draw_end_dot(self.start_wrap_dots() + fine);
+        // A restored deadline need not agree with the stalls beside it.
+        self.hblank_dot = (self.hblank_dot + new_end)
+            .saturating_sub(old_end)
+            .min(DOTS_PER_LINE - 1);
+        self.fetch_column = self.scx / TILE_PIXELS as u8;
+        if self.dot < comparison + self.start_wrap_dots() {
             self.fetcher.restart(self.fetch_column);
+            self.fetch_delay =
+                OAM_SCAN_DOTS + self.draw_start_delay() + self.start_wrap_dots() - self.dot;
+        }
+    }
+
+    fn draw_end_dot(&self, scroll: u16) -> u16 {
+        let sprites = self.sprite_fetch_dots();
+        if self.model.is_cgb() {
+            self.cgb_hblank_dot(scroll, sprites, false)
+        } else {
+            OAM_SCAN_DOTS + DRAW_DOTS + scroll + sprites
         }
     }
 
@@ -528,7 +563,7 @@ impl Ppu {
                 self.line = 0;
                 self.dot = 0;
                 self.ly = 0;
-                self.window_line = 0;
+                self.start_frame();
                 self.stat_line = false;
 
                 // Line zero starts in mode 0 instead of scanning OAM.
@@ -545,8 +580,7 @@ impl Ppu {
     // entries before continuing the scan, or skip already missed X
     // comparisons if the fetcher is running (plotPixelIfNoSprite).
     fn resume_dmg_objects(&mut self) {
-        let scanned = self.dot.min(OAM_SCAN_DOTS) / OAM_ENTRY_DOTS;
-        for entry in 0..usize::from(scanned) {
+        for entry in 0..self.scanned_entries(self.dot) {
             self.scan_sprite(entry);
             if self.sprite_count == MAX_SPRITES {
                 break;

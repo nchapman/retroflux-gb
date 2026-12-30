@@ -117,10 +117,10 @@ handler. Recording is not part of frame execution.
   toggling LCDC gets a bounded return after 32 frame budgets rather than
   hanging the host; this is a safety limit, not an observed Gambatte match.
 - **Interrupt entry at presentation.** The LCDC write cycle separates
-  VBlank entry and exit interrupts from the readable mode changes. Keep
-  the DMG line-144 OAM pulse with the VBlank and mode-1 STAT requests.
-  CGB skips that pulse. Regular OAM requests lead the readable mode on
-  both models. CGB selects the interrupt before spending an extra
+  VBlank entry and exit interrupts from the readable mode changes. Neither
+  model requests an OAM interrupt at line 144. DMG hardware does, but
+  pinned Gambatte schedules line zero after line 143. OAM requests for lines
+  1–143 lead the line clock by another four CPU ticks at either speed. CGB selects the interrupt before spending an extra
   M-cycle waking from HALT. A VBlank dispatch due at presentation must
   push the return address in this step, before the next handler fetch.
 - **Double speed.** The PPU and HDMA stay on the base clock (the bus steps in

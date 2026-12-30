@@ -228,10 +228,8 @@ impl Bus {
             // DMG and double-speed CGB can enter HBlank mid-M-cycle.
             // In double speed the penultimate dot precedes TIMA by one
             // CPU tick; only the final dot falls after its request.
-            if !self.model.is_cgb() || self.double_speed {
-                self.advance_lcd(Dots(elapsed.0 - 1), &mut requests);
-                lcd_span = Dots(1);
-            }
+            self.advance_lcd(Dots(elapsed.0 - 1), &mut requests);
+            lcd_span = Dots(1);
             self.first_pending = requests.flagged & self.interrupts.enabled;
         }
         self.advance_lcd(lcd_span, &mut requests);
