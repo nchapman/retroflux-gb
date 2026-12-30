@@ -520,10 +520,10 @@ name = "retroflux-gb"
 version = "0.3.0"
 dependencies = [
  "blake3",
+ "retroflux-archive",
  "retroflux-compare",
  "retroflux-cpu",
  "retroflux-dsp",
- "retroflux-libretro",
  "retroflux-sdk",
  "retroflux-state",
  "retroflux-test-host",

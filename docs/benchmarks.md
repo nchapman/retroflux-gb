@@ -28,7 +28,10 @@ ineligible. Each trial reopens the named ZIP, 7z or `.zst` member or raw cartrid
 recording, rechecks identities and frame count, and runs the default SDK
 configuration. The suites' two raw-color options are ignored because they only recolor finished frames; other candidate options are rejected. Paired runs reuse
 the same JSON bytes. Both revisions must provide the harness dependencies,
-including the shared `retroflux_test_host::bench` and `workload` APIs. Use a base whose root dev-dependencies include `retroflux-libretro` with `read_archive_member_exact` for bounded archive decoding. Older manifests cannot build this harness.
+including the shared `retroflux_test_host::bench` and `workload` APIs. Use a
+base whose root package has a direct `retroflux-archive` dev-dependency for `read_archive_member_exact`. The loader used by the
+separate libretro parity tests doesn't make that crate available to the
+benchmark or profiler. Older loader-only manifests cannot build these harnesses.
 
 The runner exports the commit with `git archive`, uses **today's `examples/bench.rs` and `examples/support/workload.rs` on both sides**, and builds both with `cargo build --locked --release` in separate temporary target directories. It doesn't switch branches, add worktrees, stage files or patch the checkout. Use revisions compatible with the current harness; each uses its own manifest and lockfile. Cargo may fetch missing dependencies and execute build scripts. Keep the machine idle and sources unchanged during a run. Record the printed base hash, worktree changes, toolchain, hardware, suite and options when sharing results.
 

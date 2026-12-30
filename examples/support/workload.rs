@@ -40,7 +40,7 @@ pub fn read_member(path: &Path, name: &str, max_bytes: u64) -> io::Result<(Strin
     {
         check_zip_names(path)?;
     }
-    retroflux_libretro::read_archive_member_exact(path, name, max_bytes)
+    retroflux_archive::read_archive_member_exact(path, name, max_bytes)
 }
 
 fn check_zip_names(path: &Path) -> io::Result<()> {
