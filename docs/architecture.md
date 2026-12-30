@@ -24,14 +24,15 @@ For another system, reuse the [verification approach](porting.md), not these con
   Initialize WRAM, VRAM, OAM, HRAM, wave RAM and CGB palettes from the pinned
   `initstate.cpp` on load and soft reset. No boot firmware is required.
 - **Game Boy palette.** The live SDK/libretro option `retroflux_gb_palette`
-  defaults to `GB - DMG`. For example, pass
+  applies when colorization is `Manual`. For example, pass
+  `--set-option retroflux_gb_colorization=Manual` and
   `--set-option 'retroflux_gb_palette=GBC - Blue'` to `retroflux run`.
   Choose from Gambatte's 3 GB, 12 GBC, 32 SGB and 4 Special presets.
   These colorize DMG games only; they don't change the model, emulate
   Super Game Boy hardware or override native CGB colors. Background and
   both sprite palettes are distinct. Reset and restore keep the selection.
-- **Game-specific colors.** `retroflux_gb_colorization` defaults to `Manual`
-  (the palette above). Pass `--set-option retroflux_gb_colorization=Auto`
+- **Game-specific colors.** `retroflux_gb_colorization` defaults to
+  `Disabled`, plain gray, like Gambatte. Pass `--set-option retroflux_gb_colorization=Auto`
   to use Gambatte's title preferences, falling back to your manual palette.
   For example, Auto picks GBC Orange for `TETRIS` and SGB 1E for `ZELDA`.
   `GBC` and `SGB` restrict lookup to one table and fall back to GBC Dark
@@ -48,9 +49,9 @@ Use these case-sensitive keys with `--set-option 'key=value'`. The same
 | Key | Default | Other choices and behavior |
 | --- | --- | --- |
 | `retroflux_gb_model` | Auto | DMG or CGB forces a model. GBA follows the header and starts Color games with B=1 to unlock Advance extras. It doesn't emulate GBA cartridges. Changing the resolved hardware or signature restarts the game, resetting mapper banking but keeping cartridge RAM and clock registers. |
-| `retroflux_gb_colorization` | Manual | Auto, GBC, SGB (see above), or Disabled for plain grayscale. |
+| `retroflux_gb_colorization` | Disabled | Gray by default. Auto, GBC and SGB pick by title (see above). Manual uses the palette below. |
 | `retroflux_gb_palette` | GB - DMG | The [51 presets](../src/ppu/palette.rs). |
-| `retroflux_gb_color_correction` | Disabled | GBC only (Color games and GBC palettes) or Always. Unlike Gambatte's GBC only default, raw colors remain the comparison baseline. |
+| `retroflux_gb_color_correction` | GBC only | Corrects Color games and GBC palettes. Always corrects everything; Disabled shows raw colors, which the frozen comparisons use. |
 | `retroflux_gb_correction_mode` | Accurate | Fast uses integer color mixing instead of simulating the LCD. |
 | `retroflux_gb_frontlight` | Central | Above Screen or Below Screen, for Accurate correction. |
 | `retroflux_gb_dark_filter` | 0 | 5–50 in steps of 5. Darkens bright colors even with correction off. |
@@ -80,14 +81,17 @@ further step. [Callback tests](../libretro/tests/parity.rs) use simulated
 controllers, not physical hardware.
 
 The [mapper decoder](../src/cartridge/mod.rs) accepts header `$0147` values
-`00`, `01–03`, `05–06`, `0F–13`, `19–1E`, `FE` and `FF` (hex). Unsupported
-mapper errors name known hardware and include the byte and offset. Unlike
+`00`, `01–03`, `05–06`, `08–09`, `0F–13`, `19–1E`, `EA`, `FE` and `FF` (hex). Unsupported
+mapper errors name known hardware and include the byte and offset. Like
 [Gambatte c29be25](https://github.com/libretro/gambatte-libretro/blob/c29be25df4e65241cb91830f138e2ef93a4cbdbd/libgambatte/src/mem/cartridge.cpp#L882-L916),
-we don't route plain RAM types `08–09` through MBC2 or guess MBC1 for `EA`.
+we bank plain RAM types `08–09` like MBC2 and `EA` like MBC1. A wrong checksum,
+size code or file length doesn't stop a game: missing banks read `$FF`, and an
+incomplete last bank is dropped.
 
 Compared with [the pinned Gambatte options](https://github.com/libretro/gambatte-libretro/blob/c29be25df4e65241cb91830f138e2ef93a4cbdbd/libgambatte/libretro/libretro_core_options.h),
 audio is fixed to sinc, and boot ROMs, link networking,
 custom palette files and the TWB64 and PixelShift packs aren't supported.
+See [every known difference](gambatte-differences.md).
 
 ## SM83 execution
 
@@ -139,11 +143,15 @@ handler. Recording is not part of frame execution.
 
 - **HuC3.** Modelled from MAME's mailbox protocol (also in Pandocs), including
   the handshake Robopon waits for at boot; Gambatte's HuC3 lacks it. This is a
-  known gap, not proof of parity. Reduce it against the oracle before changing it.
+  [deliberate difference](gambatte-differences.md#deliberate).
 - **MBC2.** Decode registers using `address & 0x6100`. Power on in bank 1
   but honor explicit bank 0, including the [blank boot tradeoff](investigations/library-sweep.md#native-liveness-tradeoff).
 - **MBC1.** The two-bit register feeds ROM bits 5–6 in both modes; RAM and
   `$0000-$3FFF` follow the mode and re-evaluate immediately.
+- **HuC1.** The mode bit moves the two-bit register between ROM bits 6–7 and
+  the RAM bank. RAM always reads but accepts writes only after `$xA`.
+- **Bank zero.** MBC3 and HuC3 turn it into one after wrapping to the fitted
+  ROM; MBC2, MBC5 and HuC1 can map it in the upper window.
 
 ## Audio and snapshots
 

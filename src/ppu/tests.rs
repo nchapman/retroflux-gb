@@ -219,8 +219,8 @@ fn window_starts_at_wx_minus_seven_independent_of_fine_scroll() {
 }
 
 #[test]
-fn raw_rgb565_matches_gambattes_internal_dmg_and_uncorrected_cgb() {
-    assert_eq!(DMG_SHADES, [0x5C00, 0x3380, 0x0284, 0x0201]);
+fn raw_rgb565_matches_gambattes_grayscale_and_uncorrected_cgb() {
+    assert_eq!(DMG_SHADES, [0xFFDF, 0xA514, 0x528A, 0]);
     assert_eq!(cgb_to_rgb565(0x7FFF), 0xFFDF);
 }
 

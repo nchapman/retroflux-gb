@@ -32,7 +32,7 @@ pub(crate) enum Colorization {
 
 impl Colorization {
     pub(crate) const CHOICES: &'static [&'static str] =
-        &["Manual", "Auto", "GBC", "SGB", "Disabled"];
+        &["Disabled", "Auto", "GBC", "SGB", "Manual"];
 
     pub(crate) fn parse(value: &str) -> Option<Self> {
         match value {
@@ -48,7 +48,7 @@ impl Colorization {
     pub(crate) fn resolve(self, title: &[u8], manual: Palette) -> Palette {
         match self {
             Self::Manual => manual,
-            Self::Disabled => P016, // Same shades as GBC - Grayscale, but no GBC correction.
+            Self::Disabled => super::GRAYSCALE,
             Self::Gbc => gbc(title).unwrap_or(P31C), // GBC - Dark Green
             Self::Sgb => sgb(title).unwrap_or_else(|| find("SGB - 1A").expect("SGB default")),
             Self::Auto => match (gbc(title), sgb(title)) {

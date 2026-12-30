@@ -52,8 +52,8 @@ fn switching_title_modes_recolors_sprites_and_preserves_the_manual_choice() {
         .iter()
         .find(|o| o.key == COLORIZATION)
         .unwrap();
-    assert_eq!(option.default, "Manual");
-    assert_eq!(option.values, ["Manual", "Auto", "GBC", "SGB", "Disabled"]);
+    assert_eq!(option.default, "Disabled");
+    assert_eq!(option.values, ["Disabled", "Auto", "GBC", "SGB", "Manual"]);
     let mut gb = GameBoy::new(&titled_stripes(b"ZELDA\0ignored"), ModelPreference::Auto).unwrap();
     gb.run_cycles(2 * DOTS_PER_FRAME as u32);
     assert_eq!(gb.frame()[0][..4], DMG_SHADES);
@@ -136,6 +136,7 @@ fn only_the_original_hardware_presets_and_specials_are_offered() {
         );
     }
     let mut gb = GameBoy::new(&stripes(), ModelPreference::Auto).unwrap();
+    gb.set_option(COLORIZATION, "Manual").unwrap();
     for name in option.values {
         gb.set_option(PALETTE, name).unwrap();
     }
@@ -154,6 +155,7 @@ fn a_live_palette_change_recolors_background_and_both_sprite_palettes_without_re
     let mut snapshot = vec![0; GameBoy::SAVE_STATE_BYTES];
     gb.save_state(&mut snapshot).unwrap();
     // Gambatte GBC - Blue with correction disabled. Sprite shade zero is transparent.
+    gb.set_option(COLORIZATION, "Manual").unwrap();
     gb.set_option(PALETTE, "GBC - Blue").unwrap();
     let line = gb.frame()[0];
     assert_eq!(line[0..4], [0xffdf, 0x651f, 0x001f, 0]);
@@ -175,6 +177,10 @@ fn a_live_palette_change_recolors_background_and_both_sprite_palettes_without_re
 fn disabled_dmg_colorization_matches_grayscale_without_gbc_only_correction() {
     use retroflux_gb::COLOR_CORRECTION_OPTION;
     let mut host = TestHost::<GameBoy>::load(Content::Bytes(&stripes())).unwrap();
+    host.session().set_option(COLORIZATION, "Manual").unwrap();
+    host.session()
+        .set_option(COLOR_CORRECTION_OPTION, "Disabled")
+        .unwrap();
     host.session()
         .set_option(PALETTE, "GBC - Grayscale")
         .unwrap();
@@ -194,6 +200,10 @@ fn disabled_dmg_colorization_matches_grayscale_without_gbc_only_correction() {
 fn sdk_display_options_follow_the_active_palette_without_changing_machine_state() {
     use retroflux_gb::{BLENDING_OPTION, COLOR_CORRECTION_OPTION, DARK_FILTER_OPTION};
     let mut host = TestHost::<GameBoy>::load(Content::Bytes(&stripes())).unwrap();
+    host.session().set_option(COLORIZATION, "Manual").unwrap();
+    host.session()
+        .set_option(COLOR_CORRECTION_OPTION, "Disabled")
+        .unwrap();
     host.run_frames(3).unwrap();
     let raw = host.video.last_frame().unwrap().data.to_vec();
     let checkpoint = host.capture_state().unwrap();
@@ -233,6 +243,7 @@ fn sdk_display_options_follow_the_active_palette_without_changing_machine_state(
 #[test]
 fn sdk_applies_the_palette_only_in_dmg_mode_and_remembers_it_across_model_changes() {
     let mut host = TestHost::<GameBoy>::load(Content::Bytes(&stripes())).unwrap();
+    host.session().set_option(COLORIZATION, "Manual").unwrap();
     host.session().set_option(MODEL_OPTION, "CGB").unwrap();
     host.run_frames(3).unwrap();
     let original = host.video.last_frame().unwrap().data.to_vec();
@@ -246,4 +257,25 @@ fn sdk_applies_the_palette_only_in_dmg_mode_and_remembers_it_across_model_change
         frame.data[..8],
         [0x93, 0xa5, 0x8f, 0x84, 0x09, 0x53, 0x84, 0x29]
     );
+}
+
+#[test]
+fn the_default_picture_is_gray_on_dmg_and_corrected_on_cgb() {
+    use retroflux_gb::COLOR_CORRECTION_OPTION as CORRECTION;
+    let mut host = TestHost::<GameBoy>::load(Content::Bytes(&stripes())).unwrap();
+    host.run_frames(3).unwrap();
+    let frame = host.video.last_frame().unwrap();
+    assert_eq!(frame.data[..8], [0xdf, 0xff, 0x14, 0xa5, 0x8a, 0x52, 0, 0]);
+
+    let mut last_frame = |options: &[(&str, &str)]| {
+        host.session().set_option(MODEL_OPTION, "CGB").unwrap();
+        for (key, value) in options {
+            host.session().set_option(key, value).unwrap();
+        }
+        host.run_frames(3).unwrap();
+        host.video.last_frame().unwrap().data.to_vec()
+    };
+    let default = last_frame(&[]);
+    assert!(default == last_frame(&[(CORRECTION, "Always")]));
+    assert!(default != last_frame(&[(CORRECTION, "Disabled")]));
 }

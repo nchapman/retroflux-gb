@@ -43,7 +43,11 @@ class GameplayCoverage(unittest.TestCase):
             with self.subTest(suite=name):
                 suite = project['suites'][name]
                 reference = json.loads((ROOT / suite['plan']).read_bytes())['reference_options']
-                expected = set()
+                # Every reference plays with these; ours default to gray and corrected.
+                expected = {
+                    'retroflux_gb_colorization=Manual',
+                    'retroflux_gb_color_correction=Disabled',
+                }
                 if 'gambatte_up_down_allowed=enabled' in reference:
                     expected.add('retroflux_gb_opposing_directions=Enabled')
                 if 'gambatte_gb_hwmode=GBA' in reference:

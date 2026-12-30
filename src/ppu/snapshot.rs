@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Saved for a latched WX of zero, since zero itself means live WX.
+const LATCHED_WX_ZERO: u8 = WIDTH as u8 + WX_OFFSET + 1;
+
 impl PaletteRam {
     const STATE_BYTES: usize = PALETTE_ENTRIES * u16::SIZE + u8::SIZE;
 
@@ -146,7 +149,12 @@ impl Ppu {
         }
         // The fetch delay needs only its low byte. A zero high byte
         // preserves the original live-WX encoding.
-        writer.put(self.fetch_delay | (u16::from(self.latched_wx.unwrap_or(0)) << 8));
+        let latched_wx = match self.latched_wx {
+            None => 0,
+            Some(0) => LATCHED_WX_ZERO,
+            Some(wx) => wx,
+        };
+        writer.put(self.fetch_delay | (u16::from(latched_wx) << 8));
         self.bg_fifo.save(writer);
         self.obj_fifo.save(writer);
     }
@@ -273,7 +281,8 @@ impl Ppu {
         self.fetch_delay = delay & 0xff;
         self.latched_wx = match (delay >> 8) as u8 {
             0 => None,
-            wx if (WX_OFFSET + 1..=WIDTH as u8 + WX_OFFSET).contains(&wx) => Some(wx),
+            LATCHED_WX_ZERO => Some(0),
+            wx if wx < LATCHED_WX_ZERO => Some(wx),
             _ => return Err(StateError::Corrupt),
         };
         self.bg_fifo.load(reader)?;

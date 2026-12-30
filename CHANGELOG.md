@@ -1,5 +1,19 @@
 # Retroflux GB changelog
 
+## Unreleased
+
+- **The default picture now matches Gambatte's:** gray for Game Boy games and
+  corrected colors for Game Boy Color games. For the old look, set Game Boy
+  colorization to Manual and Color correction to Disabled. A palette you chose
+  earlier needs Manual too.
+- Match Gambatte in more timing edge cases: LCD interrupts, timer and serial
+  rewrites, DMA overlaps and mid-line display changes.
+- Load hacks and homebrew with a stale checksum, size code or file length, the
+  plain RAM and `$EA` boards, and `.dmg` files.
+- Fix HuC1 banking and write protection, and MBC3 bank wrapping.
+- Continue cartridge clocks from Gambatte's `.rtc` files.
+- List [every known difference from Gambatte](docs/gambatte-differences.md).
+
 ## 0.3.0 — 2026-12-29
 
 - Use shared audio rounding and stereo buffering, and route native profiling through Lab.

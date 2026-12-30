@@ -8,7 +8,7 @@ A Game Boy and Game Boy Color emulator core for [Retroflux](https://github.com/n
 
 1. Download the [v0.3.0 ZIP](https://github.com/nchapman/retroflux-gb/releases/tag/v0.3.0) for your platform. Verify it against `SHA256SUMS` and extract it. The core is a library, not a standalone player or Android APK.
 2. In RetroArch, put the library in the cores directory and the `.info` file in the core info directory. Choose **Load Core → Nintendo - Game Boy / Color (Retroflux GB)**.
-3. Choose **Load Content** and open your own `.gb` or `.gbc` cartridge image. No boot ROM is needed. Leave **Console model** on **Auto** to follow the cartridge header.
+3. Choose **Load Content** and open your own `.gb`, `.gbc` or `.dmg` cartridge image. No boot ROM is needed. Leave **Console model** on **Auto** to follow the cartridge header.
 
 The **GBA** option unlocks Advance extras in some Color games; it doesn't run `.gba` files. Link play, Super Game Boy hardware and some [cartridge types](docs/architecture.md#sdk-and-libretro-options), including Pocket Camera and MBC7, aren't supported.
 

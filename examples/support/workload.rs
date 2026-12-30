@@ -16,8 +16,20 @@ pub const LIMITS: Limits = Limits {
     max_frames: 1_000_000,
 };
 
+/// The gameplay suites compare raw colors. These options only recolor finished
+/// frames, so native runs accept such routes but keep the default picture.
+const RAW_PICTURE: [&str; 2] = [
+    "retroflux_gb_colorization=Manual",
+    "retroflux_gb_color_correction=Disabled",
+];
+
 pub fn read(input: impl Read) -> Result<Vec<Route>, CoreError> {
-    workload::read(input, env!("CARGO_PKG_NAME"), LIMITS)
+    workload::read_with_options(input, env!("CARGO_PKG_NAME"), LIMITS, |route| {
+        route
+            .candidate_options
+            .iter()
+            .all(|option| RAW_PICTURE.contains(&option.as_str()))
+    })
 }
 
 // Lab normally selects one regular file. With --zip-extension there may

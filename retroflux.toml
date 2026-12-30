@@ -10,21 +10,24 @@ name = "Gambatte"
 revision = "c0d68b5558324305da54bd5d1a31af66c4b0bf5a"
 sha256 = "fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1"
 
+# The frozen references use Gambatte's internal palette and raw colors.
 [modes.dmg]
 content = "Game Boy"
 presets = "suites/gameplay/presets/dmg.json"
+candidate_options = ["retroflux_gb_colorization=Manual", "retroflux_gb_color_correction=Disabled"]
 
 [modes.cgb]
 content = "Game Boy Color"
 presets = "suites/gameplay/presets/cgb.json"
+candidate_options = ["retroflux_gb_colorization=Manual", "retroflux_gb_color_correction=Disabled"]
 player = "model"
 
 # Replay-only profiles; reference options remain in the frozen plans.
 [modes.dmg-pad]
-candidate_options = ["retroflux_gb_opposing_directions=Enabled"]
+candidate_options = ["retroflux_gb_colorization=Manual", "retroflux_gb_color_correction=Disabled", "retroflux_gb_opposing_directions=Enabled"]
 
 [modes.cgb-agb]
-candidate_options = ["retroflux_gb_opposing_directions=Enabled", "retroflux_gb_model=GBA"]
+candidate_options = ["retroflux_gb_colorization=Manual", "retroflux_gb_color_correction=Disabled", "retroflux_gb_opposing_directions=Enabled", "retroflux_gb_model=GBA"]
 
 [transitions]
 host_owned_saves = true

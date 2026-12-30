@@ -58,7 +58,7 @@ impl GameBoy {
         self.update_colors();
     }
 
-    fn update_colors(&mut self) {
+    pub(crate) fn update_colors(&mut self) {
         self.video.update_colors(
             self.model().is_cgb()
                 || (!matches!(self.colorization, palette::Colorization::Disabled)
@@ -98,7 +98,7 @@ impl Emulator for GameBoy {
     const INFO: CoreInfo = CoreInfo {
         name: "Retroflux GB",
         version: env!("CARGO_PKG_VERSION"),
-        extensions: &["gb", "gbc"],
+        extensions: &["gb", "gbc", "dmg"],
         supports_no_content: false,
     };
 

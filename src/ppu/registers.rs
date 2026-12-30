@@ -331,7 +331,8 @@ impl Ppu {
     /// The window's first map read follows the WX match. Its next tile is due
     /// once that fetch completes, and later ones every eight dots.
     fn cgb_window_map_dot(&self, tile: u8) -> u16 {
-        let wx = self.line_wx();
+        // An untrusted state can pair a drawn window with any WX.
+        let wx = self.line_wx().min(WIDTH as u8 + WX_OFFSET);
         let start = self.cgb_first_map_dot()
             + self.start_wrap_dots()
             + u16::from(self.latched_fine.unwrap_or(self.scx & 7))
@@ -340,8 +341,11 @@ impl Ppu {
         let Some(drawn) = tile.checked_sub(1) else {
             return start + self.sprite_fetch_dots_before(wx + 1, true);
         };
-        let x = wx + 1 + drawn * TILE_PIXELS as u8;
-        start + WINDOW_FETCH_DOTS + u16::from(x - wx - 1) + self.sprite_fetch_dots_before(x, true)
+        let drawn = drawn.saturating_mul(TILE_PIXELS as u8);
+        start
+            + WINDOW_FETCH_DOTS
+            + u16::from(drawn)
+            + self.sprite_fetch_dots_before((wx + 1).saturating_add(drawn), true)
     }
 
     fn cgb_fetch_dot(&self, ahead: u8) -> u16 {
@@ -444,6 +448,15 @@ impl Ppu {
     }
 
     fn write_wx(&mut self, value: u8) {
+        // On CGB a window already on this line stays where it began. The DMG
+        // comparator keeps following the register, for its WX=166 carry.
+        if self.model.is_cgb()
+            && self.mode == Mode::Drawing
+            && self.window_active
+            && self.latched_wx.is_none()
+        {
+            self.latched_wx = Some(self.wx.min(WIDTH as u8 + WX_OFFSET));
+        }
         // LCD::wxChange updates through one extra dot before changing WX.
         // Relative to our output cursor the comparator has already seen two
         // columns on DMG. On CGB it is four at normal speed, less the delay
@@ -633,6 +646,10 @@ impl Ppu {
             self.window_active = false;
             self.window_line = self.window_line.wrapping_add(1);
             self.resume_background();
+            if self.model.is_cgb() {
+                // The window can start again on this line at the current WX.
+                self.latched_wx = None;
+            }
         } else if was_enabled
             && self.enabled()
             && changed & LCDC_WIN_ENABLE != 0

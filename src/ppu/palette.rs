@@ -28,7 +28,11 @@ pub(crate) use title::Colorization;
 /// Four RGB565 shades each for BGP, OBP0 and OBP1.
 pub(crate) type Palette = [[u16; 4]; 3];
 
+/// Manual mode's initial palette.
 pub(crate) const DEFAULT: Palette = PRESETS[0].1;
+/// Shades without colorization. The same as GBC - Grayscale, except that
+/// color correction for GBC palettes does not apply.
+pub(crate) const GRAYSCALE: Palette = title::P016;
 pub(crate) const NAMES: [&str; PRESETS.len()] = {
     let mut names = [""; PRESETS.len()];
     let mut i = 0;

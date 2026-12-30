@@ -33,45 +33,23 @@ pub struct Header {
 /// Offsets refer to the uncompressed ROM, not a banked CPU address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HeaderError {
-    /// The image ends before the full header at `0x014f`.
+    /// The image is smaller than one 16 KiB ROM bank.
     TooShort,
-    /// Image length in bytes is not a multiple of the 16 KiB ROM bank size.
-    PartialRomBank(usize),
-    /// The header checksum differs from the one stored in the cartridge.
-    Checksum {
-        /// Checksum calculated over bytes `0x0134..=0x014c`.
-        computed: u8,
-        /// Byte at `0x014d` in the supplied image.
-        stored: u8,
-    },
     /// Unrecognized cartridge type byte at `0x0147`.
     UnsupportedMapper(u8),
-    /// Unrecognized ROM size code at `0x0148`.
-    UnsupportedRomSize(u8),
-    /// Unrecognized RAM size code at `0x0149`.
-    UnsupportedRamSize(u8),
 }
 
 impl fmt::Display for HeaderError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooShort => write!(f, "cartridge is shorter than the 0x150-byte header"),
-            Self::PartialRomBank(len) => write!(f, "ROM length {len} is not a multiple of 16 KiB"),
-            Self::Checksum { computed, stored } => write!(
-                f,
-                "header checksum mismatch (stored {stored:#04x}, computed {computed:#04x})"
-            ),
+            Self::TooShort => write!(f, "cartridge is smaller than one 16 KiB ROM bank"),
             Self::UnsupportedMapper(kind) => {
                 // See Gambatte c29be25, libgambatte/src/mem/cartridge.cpp.
-                // We also reject plain RAM types and the $EA mapper hack.
                 let name = match kind {
-                    0x08 => "ROM+RAM",
-                    0x09 => "ROM+RAM+BATTERY",
                     0x0b..=0x0d => "MMM01",
                     0x15..=0x17 => "MBC4",
                     0x20 => "MBC6",
                     0x22 => "MBC7",
-                    0xea => "nonstandard MBC1",
                     0xfc => "Pocket Camera",
                     0xfd => "Bandai TAMA5",
                     _ => "unknown mapper",
@@ -81,8 +59,6 @@ impl fmt::Display for HeaderError {
                     "cartridge type {kind:#04x} ({name}) at 0x0147 is not supported"
                 )
             }
-            Self::UnsupportedRomSize(code) => write!(f, "ROM size code {code:#04x} is invalid"),
-            Self::UnsupportedRamSize(code) => write!(f, "RAM size code {code:#04x} is invalid"),
         }
     }
 }
@@ -112,8 +88,11 @@ impl MapperKind {
     fn from_cart_type(cart_type: u8) -> Option<(Self, bool)> {
         Some(match cart_type {
             0x00 => (Self::None, false),
-            0x01..=0x03 => (Self::Mbc1, false),
-            0x05 | 0x06 => (Self::Mbc2, false),
+            // $EA is an unlicensed MBC1 board (Sonic 3D Blast 5).
+            0x01..=0x03 | 0xEA => (Self::Mbc1, false),
+            // $08 and $09 are ROM+RAM. Gambatte drives them as an MBC2 with
+            // ordinary eight-bit RAM behind its enable register.
+            0x05 | 0x06 | 0x08 | 0x09 => (Self::Mbc2, false),
             0x0F | 0x10 => (Self::Mbc3, true),
             0x11..=0x13 => (Self::Mbc3, false),
             0x19..=0x1E => (Self::Mbc5, false),
@@ -124,17 +103,26 @@ impl MapperKind {
     }
 }
 
-/// Battery RAM size for a header code, in bytes.
-fn ram_size_bytes(code: u8) -> Option<usize> {
-    Some(match code {
+/// Battery RAM size for a header code, in bytes. Like Gambatte, give an
+/// unknown code the largest size rather than reject the game.
+fn ram_size_bytes(code: u8) -> usize {
+    match code {
         0x00 => 0,
-        0x01 => 2 * 1024,
-        0x02 => 8 * 1024,
+        // Code 1 nominally means 2 KiB. Gambatte fits a whole bank.
+        0x01 | 0x02 => 8 * 1024,
         0x03 => 32 * 1024,
-        0x04 => 128 * 1024,
         0x05 => 64 * 1024,
-        _ => return None,
-    })
+        _ => 128 * 1024,
+    }
+}
+
+/// Whole banks of `bytes`, padded with erased ROM to a power of two so that
+/// bank numbers wrap by masking. A single bank stays alone and mirrors.
+fn rom_image(bytes: &[u8]) -> Arc<[u8]> {
+    let banks = bytes.len() / ROM_BANK_BYTES;
+    let mut rom = bytes[..banks * ROM_BANK_BYTES].to_vec();
+    rom.resize(banks.next_power_of_two() * ROM_BANK_BYTES, 0xFF);
+    rom.into()
 }
 
 /// What the cartridge needs from every mapper to resolve `$4000-$BFFF`.
@@ -147,7 +135,7 @@ trait Banking {
     }
     fn ram_enabled(&self) -> bool;
     /// Whether writes to `$A000-$BFFF` reach RAM. HuC3 can map RAM read-only;
-    /// everything else is writable when readable.
+    /// HuC1 always reads it but gates writes.
     fn ram_writable(&self) -> bool {
         self.ram_enabled()
     }
@@ -234,6 +222,9 @@ impl Banking for huc1::HuC1 {
     fn ram_enabled(&self) -> bool {
         !self.ir_mode
     }
+    fn ram_writable(&self) -> bool {
+        huc1::HuC1::ram_writable(self)
+    }
     fn ram_bank(&self) -> u8 {
         huc1::HuC1::ram_bank(self)
     }
@@ -264,14 +255,11 @@ pub struct Cartridge {
 
 impl Cartridge {
     /// Use the actual number of complete 16 KiB banks, not the header's
-    /// nominal capacity. A single bank mirrors in both windows; test ROMs
-    /// and overdumps can also contain more banks than the header claims.
+    /// nominal capacity. Hacks and overdumps often have a stale checksum,
+    /// size code or trailing bytes, none of which stop Gambatte.
     pub fn parse(bytes: &[u8]) -> Result<Self, HeaderError> {
-        if bytes.len() < 0x150 {
+        if bytes.len() < ROM_BANK_BYTES {
             return Err(HeaderError::TooShort);
-        }
-        if !bytes.len().is_multiple_of(ROM_BANK_BYTES) {
-            return Err(HeaderError::PartialRomBank(bytes.len()));
         }
         let cgb_flag = bytes[0x143];
         let title_length = if cgb_flag == 0x80 || cgb_flag == 0xC0 {
@@ -282,30 +270,20 @@ impl Cartridge {
         let title = String::from_utf8_lossy(&bytes[0x134..0x134 + title_length])
             .trim_end_matches('\0')
             .to_owned();
-        let computed = bytes[0x134..=0x14C]
-            .iter()
-            .fold(0u8, |acc, byte| acc.wrapping_sub(*byte).wrapping_sub(1));
-        let stored = bytes[0x14D];
-        if computed != stored {
-            return Err(HeaderError::Checksum { computed, stored });
-        }
         let cart_type = bytes[0x147];
         let (kind, has_rtc) = MapperKind::from_cart_type(cart_type)
             .ok_or(HeaderError::UnsupportedMapper(cart_type))?;
         let rom_size_code = bytes[0x148];
-        if !matches!(rom_size_code, 0x00..=0x08 | 0x52..=0x54) {
-            return Err(HeaderError::UnsupportedRomSize(rom_size_code));
-        }
         let ram_size_code = bytes[0x149];
-        let header_ram =
-            ram_size_bytes(ram_size_code).ok_or(HeaderError::UnsupportedRamSize(ram_size_code))?;
 
         // MBC2 carries 512 half-bytes of internal RAM whatever the header says,
         // and a ROM-only cartridge has no RAM to size (some headers mislabel it).
         let ram_bytes = match kind {
-            MapperKind::Mbc2 => 512,
+            MapperKind::Mbc2 if matches!(cart_type, 0x05 | 0x06) => 512,
             MapperKind::None => 0,
-            _ => header_ram,
+            // Gambatte gives the unbanked RAM boards a bank whatever the code.
+            MapperKind::Mbc2 => 8 * 1024,
+            _ => ram_size_bytes(ram_size_code),
         };
         let mapper = match kind {
             MapperKind::None => Mapper::None,
@@ -324,7 +302,7 @@ impl Cartridge {
                 rom_size_code,
                 ram_size_code,
             },
-            rom: Arc::from(bytes),
+            rom: rom_image(bytes),
             rom_digest: *blake3::hash(bytes).as_bytes(),
             rom_offsets: [0; 2],
             ram: vec![POWER_ON_RAM; ram_bytes].into_boxed_slice(),
@@ -429,14 +407,18 @@ impl Cartridge {
     }
 
     /// Resolve bank selection and mirroring when the mapper changes,
-    /// rather than on every instruction fetch. Overdumps need not have
-    /// a power-of-two bank count.
+    /// rather than on every instruction fetch.
     fn refresh_rom_windows(&mut self) {
         let count = self.rom.len() / ROM_BANK_BYTES;
         let banks = self.banking().map_or([0, 1], |mapper| {
             [mapper.rom_bank_low(), mapper.rom_bank_high()]
         });
-        self.rom_offsets = banks.map(|bank| usize::from(bank) % count * ROM_BANK_BYTES);
+        let [low, mut high] = banks.map(|bank| usize::from(bank) % count);
+        // These chips turn bank zero into one after the ROM drops high bits.
+        if matches!(self.mapper, Mapper::Mbc3(_) | Mapper::HuC3(_)) && count > 1 {
+            high = high.max(1);
+        }
+        self.rom_offsets = [low, high].map(|bank| bank * ROM_BANK_BYTES);
     }
 
     /// Read from `$0000-$7FFF`.
@@ -476,6 +458,11 @@ impl Cartridge {
         }
     }
 
+    /// Whether RAM is the four-bit cells inside a real MBC2.
+    fn has_half_byte_ram(&self) -> bool {
+        matches!(self.header.cart_type, 0x05 | 0x06)
+    }
+
     /// Read from `$A000-$BFFF`.
     pub fn read_ram(&self, address: u16) -> u8 {
         let offset = (address & 0x1FFF) as usize;
@@ -500,7 +487,7 @@ impl Cartridge {
         {
             return byte;
         }
-        if let Mapper::Mbc2(_) = &self.mapper {
+        if self.has_half_byte_ram() {
             // The upper nibble of each half-byte is open bus and reads as 1.
             return if offset < self.ram.len() {
                 self.ram[offset] | 0xF0
@@ -532,7 +519,7 @@ impl Cartridge {
         {
             return;
         }
-        if let Mapper::Mbc2(_) = &self.mapper {
+        if self.has_half_byte_ram() {
             if offset < self.ram.len() {
                 self.ram[offset] = value & 0x0F;
             }
@@ -663,13 +650,8 @@ mod tests {
     }
 
     #[test]
-    fn checksum_valid_rom_must_contain_whole_banks() {
+    fn a_single_complete_bank_fills_both_windows() {
         let mut rom = header(0, 0);
-        for len in [0x150, 0x3FFF, 0x4001, 0x7FFF] {
-            assert!(
-                matches!(Cartridge::parse(&rom[..len]), Err(HeaderError::PartialRomBank(n)) if n == len)
-            );
-        }
         rom[0x3FFF] = 0x42;
         let cart = Cartridge::parse(&rom[..0x4000]).unwrap();
         assert_eq!(cart.read_rom(0x7FFF), 0x42, "one complete bank mirrors");
@@ -766,19 +748,19 @@ mod tests {
 
     #[test]
     fn both_mbc1_rom_windows_follow_writes_reset_and_restore_on_odd_bank_counts() {
-        let mut cart = banked_cart(0x01, 0, 5);
+        let mut cart = banked_cart(0x01, 0, 40);
         let windows = |cart: &Cartridge| [cart.read_rom(0), cart.read_rom(0x4000)];
         assert_eq!(windows(&cart), [0, 1]);
         cart.write_rom(0x2000, 2);
         cart.write_rom(0x4000, 1);
-        assert_eq!(windows(&cart), [0, 4]); // bank 34 modulo 5
+        assert_eq!(windows(&cart), [0, 34]);
         cart.write_rom(0x6000, 1);
-        assert_eq!(windows(&cart), [2, 4]); // low window switches to bank 32
+        assert_eq!(windows(&cart), [32, 34]);
         let saved = state(&cart);
         cart.reset_mapper();
         assert_eq!(windows(&cart), [0, 1]);
         cart.load(&mut Reader::new(&saved)).unwrap();
-        assert_eq!(windows(&cart), [2, 4]);
+        assert_eq!(windows(&cart), [32, 34]);
     }
 
     #[test]
@@ -864,6 +846,8 @@ mod tests {
         let mut cart = banked_cart(0xFF, 3, 4);
         cart.write_rom(0x2000, 3);
         cart.write_rom(0x4000, 2);
+        cart.write_rom(0x6000, 1);
+        cart.write_rom(0, 0x0A);
         cart.write_ram(0xA012, 0x34);
         cart.write_rom(0, 0x0E);
         cart.write_ram(0xA012, 0);
@@ -872,7 +856,8 @@ mod tests {
         assert_eq!(cart.read_rom(0x4000), 3);
         assert_eq!(cart.read_ram(0xA012), 0xC0);
         cart.write_rom(0, 0);
-        assert_eq!(cart.read_ram(0xA012), 0x34);
+        cart.write_ram(0xA012, 0);
+        assert_eq!(cart.read_ram(0xA012), 0x34, "readable but not writable");
         cart.write_rom(0x4000, 0);
         assert_eq!(cart.read_ram(0xA012), 0xFF);
     }
@@ -985,17 +970,76 @@ mod tests {
     }
 
     #[test]
-    fn rejects_bad_checksum_and_unsupported_types() {
-        let mut rom = header(0x00, 0x00);
-        rom[0x14D] ^= 0xFF;
-        assert!(matches!(
-            Cartridge::parse(&rom),
-            Err(HeaderError::Checksum { .. })
-        ));
+    fn rejects_images_without_a_bank_and_unsupported_types() {
+        let short = &header(0, 0)[..ROM_BANK_BYTES - 1];
+        assert_eq!(Cartridge::parse(short).err(), Some(HeaderError::TooShort));
         assert!(matches!(
             Cartridge::parse(&header(0x20, 0x00)),
             Err(HeaderError::UnsupportedMapper(0x20))
         ));
+    }
+
+    #[test]
+    fn stale_checksums_and_size_codes_do_not_stop_a_game() {
+        let mut rom = header(0x1B, 0x77);
+        rom[0x148] = 0x99;
+        rom[0x14D] ^= 0xFF;
+        let cart = Cartridge::parse(&rom).unwrap();
+        assert_eq!(cart.ram.len(), 128 * 1024);
+        assert_eq!(cart.identity().as_slice(), blake3::hash(&rom).as_bytes());
+    }
+
+    #[test]
+    fn missing_banks_read_as_erased_rom_and_trailing_bytes_are_dropped() {
+        let mut rom = header(0x19, 0);
+        rom.resize(3 * ROM_BANK_BYTES, 3);
+        rom.push(0x55);
+        let mut cart = Cartridge::parse(&rom).unwrap();
+        for (bank, expected) in [(2, 3), (3, 0xFF), (4, rom[0]), (6, 3)] {
+            cart.write_rom(0x2000, bank);
+            assert_eq!(cart.read_rom(0x4000), expected, "bank {bank}");
+        }
+    }
+
+    #[test]
+    fn mbc3_and_huc3_wrap_to_bank_one_but_mbc5_wraps_to_zero() {
+        for (kind, expected) in [(0x13, 1), (0xFE, 1), (0x1B, 0)] {
+            let mut cart = banked_cart(kind, 2, 4);
+            cart.write_rom(0x2000, 4);
+            assert_eq!(cart.read_rom(0x4000), expected, "type {kind:#x}");
+        }
+    }
+
+    #[test]
+    fn mbc3_ram_banks_wrap_around_the_clock_registers() {
+        for (kind, ram_size, bank, alias) in [
+            (0x13, 3, 6, 2),
+            (0x13, 3, 9, 1),
+            (0x10, 3, 0x0D, 1),
+            (0x10, 5, 5, 5),
+        ] {
+            let mut cart = banked_cart(kind, ram_size, 2);
+            cart.write_rom(0, 0x0A);
+            cart.write_rom(0x4000, bank);
+            cart.write_ram(0xA000, 0x42);
+            assert_eq!(cart.ram[alias * 0x2000], 0x42, "bank {bank}");
+        }
+    }
+
+    #[test]
+    fn plain_ram_boards_have_eight_bit_ram_behind_an_enable_register() {
+        let mut cart = Cartridge::parse(&header(0x09, 0)).unwrap();
+        cart.write_ram(0xBFFF, 0x12);
+        assert_eq!(cart.read_ram(0xBFFF), 0xFF);
+        cart.write_rom(0, 0x0A);
+        cart.write_ram(0xBFFF, 0x12);
+        assert_eq!(cart.read_ram(0xBFFF), 0x12);
+        assert_eq!(cart.ram.len(), 8 * 1024);
+    }
+
+    #[test]
+    fn the_unlicensed_ea_board_banks_like_mbc1() {
+        assert_eq!(banked_cart(0xEA, 0, 4).mapper(), MapperKind::Mbc1);
     }
 
     #[test]

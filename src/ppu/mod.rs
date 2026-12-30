@@ -75,8 +75,8 @@ const STAT_VBLANK_INT: u8 = 0x10;
 const STAT_OAM_INT: u8 = 0x20;
 const STAT_LYC_INT: u8 = 0x40;
 
-/// Gambatte's internal GB - DMG palette (gbcpalettes.h, gbdmg).
-pub const DMG_SHADES: [u16; 4] = palette::DEFAULT[0];
+/// Default Game Boy shades, lightest first: gray, with colorization disabled.
+pub const DMG_SHADES: [u16; 4] = palette::GRAYSCALE[0];
 
 /// Byte addresses per CGB palette RAM: eight palettes of four 16-bit words.
 const PALETTE_ENTRIES: usize = 64;
@@ -341,8 +341,8 @@ impl Ppu {
             cgb_obj_synced: 0,
             frame: crate::boxed_fill([blank; WIDTH]),
             dmg_pixels: (!model.is_cgb()).then(|| crate::boxed_fill([0; WIDTH])),
-            display_palette: palette::DEFAULT,
-            dmg_palette: palette::DEFAULT,
+            display_palette: palette::GRAYSCALE,
+            dmg_palette: palette::GRAYSCALE,
             model,
             bg_palette: PaletteRam::filled(CGB_WHITE),
             obj_palette: PaletteRam::filled(CGB_WHITE),

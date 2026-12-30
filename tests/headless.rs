@@ -135,33 +135,24 @@ fn memory_layout_uses_startup_options_and_stays_fixed_during_live_changes() {
 }
 
 #[test]
-fn rejects_absent_empty_truncated_and_oversized_content() {
+fn rejects_content_without_a_complete_bank() {
     assert!(Host::load(Content::None).is_err());
-    for size in [0, 0x147, 32767, 32769] {
+    for size in [0, 0x147, 0x3FFF] {
         assert!(Host::load(Content::Bytes(&vec![0; size])).is_err());
     }
 }
 
 #[test]
-fn rejects_unsupported_mappers_rom_sizes_and_bad_checksums() {
-    // Unsupported cartridge types (including RAM-only and MBC4),
-    // unknown ROM size codes and a stale checksum.
-    for (field, value) in [
-        (0x147, 0x08),
-        (0x147, 0x09),
-        (0x147, 0x20),
-        (0x147, 0xea),
-        (0x148, 0x09),
-        (0x148, 0x55),
-        (0x14D, 0),
-    ] {
+fn header_mistakes_gambatte_ignores_do_not_stop_a_game() {
+    // Homebrew and hacks often leave these stale.
+    for (field, value) in [(0x148, 0x09), (0x148, 0x55), (0x149, 0x06), (0x14D, 0)] {
         let mut rom = rom(0);
         rom[field] = value;
         if field != 0x14D {
             fix_header_checksum(&mut rom);
         }
         assert!(
-            Host::load(Content::Bytes(&rom)).is_err(),
+            Host::load(Content::Bytes(&rom)).is_ok(),
             "{field:#x} = {value:#x}"
         );
     }
@@ -967,13 +958,10 @@ fn rejected_clocked_snapshots_preserve_mapper_ram_and_continuation() {
 fn mapper_errors_identify_the_header_byte_and_known_hardware() {
     use retroflux_sdk::Emulator;
     for (kind, label) in [
-        (0x08, "ROM+RAM"),
-        (0x09, "ROM+RAM+BATTERY"),
         (0x0b, "MMM01"),
         (0x16, "MBC4"),
         (0x20, "MBC6"),
         (0x22, "MBC7"),
-        (0xea, "nonstandard MBC1"),
         (0xfc, "Pocket Camera"),
         (0xfd, "TAMA5"),
         (0x7f, "unknown"),

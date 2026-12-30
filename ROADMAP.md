@@ -4,16 +4,14 @@
 
 **v1.0 means a trustworthy replacement for the pinned Gambatte configuration within a reviewed scope.** It does not mean perfect hardware simulation. `v1`, `cgb-v1`, `v2` and `cgb-v2` are private suite names, not releases. See [the handoff](PLAN.md) for setup and pins, [gameplay history](suites/gameplay/history.md) for first differences, [timing](docs/timing.md) for measurement methods and [the retrospective](docs/porting.md) for lessons to carry into other ports.
 
-## Next steps when accuracy work resumes
+## Accuracy
 
-**Paused at L4.** [Register coverage](docs/registers.md) is available for
-all 11 acceptance and 48 compatibility routes. The five CGB acceptance
-routes wrote HDMA control (`$FF55`) 8,979 times without reading it. The
-compatibility routes read it over 1.7 million times.
+**L4 is met and the targeted fuzzing is done.** Generated cartridges now cover
+interrupts, timers, serial, DMA (including `$FF55` reads), mid-line display
+writes, mappers and save import on both cores.
+[Differences from Gambatte](docs/gambatte-differences.md) lists what remains.
 
-- Start with an original CGB probe that reads `$FF55` during and after a
-  transfer. Check the destination bytes separately against pinned Gambatte:
-  control writes alone don't establish completion.
+- Investigate new reports from real games before more synthetic races.
 - Keep the [two live-clock differences](docs/investigations/library-sweep.md#remaining-clock-differences)
   separate until both cores can share a controlled time source.
 
@@ -25,7 +23,7 @@ compatibility routes read it over 1.7 million times.
 | L1 · Booting | Execute synthetic programs and boot representative software. | Done |
 | L2 · Playable | Real games respond to input with video and audio. | Done |
 | L3 · Integrated | Automate oracle probes, persistence and native/export comparisons. | Done; coverage is bounded |
-| L4 · Equivalent | Match video, audio and AV metadata on all four acceptance suites, plus WRAM on the original two. | Done for the original 11; 200 more required |
+| L4 · Equivalent | Match video, audio and AV metadata on all four acceptance suites, plus WRAM on the original two. | Done for all four acceptance suites (211 routes) |
 | L5 · Production-ready | Close lifecycle, compatibility, target-device and release review gates below. | v1.0 finish line |
 
 **Gambatte defines guest-visible correctness.** Match the pinned emulator's deterministic guest-visible behavior, quirks included. When in doubt, read the pinned implementation and confirm with a trace. Choose our own architecture and optimizations. Host safety, save integrity and the SDK contract remain our responsibility. A faster run or a different hardware interpretation never waives a mismatch. Missing evidence is **blocked**, not passed.
@@ -66,10 +64,14 @@ The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory c
 - [x] Acquire and review [50 recordings](suites/gameplay/history.md#selection-of-the-50-recordings). Freeze 19 DMG and 29 Color routes for compatibility checks. Keep Gold and Crystal as live RTC diagnostics because the reference observations changed.
 - [ ] Triage the [compatibility results](suites/gameplay/results.md) and review coverage across engines, mappers, model selection, speed changes, raster effects, sound and saves before considering promotion. Keep the original v1 locks intact.
 - [x] Resolve the [reduced source-audit differences](docs/investigations/library-sweep.md#source-audit-reduced-probes) in DMA, serial, HuC3 and CGB mode handling.
-- [ ] Probe DMG palette behavior after KEY0 writes and continue [HDMA edge-case checks](docs/architecture.md#step-boundaries-and-interrupts) against pinned Gambatte. For each confirmed mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and all acceptance locks after the fix.
+- [x] Fuzz interrupts, timers, serial, DMA, mid-line display writes and mappers against pinned Gambatte. Fix what differed and [explain what remains](docs/gambatte-differences.md). For each new mismatch, preserve the last matching inputs and revision, add a failing regression test, then rerun the affected cases and all acceptance locks after the fix.
 - [ ] Run longer sessions on 5–10 representative games across both models. Exercise repeated reset and capture/restore at multiple checkpoints, native/export cross-restore, rejection without mutation and preservation of newer saves.
 - [x] Verify emulated MBC3 minute rollover, RTC ownership and checkpoint continuation in the native core and export with a [generated guest](libretro/tests/parity.rs).
 - [ ] Test fresh-process disk saves, interrupted writes and in-game resume with GB content. Verify clock-sensitive routes only with documented clock control on both sides.
+
+### Waiting on the SDK
+
+- [ ] Cheats, then RetroAchievements. Neither has an SDK interface yet.
 
 ### P2 · Qualify the release
 
@@ -80,6 +82,6 @@ The original frozen runs used GB `0f7e039` and Retroflux Lab `7cfdf34`. Memory c
 
 ## Scope boundary
 
-Proposed exclusions for review: link play, printer, infrared, Super Game Boy hardware, boot firmware execution, obscure unsupported mappers, every hardware revision, analog quirks, every optional Gambatte configuration and Gambatte binary state compatibility. Revisit an exclusion if it blocks an agreed use case. Winning every benchmark is not required.
+[Differences from Gambatte](docs/gambatte-differences.md) lists what we leave out, what we do differently on purpose and the known gaps. Every hardware revision and analog quirk is also out of scope. Revisit an exclusion if it blocks an agreed use case. Winning every benchmark is not required.
 
 Other ports can start now. Reuse the [handoff template](docs/templates/PLAN.md), not the Game Boy's clock assumptions or its specific exclusions.

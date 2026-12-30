@@ -30,7 +30,8 @@ readers can reject waits above six. On either model a late SCX write can preserv
 initial fine scroll in the high nibble of the discard count (1–8 for
 scroll 0–7, zero for live SCX). Older readers reject that nonzero nibble.
 A window match sampled ahead of pixel output, now on either model, stores
-the effective WX in the high byte of the fetch delay (zero for live WX).
+the effective WX in the high byte of the fetch delay (zero for live WX, 168
+for WX 0). So does a CGB window whose WX changes while it is drawn.
 Older readers can reject that latch, always on DMG. The high three bits of the
 pushed-tile count hold extra passes of the initial fine-scroll comparison
 (zero for the usual first pass). Older readers can reject those images too.
@@ -61,6 +62,15 @@ older v8 images carrying an orphaned fetch into the new line can be rejected.
 MBC2 bank byte zero retains the legacy startup mapping (bank 1).
 An explicit selection of bank 0 now uses byte 16, which older readers
 reject. This does not change the persistent RAM format.
+
+HuC1's two spare values keep new controls: window byte 2 marks RAM as
+read-only, ROM byte 64 an explicit bank 0, and bit 2 of the bank byte ROM
+banking. Older images restore as they played: writable, RAM banking, and bank
+0 meaning 1. Older readers reject the new values.
+
+The window state byte now also holds a match carried from the previous line
+and LCDC bits still on their way to the CGB's drawing circuit. Older images
+leave them zero. Older readers can reject them.
 
 Serial transfers count half-bit edges (256 CPU ticks, or 8 in CGB fast
 mode, up to 16 edges). The reader still accepts older full-bit counts. Older readers
@@ -110,6 +120,8 @@ SDK and libretro playback offer **Cartridge clock** (`retroflux_gb_rtc`):
 
 - **Real time** (default): the GB adapter samples Unix seconds once per frame. It advances live registers before guest execution, without changing the game's latched reading. The next frame after a pause or restart includes the time away, provided the frontend kept the RTC bytes. Fast-forward doesn't speed up this clock. The MBC3 halt bit stops elapsed time, including offline. Moving the host clock backward adds nothing and establishes a new baseline.
 - **Emulated**: count Game Boy dots, not seconds on the host. Pauses and offline intervals don't advance the clock. Use `--set-option retroflux_gb_rtc=Emulated` for both recording and replay. Input recordings don't select the option automatically. Raw `GameBoy::run_cycles` and instruction traces always use dots.
+
+[Gambatte's `.rtc` files](gambatte-differences.md#saves-from-gambatte) are recognized and imported.
 
 The option belongs to the session, not a machine snapshot. Old battery files start from the saved registers without guessing how long the game was closed. Changing modes keeps register values; entering emulated mode ignores any offline interval and starts a fresh fractional second when importing a real-time save.
 

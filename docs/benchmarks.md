@@ -26,7 +26,7 @@ Lab selects frozen cases (default: acceptance) and verifies the pins, lock,
 recordings and cartridge bytes without loading cores. Live RTC cases are
 ineligible. Each trial reopens the selected ZIP member, `.zst` file or raw cartridge and
 recording, rechecks identities and frame count, and runs the default SDK
-configuration. Non-default candidate options are rejected. Paired runs reuse
+configuration. The suites' two raw-color options are ignored because they only recolor finished frames; other candidate options are rejected. Paired runs reuse
 the same JSON bytes. Both revisions must provide the harness dependencies,
 including the shared `retroflux_test_host::bench` and `workload` APIs. Use a base whose root dev-dependencies include `retroflux-libretro` for bounded archive decoding. Older manifests cannot build this harness.
 

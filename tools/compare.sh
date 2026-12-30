@@ -21,15 +21,21 @@ echo "Sibling source: $(git -C ../retroflux describe --always --dirty)"
 shasum -a 256 "$rf" "$lab" "$port"
 
 # The adapter uses Auto with no firmware. These presentation choices
-# do not affect CPU execution. The port uses them by default.
+# do not affect CPU execution. Raw colors keep every difference visible.
 color=gambatte_gb_colorization=internal
 palette='gambatte_gb_internal_palette=GB - DMG'
 raw=gambatte_gbc_color_correction=disabled
 audio=gambatte_audio_resampler=sinc
+port_color=retroflux_gb_colorization=Manual
+port_raw=retroflux_gb_color_correction=Disabled
 upstream() {
     "$lab" diff --reference "$ref" --reference-option "$color" \
         --reference-option "$palette" --reference-option "$raw" --reference-option "$audio" \
         --replay-input "$movie" "$rom" "$@"
+}
+port_upstream() {
+    upstream --candidate "$port" --candidate-option "$port_color" \
+        --candidate-option "$port_raw" "$@"
 }
 
 result=0
@@ -43,13 +49,16 @@ for rom in "$dir/dmg.gb" "$dir/cgb.gbc" "$dir/battery.gb"; do
     upstream --candidate "$ref" --compare "$channels" --candidate-option "$color" \
         --candidate-option "$palette" --candidate-option "$raw" --candidate-option "$audio" || exit 2
     "$lab" diff --reference "$port" --candidate "$port" --compare "$channels" --replay-input "$movie" "$rom" || exit 2
+    # With no options set, both cores must also draw the same picture.
+    "$lab" diff --reference "$ref" --candidate "$port" --compare video \
+        --replay-input "$movie" "$rom" || { [ "$?" = 1 ] || exit 2; result=1; }
     # Always run the strict comparison. Split channels only to find what
     # the first difference masked; a partial match does not clear a failure.
-    if upstream --candidate "$port" --compare "$channels"; then continue; else code=$?; fi
+    if port_upstream --compare "$channels"; then continue; else code=$?; fi
     [ "$code" = 1 ] || exit 2
     result=1
     for channel in $(printf '%s' "$channels" | tr ',' ' '); do
-        upstream --candidate "$port" --compare "$channel" || [ "$?" = 1 ] || exit 2
+        port_upstream --compare "$channel" || [ "$?" = 1 ] || exit 2
     done
 done
 exit "$result"

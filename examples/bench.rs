@@ -235,6 +235,9 @@ fn workload_rejects_unsupported_or_ambiguous_trials() {
     data["cases"][1]["frames"] = 3.into();
     data["cases"][1]["candidate_options"] = serde_json::json!(["model=dmg"]);
     assert!(read_workload(data.to_string().as_bytes()).is_err());
+    data["cases"][1]["candidate_options"] =
+        serde_json::json!(["retroflux_gb_color_correction=Disabled"]);
+    assert!(read_workload(data.to_string().as_bytes()).is_ok());
 }
 
 #[cfg(test)]

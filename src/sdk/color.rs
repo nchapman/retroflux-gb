@@ -21,8 +21,8 @@ pub(crate) const OPTIONS: [CoreOption; 4] = [
     CoreOption {
         key: COLOR_CORRECTION_OPTION,
         description: "Color correction",
-        default: "Disabled",
-        values: &["Disabled", "GBC only", "Always"],
+        default: "GBC only",
+        values: &["GBC only", "Always", "Disabled"],
     },
     CoreOption {
         key: CORRECTION_MODE_OPTION,
@@ -89,7 +89,7 @@ pub(crate) struct ColorSettings {
 impl Default for ColorSettings {
     fn default() -> Self {
         Self {
-            correction: Correction::Disabled,
+            correction: Correction::GbcOnly,
             fast: false,
             brightness: 0.5,
             dark_filter: 0,
@@ -182,9 +182,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn advertised_values_are_valid_and_defaults_need_no_table() {
+    fn advertised_values_are_valid_and_defaults_correct_only_gbc_colors() {
         let mut settings = ColorSettings::default();
-        assert!(settings.table(true).is_none());
+        let corrected = settings.table(true).unwrap();
+        assert!(settings.table(false).is_none());
         for (option, metadata) in OPTIONS.iter().zip(METADATA) {
             assert_eq!(option.key, metadata.key);
             for value in option.values {
@@ -198,12 +199,13 @@ mod tests {
         }
         assert!(!settings.set("unknown", "Always"));
         assert!(settings.table(false).is_none());
-        assert!(settings.table(true).is_none());
+        assert!(settings.table(true).unwrap() == corrected);
     }
 
     #[test]
     fn correction_scope_does_not_gate_dark_filter() {
         let mut settings = ColorSettings::default();
+        assert!(settings.set(COLOR_CORRECTION_OPTION, "Disabled"));
         assert!(settings.set(CORRECTION_MODE_OPTION, "Fast"));
         assert!(settings.set(FRONTLIGHT_OPTION, "Above Screen"));
         assert!(settings.table(true).is_none());

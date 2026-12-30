@@ -55,7 +55,25 @@ fn take_timestamp(bytes: &mut [u8]) -> Option<u64> {
     Some((u64::from(high) << 32) | u64::from(low))
 }
 
+/// Gambatte saves a clock as the 64-bit Unix time at which it read zero. A
+/// frontend that loads it here leaves the rest of our longer image clear,
+/// while our own saves have a time stamp, a phase or a halt flag there.
+fn gambatte_base_time(bytes: &[u8]) -> Option<u64> {
+    // Through 2106. Above that lies our day-high register, which is set
+    // whenever a clock is halted with nothing latched and no phase.
+    const EPOCHS: std::ops::RangeInclusive<u64> = 1_000_000_000..=u32::MAX as u64;
+    let (base, rest) = bytes.split_first_chunk::<8>()?;
+    let base = u64::from_le_bytes(*base);
+    let plausible = EPOCHS.contains(&base);
+    (plausible && rest.iter().all(|&byte| byte == 0)).then_some(base)
+}
+
 pub(super) fn restore(cart: &mut Cartridge, bytes: &mut [u8], now: Option<u64>) {
+    if let Some(base) = gambatte_base_time(bytes) {
+        // Count forward from a cleared clock. Without host time, stay there.
+        bytes.fill(0);
+        stamp(bytes, base);
+    }
     let saved = take_timestamp(bytes);
     // A recognized timestamp is not enough: the register file must
     // also belong to the active mapper before we apply elapsed time.
@@ -108,6 +126,35 @@ mod tests {
             legacy[layout.phase] = 0;
             assert_eq!(cart.clock_bytes().unwrap(), legacy);
         }
+    }
+
+    #[test]
+    fn a_gambatte_clock_counts_from_its_base_time() {
+        let base = 1_700_000_000_u64;
+        for (kind, now, seconds) in [(0x10, base + 61, 1), (0xfe, base + 61, 1)] {
+            let mut cart = cartridge(kind);
+            // The frontend copies the eight-byte file over our clear image.
+            let mut file = vec![0; cart.clock_bytes().unwrap().len()];
+            file[..8].copy_from_slice(&base.to_le_bytes());
+            restore(&mut cart, &mut file.clone(), Some(now));
+            let clock = cart.clock_bytes().unwrap();
+            let (second, minute) = if kind == 0xfe { (256, 0x10) } else { (0, 1) };
+            assert_eq!((clock[second], clock[minute]), (seconds, 1), "{kind:#x}");
+
+            restore(&mut cart, &mut file, None);
+            assert!(cart.clock_bytes().unwrap().iter().all(|&byte| byte == 0));
+        }
+    }
+
+    #[test]
+    fn our_own_clock_is_never_mistaken_for_a_base_time() {
+        // Halted on day 256 before anything was latched: the largest
+        // registers that can leave the rest of an emulated clock clear.
+        let mut halted = vec![0; 16];
+        halted[..5].copy_from_slice(&[59, 59, 23, 255, 0x41]);
+        let mut cart = cartridge(0x10);
+        restore(&mut cart, &mut halted.clone(), Some(1_700_000_000));
+        assert_eq!(cart.clock_bytes().unwrap(), halted);
     }
 
     #[test]

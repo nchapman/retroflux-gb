@@ -1,8 +1,6 @@
 //! Bounded public-API checks using a generated, battery-free guest.
 
-use retroflux_gb::{
-    Buttons, GameBoy, HeaderError, MODEL_OPTION, Model, ModelPreference, StateError,
-};
+use retroflux_gb::{Buttons, GameBoy, MODEL_OPTION, Model, ModelPreference, StateError};
 use retroflux_sdk::{Content, Emulator};
 use retroflux_test_host::TestHost;
 
@@ -147,13 +145,7 @@ fn gba_startup_signature_is_only_for_color_games_and_survives_reset() {
 }
 
 #[test]
-fn invalid_ram_codes_and_model_options_are_not_silently_defaulted() {
-    for code in 6..=u8::MAX {
-        assert_eq!(
-            GameBoy::new(&cartridge(code), ModelPreference::Auto).err(),
-            Some(HeaderError::UnsupportedRamSize(code))
-        );
-    }
+fn invalid_model_options_are_not_silently_defaulted() {
     let mut gb = GameBoy::new(&cartridge(0), ModelPreference::Force(Model::Dmg)).unwrap();
     gb.run_cycles(2345);
     let before = snapshot(&gb);

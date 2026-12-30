@@ -73,16 +73,15 @@ impl Rtc {
         regs[4] = (regs[4] & !1) | (days >> 8) as u8;
     }
 
-    /// Register read for a RAM-bank offset in $08-$0F. Returns `None` for RAM banks.
+    /// Register read for a RAM-bank offset in $08-$0C. Returns `None` for RAM banks.
     pub fn read_register(&self, bank: u8) -> Option<u8> {
         match bank {
             0x08..=0x0C => Some(self.latched[(bank - 8) as usize]),
-            0x0D..=0x0F => Some(0xFF),
             _ => None,
         }
     }
 
-    /// Register write for a RAM-bank offset in $08-$0F. Returns `None` for RAM banks.
+    /// Register write for a RAM-bank offset in $08-$0C. Returns `None` for RAM banks.
     pub fn write_register(&mut self, bank: u8, value: u8) -> Option<()> {
         match bank {
             0x08..=0x0C => {
@@ -96,7 +95,6 @@ impl Rtc {
                 }
                 Some(())
             }
-            0x0D..=0x0F => Some(()),
             _ => None,
         }
     }
@@ -173,13 +171,10 @@ impl Mbc3 {
         if bank == 0 { 1 } else { bank as u16 }
     }
 
-    /// RAM bank, or an RTC register bank (>= $08).
+    /// RAM bank, wrapped to the fitted RAM by the cartridge. A 64 KiB board
+    /// uses banks 4-7. Clock registers answer first where they are fitted.
     pub fn ram_bank(&self) -> u8 {
-        if self.ram_bank <= 0x03 {
-            self.ram_bank
-        } else {
-            0
-        }
+        self.ram_bank
     }
 
     pub fn read_rtc(&self) -> Option<u8> {

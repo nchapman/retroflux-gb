@@ -1090,3 +1090,55 @@ fn dmg_wx_166_remembers_its_match_without_the_window_enabled() {
         );
     }
 }
+
+#[test]
+fn moving_wx_under_a_drawn_cgb_window_does_not_move_its_later_fetches() {
+    for start in [0, 7, 20] {
+        for moved in [3, 100, 255] {
+            for dot in (124..200).step_by(4) {
+                let draw = |wx: Option<u8>| {
+                    let mut ppu = cgb_ppu();
+                    let mut irq = Interrupts::default();
+                    ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_BG_UNSIGNED;
+                    ppu.wx = start;
+                    ppu.vram[0x1000..0x1010].fill(0xff);
+                    ppu.advance(Dots(456 + 120), &mut irq);
+                    if let Some(wx) = wx {
+                        ppu.write(0xff4b, wx, &mut irq);
+                    }
+                    let mut ppu = restored(&ppu);
+                    ppu.advance(Dots(dot - 120), &mut irq);
+                    let lcdc = ppu.lcdc & !LCDC_BG_UNSIGNED;
+                    ppu.write(0xff40, lcdc, &mut irq);
+                    ppu.advance(Dots(300), &mut irq);
+                    ppu.frame[1]
+                };
+                assert!(
+                    draw(Some(moved)) == draw(None),
+                    "from {start} to {moved}, dot {dot}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_state_with_an_impossible_wx_under_a_drawn_window_does_not_overflow() {
+    for wx in [167, 200, 254, 255] {
+        for dot in (120..200).step_by(4) {
+            let mut ppu = cgb_ppu();
+            let mut irq = Interrupts::default();
+            ppu.lcdc |= LCDC_WIN_ENABLE | LCDC_BG_UNSIGNED;
+            ppu.wx = 7;
+            ppu.advance(Dots(456 + dot), &mut irq);
+            assert!(ppu.window_active);
+            // No register write can leave this, but a crafted state can.
+            ppu.wx = wx;
+            let mut ppu = restored(&ppu);
+            let lcdc = ppu.lcdc & !LCDC_BG_UNSIGNED;
+            ppu.write(0xff40, lcdc, &mut irq);
+            ppu.advance(Dots(456), &mut irq);
+            assert_eq!(ppu.line, 2);
+        }
+    }
+}

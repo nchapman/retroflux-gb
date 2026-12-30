@@ -172,19 +172,21 @@ impl GameBoy {
         let cartridge = Cartridge::parse(bytes)?;
         let model = preference.resolve(cartridge.header.cgb_flag);
         let gba_signature = model.is_cgb() && preference == ModelPreference::Gba;
-        Ok(Self {
+        let mut machine = Self {
             gba_signature,
             cpu: Self::startup_cpu(model, gba_signature),
             bus: Bus::new(cartridge, model),
             video: crate::sdk::Video::default(),
             rumble: crate::sdk::Rumble::default(),
             emulated_rtc: false,
-            colorization: Colorization::Manual,
+            colorization: Colorization::Disabled,
             manual_palette: palette::DEFAULT,
             model,
             ram_layout: OnceLock::new(),
             frame_lead: 0,
-        })
+        };
+        machine.update_colors();
+        Ok(machine)
     }
 
     /// The active console model after resolving the cartridge and host preference.
