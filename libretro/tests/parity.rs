@@ -6,12 +6,12 @@ mod support;
 
 use std::{fs, process::Command, time::SystemTime};
 
-use retroflux_input::ScriptedInput;
 use retroflux_libretro::{Directories, LibretroCore, MemoryRegion};
-use retroflux_runtime::{AvHistory, run_steps};
 use retroflux_sdk::host::{Host, Rtc, SaveRam, SaveState};
 use retroflux_sdk::{Button, Content, Control, Device, Step};
-use retroflux_test_host::{AudioRecorder, FrameRecorder, TestHost};
+use retroflux_test_host::{
+    AudioRecorder, AvHistory, FrameRecorder, ScriptedInput, TestHost, run_steps,
+};
 
 use support::TestDir;
 

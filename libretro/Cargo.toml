@@ -14,9 +14,7 @@ retroflux-libretro-export.workspace = true
 
 [dev-dependencies]
 retroflux-compare.workspace = true
-retroflux-input.workspace = true
 retroflux-libretro.workspace = true
-retroflux-runtime.workspace = true
 retroflux-sdk.workspace = true
 retroflux-test-host.workspace = true
 blake3 = "1.8"

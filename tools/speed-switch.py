@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 
 
-# Neutral v1 format in ../retroflux/docs/traces.md (no movie frame prefix).
+# Neutral v1 format in ../retroflux-sdk/docs/traces.md (no movie frame prefix).
 HEADER = struct.Struct('<7sBBI32s')
 EVENT = struct.Struct('<QHBBx')
 COUNT = 130
@@ -57,7 +57,7 @@ def observations(trace):
 def main():
     writers = {
         'oracle': ['tools/lab.sh', 'trace', '--adapter',
-                   '../retroflux/target/gambatte-trace'],
+                   '../retroflux-sdk/target/gambatte-trace'],
         'port': ['target/release/examples/rft'],
     }
     print('case     core    direction   ticks  KEY1 DIV TIMA LY STAT IF (hex)')

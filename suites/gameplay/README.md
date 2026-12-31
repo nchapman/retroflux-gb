@@ -65,8 +65,8 @@ mise run lab -- suite bench --suite cgb-v2 --case mario-golf --trials 3
 Investigation returns JSON with the first differing frame and channels or the
 matched endpoint. For automatic bus captures, explicitly authorize both trusted
 adapters in an ignored `retroflux.local.toml` and invoke Lab directly. See
-[project paths](https://github.com/nchapman/retroflux/blob/main/docs/projects.md)
-and the [GB capture bridge](https://github.com/nchapman/retroflux/blob/main/tools/gb-investigate/README.md).
+[project paths](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/projects.md)
+and the [GB capture bridge](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/tools/gb-investigate/README.md).
 For native SDK timings, pipe verified private inputs with
 `mise run lab:workload -- --suite v1 | mise run bench -- --workload`.
 After verifying parity, use

@@ -61,7 +61,7 @@ hardware profiles. The `roms/` layout below applies only to the table above.
 ### Restore the shared suites
 
 If `mise run lab -- doctor --group acceptance` reports pins OK, replay directly.
-For a new workspace, use [Retroflux at 239d4f8](https://github.com/nchapman/retroflux/tree/239d4f8/regressions)
+For a new workspace, use [Retroflux SDK at 89f5a67](https://github.com/nchapman/retroflux-sdk/tree/89f5a67b81629aa1133f30fd260a24df1c7f2566/regressions)
 in the sibling checkout and set `LIBRARY` to your absolute library root:
 
 ```sh
@@ -70,7 +70,7 @@ in the sibling checkout and set `LIBRARY` to your absolute library root:
   umask 077
   mkdir -p .retroflux/gameplay
   for id in gb gbc; do
-    src=../retroflux/regressions/$id
+    src=../retroflux-sdk/regressions/$id
     dir=.retroflux/gameplay/shared-$id
     mkdir "$dir"
     cp -R "$src/recordings" "$dir/"
@@ -128,7 +128,7 @@ to an ignored `retroflux.local.toml` in the repository root. Add
 `content = "/absolute/path/to/collections"` under `[paths]`, pointing
 to the parent of `Game Boy` and `Game Boy Color`.
 Use Lab directly with this reviewed file. For new gameplay, authorize a
-[trusted model endpoint](https://github.com/nchapman/retroflux/blob/main/docs/playtest.md)
+[trusted model endpoint](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/playtest.md)
 to receive goals, actions and screen previews. Set `DECISION_URL` to that
 endpoint. If unavailable, stop rather than using the offline default.
 
@@ -151,7 +151,7 @@ For a single Color pilot:
 ```
 
 Watch with the same settings and empty system directory as
-[the suite](https://github.com/nchapman/retroflux/blob/main/docs/suites.md#review-then-freeze).
+[the suite](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/suites.md#review-then-freeze).
 Record one-based milestones and coverage tags in the private trial plan.
 A verified recording proves repeatability, not progress. Replay a frozen
 trial via Lab's explicit lock command. Freezing does not promote the trial;

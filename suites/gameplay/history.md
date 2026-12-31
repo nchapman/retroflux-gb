@@ -38,7 +38,7 @@ each row. These are reference → port values, not new full per-channel runs:
 - **Pokémon Pinball, 194:** WRAM offset `$1FEF`, `42` → `3A`.
 - **Tetris DX, 899:** left sample 116, 1 → 0.
 
-[Transition probes](https://github.com/nchapman/retroflux/blob/main/docs/suites.md#check-lifecycle-transitions)
+[Transition probes](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/suites.md#check-lifecycle-transitions)
 run separately. The rerun at `780b833` reproduced the original outcomes.
 All five changed battery RAM and passed cold transfer. Four
 passed same-core state replay; Tetris DX video differed at step 1,794 after
