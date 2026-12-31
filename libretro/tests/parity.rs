@@ -386,6 +386,26 @@ fn rumble_reaches_native_and_exported_hosts() {
             pair.exported.av.rumble().last(),
             Some(&(0, Strong, u16::MAX))
         );
+        // Disconnect stops both motors outside the guest. The cartridge
+        // keeps requesting full strength across a reconnect without a reset.
+        let before = pair.exported.av.rumble().len();
+        pair.session
+            .set_controller(&mut pair.exported.host(), 0, 0)
+            .unwrap();
+        pair.step();
+        pair.session
+            .set_controller(&mut pair.exported.host(), 0, 1)
+            .unwrap();
+        pair.run(2);
+        assert_eq!(
+            &pair.exported.av.rumble()[before..],
+            [
+                (0, Weak, 0),
+                (0, Strong, 0),
+                (0, Weak, u16::MAX),
+                (0, Strong, u16::MAX)
+            ]
+        );
         pair.session.close(&mut pair.exported.host()).unwrap();
         assert!(
             pair.exported
