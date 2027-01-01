@@ -1,6 +1,6 @@
 # Retroflux GB changelog
 
-## Unreleased
+## 0.4.0 — 2027-01-01
 
 - **The default picture now matches Gambatte's:** gray for Game Boy games and
   corrected colors for Game Boy Color games. For the old look, set Game Boy
@@ -13,6 +13,8 @@
 - Fix HuC1 banking and write protection, and MBC3 bank wrapping.
 - Continue cartridge clocks from Gambatte's `.rtc` files.
 - List [every known difference from Gambatte](docs/gambatte-differences.md).
+- Add a Linux ARM64 libretro build for glibc 2.28 or newer.
+- Update the SDK, Lab and release workflow to `d8d51d9`.
 
 ## 0.3.0 — 2026-12-29
 

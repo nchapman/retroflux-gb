@@ -10,7 +10,7 @@ def main():
     policy = tomllib.loads(Path('deny.toml').read_text())
     # Exceptions are keyed by package, not by dependency edge. Development-only
     # exceptions must not silently migrate into either shipped core.
-    exceptions = {entry['crate'] for entry in policy['licenses']['exceptions']}
+    exceptions = {entry['crate'].partition('@')[0] for entry in policy['licenses']['exceptions']}
     members = {tomllib.loads(Path(path).read_text())['package']['name']
                for path in ['Cargo.toml', 'libretro/Cargo.toml']}
     tree = subprocess.check_output([

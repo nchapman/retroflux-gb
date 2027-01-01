@@ -31,7 +31,7 @@ outputs under `target/`. Adapt [ignore rules](../.gitignore) to the new media.
 
 The most useful thing we built on the Game Boy port was a way to ask **when did the two machines first disagree?** A screenshot told us Catrap had a bad pixel. A movie let us reproduce it. A trace and a small test told us which tile a scroll write was allowed to change. Only the last two gave us a rule we could safely apply to every game.
 
-If you're starting another port, use the [Retroflux verification guide](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/port-verification.md) to set up the experiment. The [GB handoff](../PLAN.md) has the pins and scope; the [gameplay log](../suites/gameplay/results.md) has the measurements and [history](../suites/gameplay/history.md) preserves the original differences.
+If you're starting another port, use the [Retroflux verification guide](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/docs/port-verification.md) to set up the experiment. The [GB handoff](../PLAN.md) has the pins and scope; the [gameplay log](../suites/gameplay/results.md) has the measurements and [history](../suites/gameplay/history.md) preserves the original differences.
 
 ## Start before the port can boot
 
@@ -66,7 +66,7 @@ First replay each side against itself with fresh storage. Then run the combined 
 | Catrap showed a stale pixel after a scroll write | Identify what the fetcher had already latched. Apply new register values to future reads, not the whole line. |
 | Instruction traces agreed but bus traces did not | Check which accesses the reference actually performs. Gambatte can skip reading an untaken branch operand. Keep the event in the port's trace. |
 
-When an extra operand read shifts every later event, use [filtered bus comparisons](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/traces.md#compare-selected-bus-events) such as `diff-trace --kind read --address 0xff41` with the two recordings. Keep the original event indices and ticks. Equal raw budgets can end on different instructions; extend the capture before diagnosing a missing final event.
+When an extra operand read shifts every later event, use [filtered bus comparisons](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/docs/traces.md#compare-selected-bus-events) such as `diff-trace --kind read --address 0xff41` with the two recordings. Keep the original event indices and ticks. Equal raw budgets can end on different instructions; extend the capture before diagnosing a missing final event.
 
 Reduce the divergence to a synthetic test at the hardware boundary, confirm it fails, fix one cause, then rerun the original route and the other channels. Record the next mismatch if the first one was hiding another. The [trace recipe](../PLAN.md#narrow-a-mismatch) shows both levels of observation.
 
@@ -80,7 +80,7 @@ Keep a simple clock in tests. Give the optimized machine one long budget and the
 
 For [lifecycle coverage](../suites/gameplay/README.md#lifecycle-coverage), require exercised cases per probe, not just green case verdicts. Compare physical memory immediately after restore and after each step. Keep the midpoint for every route and add a window ending at the first save change. Choose minimums from the reviewed corpus, never from the latest passing count.
 
-For clocked cartridges, distinguish [clock inputs](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/rtc-verification.md) from persisted bytes. Have a generated guest report a rollover in RAM. Record whether time advances during pauses, reset and offline intervals. If either side reads uncontrolled wall time, report deterministic clock parity as blocked even when the bytes happen to match.
+For clocked cartridges, distinguish [clock inputs](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/docs/rtc-verification.md) from persisted bytes. Have a generated guest report a rollover in RAM. Record whether time advances during pauses, reset and offline intervals. If either side reads uncontrolled wall time, report deterministic clock parity as blocked even when the bytes happen to match.
 
 ## Spend complexity where the time goes
 

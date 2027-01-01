@@ -6,7 +6,7 @@ A Game Boy and Game Boy Color emulator core for [Retroflux](https://github.com/n
 
 ## Quick start
 
-1. Download the [v0.3.0 ZIP](https://github.com/nchapman/retroflux-gb/releases/tag/v0.3.0) for your platform. Verify it against `SHA256SUMS` and extract it. The core is a library, not a standalone player or Android APK.
+1. Download the [v0.4.0 ZIP](https://github.com/nchapman/retroflux-gb/releases/tag/v0.4.0) for your platform. Verify it against `SHA256SUMS` and extract it. The core is a library, not a standalone player or Android APK.
 2. In RetroArch, put the library in the cores directory and the `.info` file in the core info directory. Choose **Load Core → Nintendo - Game Boy / Color (Retroflux GB)**.
 3. Choose **Load Content** and open your own `.gb`, `.gbc` or `.dmg` cartridge image. No boot ROM is needed. Leave **Console model** on **Auto** to follow the cartridge header.
 
@@ -24,7 +24,7 @@ Use the D-pad, A, B, Start and Select. X and Y are turbo A and B. See [core opti
 
 ## Build and test
 
-The safe Rust port of [Gambatte](https://github.com/libretro/gambatte-libretro) runs natively in Retroflux and exports the same machine through libretro. Unlike v0.2.1, v0.3.0 uses a newer SDK with shared [audio rounding and stereo buffering](docs/architecture.md#audio-and-snapshots). For the exact release sources, see [rebuild instructions](RELEASE.md).
+The safe Rust port of [Gambatte](https://github.com/libretro/gambatte-libretro) runs natively in Retroflux and exports the same machine through libretro. Since v0.3.0, the core has used the SDK’s shared [audio rounding and stereo buffering](docs/architecture.md#audio-and-snapshots). For the exact release sources, see [rebuild instructions](RELEASE.md).
 
 ### Run without a game ROM
 

@@ -10,6 +10,11 @@ exceptions = [
     { crate = "retroflux-gb-libretro", allow = ["GPL-2.0-only"] },
     # Development graph only; recheck linkage before distribution (docs/dependencies.md).
     { crate = "triple_buffer", allow = ["MPL-2.0"] },
+    # Archive readers in development only; never part of the shipped cores.
+    { crate = "libbz2-rs-sys@0.2.8", allow = ["bzip2-1.0.6"] },
+    { crate = "lzma-rust2@0.25.0", allow = ["Apache-2.0"] },
+    { crate = "lzma-rust2@0.27.0", allow = ["Apache-2.0"] },
+    { crate = "sevenz-rust2@0.30.0", allow = ["Apache-2.0"] },
 ]
 
 [bans]
