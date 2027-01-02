@@ -15,14 +15,14 @@ first experiments to run and a handoff template. For this core, start with the
 ## What a port is
 
 Retroflux, the frontend, is a clean-room libretro-compatible host, and
-[Retroflux’s clean-room policy](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/clean-room.md) governs
+[Retroflux’s clean-room policy](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/docs/clean-room.md) governs
 frontend work only. **The emulators are not clean-room.** Each is a port of an
 existing open-source emulator, released under that project's license with its
 notices preserved. This crate is `GPL-2.0-only` because Gambatte is; see
 `LICENSE` and [Upstream](#upstream-gambatte).
 
-Follow the [Retroflux design principles](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/design.md) and
-[Gambatte handoff](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/gambatte.md). **Match one pinned upstream
+Follow the [Retroflux design principles](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/docs/design.md) and
+[Gambatte handoff](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/docs/gambatte.md). **Match one pinned upstream
 configuration first.** The specification is its observable behaviour, including
 quirks, not every option, implementation detail or C++ class. Ship one
 implementation per job, not an accuracy toggle. Keep instrumentation and
@@ -133,7 +133,7 @@ each step, retain newer RTC bytes on state load and replay from the saved
 clock phase. This test explicitly selects Emulated. The default is now
 [Real time](docs/save-states.md#cartridge-clocks); a second test imports
 a backdated RTC on both hosts and checks elapsed seconds independently.
-This is not [clock parity](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/rtc-verification.md)
+This is not [clock parity](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/docs/rtc-verification.md)
 with an uncontrolled reference. In the sibling checkout, `mise run saves:check`
 tests frontend disk recovery with diagnostic cores, not in-game GB resume.
 
@@ -155,7 +155,7 @@ deadlines and batching preserve observable behavior.
 
 ### Pin the experiment
 
-For [frame comparison](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/diff.md) use the macOS ARM64
+For [frame comparison](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/docs/diff.md) use the macOS ARM64
 **libretro** oracle at [c0d68b5](https://github.com/libretro/gambatte-libretro/commit/c0d68b5558324305da54bd5d1a31af66c4b0bf5a), SHA-256
 `fd398a8f88e35a5bc6a0e1067c4650e69dfbeeb0baf7a7b08ae0de07bb14cdb1`.
 Set `RETROFLUX_CLI` to select an isolated playback executable for `compare` and
@@ -203,7 +203,7 @@ recorded frames with exact video, stereo audio, WRAM and AV metadata. These
 comparisons are part of `verify`, not `check`. A fast or single-case
 run cannot substitute for either full v1 lock.
 
-For additional interactive coverage, [record inputs](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/recordings.md)
+For additional interactive coverage, [record inputs](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/docs/recordings.md)
 without `--headless` on a game you can use. Replay the same file on both sides
 with the same per-side options. Movies don't store those options. Include
 presses, holds and releases across gameplay transitions. Keep temporary saves
@@ -241,7 +241,7 @@ two-dot mixes before filtering. See the [Zelda DX investigation](docs/investigat
 
 For frozen cases, start with [Lab investigation](suites/gameplay/README.md#investigate-and-benchmark).
 For generated probes, use the directory printed by `compare` and fresh output paths. The example
-writes binary [SM83 traces](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/docs/traces.md); `examples/trace.rs`
+writes binary [SM83 traces](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/docs/traces.md); `examples/trace.rs`
 is a different, text-only diagnostic.
 
 ```sh

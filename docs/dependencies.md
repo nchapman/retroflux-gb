@@ -18,11 +18,18 @@ The [policy](../deny.toml) covers both packages, including `trace`, development 
 
 ## Sources and licenses
 
-Besides local workspace paths, only crates.io and the MIT-licensed [Retroflux repository](https://github.com/nchapman/retroflux) are allowed. Git dependencies must specify `rev`. When updating Retroflux, check that all entries in [Cargo.toml](../Cargo.toml) use the same full commit and that [Cargo.lock](../Cargo.lock) resolves it. The policy checks the repository and revision requirement, not equality across entries.
+Besides local workspace paths, only crates.io and the MIT-licensed [Retroflux SDK repository](https://github.com/nchapman/retroflux-sdk) are allowed. Git dependencies must specify `rev`. When updating Retroflux, check that all entries in [Cargo.toml](../Cargo.toml) use the same full commit and that [Cargo.lock](../Cargo.lock) resolves it. The policy checks the repository and revision requirement, not equality across entries.
 
 Both workspace packages are [GPL-2.0-only](../LICENSE), not GPL-2.0-or-later. For dependencies offering alternatives, the policy accepts MIT rather than requiring Apache-2.0, CC0-1.0 for `blake3` and `constant_time_eq`. `unicode-ident` requires Unicode-3.0 **in addition to** an alternative such as MIT. The optional `trace` feature and development tools now read compressed recordings through `zstd` and `zstd-safe` (BSD-3-Clause) and `zstd-sys` (BSD-3-Clause AND BSD-2-Clause). Retain their copyright notices, conditions and disclaimers when distributing those builds. The development graph also uses ISC (`libloading`) and Zlib (`zlib-rs`, `slotmap`).
 
-**Check the distribution graph separately.** Apache-2.0 is [incompatible with GPLv2-only](https://www.gnu.org/licenses/license-list.html#apache2). The headless test recorders no longer pull in device audio or GPU backends. The remaining development-only exception is `triple_buffer` (MPL-2.0) through `retroflux-video`. The archive readers in the libretro test path include Apache-only crates; the license policy does not grant them an exception. The [release graph check](../tools/audit.py) rejects any dependency with a license exception in the normal or build graph, except the two workspace members. To inspect the paths:
+**Check the distribution graph separately.** Apache-2.0 is [incompatible with GPLv2-only](https://www.gnu.org/licenses/license-list.html#apache2). The [release graph check](../tools/audit.py) rejects every development-only exception by crate name, regardless of version, in the normal and build dependencies of either workspace member.
+
+`triple_buffer` (MPL-2.0) comes through `retroflux-video`. The other exceptions cover only the locked archive readers used by `zip`, `retroflux-archive` and `retroflux-libretro` development dependencies:
+
+- `libbz2-rs-sys@0.2.8` (bzip2-1.0.6) through `bzip2` for ZIP and 7z.
+- `lzma-rust2@0.25.0` through `zip`, plus `sevenz-rust2@0.30.0` and its `lzma-rust2@0.27.0` dependency (all Apache-2.0 only).
+
+These exceptions permit local development, not linking the readers into distributed cores. Recheck the license files and paths on upgrades. Preserve licenses and applicable notices in vendored sources. To inspect the paths:
 
 ```sh
 cargo tree --locked --workspace --all-features --target all -e normal,build
